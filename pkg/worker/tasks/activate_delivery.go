@@ -106,7 +106,7 @@ func ActivateDelivery(ctx context.Context, task *model.TransferOperation, cp coo
 		return nil
 	}
 
-	tables, err := ObtainAllSrcTables(&transfer, registry)
+	tables, err := obtainAllSrcTables(&transfer, registry, operation)
 	if !xerrors.Is(err, storage_factory.UnsupportedSourceErr) {
 		if err != nil {
 			return errors.CategorizedErrorf(categories.Source, "Cannot retrieve table information from the source database: %w", err)
@@ -157,7 +157,7 @@ func ActivateDelivery(ctx context.Context, task *model.TransferOperation, cp coo
 			},
 			CheckIncludes: func(tables abstract.TableMap) error {
 				return snapshotLoader.CheckIncludeDirectives(tables.ConvertToTableDescriptions(), func() (abstract.Storage, error) {
-					return storage_factory.NewStorage(snapshotLoader.transfer, coordinator.NewFakeClient(), snapshotLoader.registry)
+					return storage_factory.NewStorageForOperation(snapshotLoader.transfer, coordinator.NewFakeClient(), registry, snapshotLoader.operation)
 				})
 			},
 			Rollbacks: &rollbacks,
@@ -177,7 +177,11 @@ func ActivateDelivery(ctx context.Context, task *model.TransferOperation, cp coo
 
 // ObtainAllSrcTables uses a temporary Storage for transfer source to obtain a list of tables
 func ObtainAllSrcTables(transfer *model.Transfer, registry core_metrics.Registry) (abstract.TableMap, error) {
-	srcStorage, err := storage_factory.NewStorage(transfer, coordinator.NewFakeClient(), registry)
+	return obtainAllSrcTables(transfer, registry, nil)
+}
+
+func obtainAllSrcTables(transfer *model.Transfer, registry core_metrics.Registry, operation *model.TransferOperation) (abstract.TableMap, error) {
+	srcStorage, err := storage_factory.NewStorageForOperation(transfer, coordinator.NewFakeClient(), registry, operation)
 	if err != nil {
 		return nil, xerrors.Errorf(resolveStorageErrorText, err)
 	}

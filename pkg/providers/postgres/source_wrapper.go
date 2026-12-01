@@ -31,6 +31,7 @@ type Worker struct {
 	cp            coordinator.Coordinator
 	objects       *model.DataObjects
 	dbLogSnapshot bool
+	walConnOption pgxConnConfigOption
 }
 
 func (w *Worker) Run(sink abstract.AsyncSink) error {
@@ -83,6 +84,7 @@ func (w *Worker) runPublisher(sink io.Closer, run func(abstract.Source) error) e
 
 	pubStream, err := newWalSource(
 		w.src,
+		w.walConnOption,
 		w.objects,
 		w.transferID,
 		w.metrics,
@@ -154,6 +156,19 @@ func NewSourceWrapper(
 	cp coordinator.Coordinator,
 	dbLogSnapshot bool,
 ) (abstract.Source, error) {
+	return newSourceWorker(src, transferID, objects, lgr, registry, cp, dbLogSnapshot, false, nil)
+}
+
+func newSourceWorker(
+	src *PgSource,
+	transferID string,
+	objects *model.DataObjects,
+	lgr log.Logger,
+	registry *stats.SourceStats,
+	cp coordinator.Coordinator,
+	dbLogSnapshot, isForcedNotTrackedSlot bool,
+	walConnOption pgxConnConfigOption,
+) (abstract.Source, error) {
 	var rollbacks util.Rollbacks
 	defer rollbacks.Do()
 
@@ -171,6 +186,7 @@ func NewSourceWrapper(
 		conn:          nil,
 		objects:       objects,
 		dbLogSnapshot: dbLogSnapshot,
+		walConnOption: walConnOption,
 	}
 	rollbacks.Add(worker.Stop)
 
@@ -183,10 +199,14 @@ func NewSourceWrapper(
 		return nil, xerrors.Errorf("unable to construct connection pool: %w", err)
 	}
 	worker.conn = conn
-	tracker := NewTracker(transferID, cp)
-	slot, err := NewSlot(worker.conn, worker.logger, worker.src, tracker)
-	if err != nil {
-		return nil, xerrors.Errorf("unable to construct slot watcher: %w", err)
+	var slot AbstractSlot
+	if isForcedNotTrackedSlot {
+		slot = NewNotTrackedSlot(conn, lgr, src)
+	} else {
+		slot, err = NewSlot(conn, lgr, src, NewTracker(transferID, cp))
+		if err != nil {
+			return nil, xerrors.Errorf("unable to construct slot watcher: %w", err)
+		}
 	}
 	exist, err := slot.Exist()
 	if err != nil {

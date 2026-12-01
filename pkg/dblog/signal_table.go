@@ -14,6 +14,9 @@ const (
 	HighWatermarkType    = "H"
 	SuccessWatermarkType = "S"
 	BadWatermarkType     = "B"
+
+	TerminalHighWatermarkType = "T"
+	PartCompleteWatermarkType = "C"
 )
 
 // The SignalTable is used to create watermarks in the wal,
@@ -29,6 +32,9 @@ const (
 // Also we have 2 types needed to resolve additional problem (success watermark and bad watermark):
 //   - success - needed to save the last successfully transferred chunk
 //   - bad - it is necessary to mark an invalid watermark type
+//
+// A sharded part closes its last window with T. It writes C after the
+// destination acknowledges the rows and WAL through T. Main then takes over.
 type SignalTable interface {
 	CreateWatermark(ctx context.Context, tableID abstract.TableID, watermarkType WatermarkType, lowBound []string) (uuid.UUID, error)
 	IsWatermark(item *abstract.ChangeItem, tableID abstract.TableID, markUUID uuid.UUID) (bool, WatermarkType)

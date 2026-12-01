@@ -23,6 +23,9 @@ type IncrementalIterator struct {
 	limit         uint64
 	baseFilter    abstract.WhereStatement
 
+	// IsPartScan ends the last window with T so the snapshot reader can take over.
+	IsPartScan bool
+
 	LowWatermarkUUID  uuid.UUID
 	HighWatermarkUUID uuid.UUID
 
@@ -53,13 +56,18 @@ func NewIncrementalIterator(
 		LowWatermarkUUID:  uuid.New(),
 		HighWatermarkUUID: uuid.New(),
 		betweenMarksOpts:  betweenMarksOpts,
+		IsPartScan:        false,
 	}
 
 	return iter, nil
 }
 
 func (i *IncrementalIterator) Next(ctx context.Context) ([]abstract.ChangeItem, error) {
-	pkFilter := MakeNextWhereStatement(i.pkColNames, i.lowBound)
+	keyColumns := i.tableQuery.QuotedPrimaryKey
+	if keyColumns == nil {
+		keyColumns = i.pkColNames
+	}
+	pkFilter := MakeNextWhereStatement(keyColumns, i.lowBound)
 	i.tableQuery.Filter = abstract.FiltersIntersection(i.baseFilter, pkFilter)
 	i.logger.Infof("IncrementalIterator::Next - i.tableQuery.Filter: %s", i.tableQuery.Filter)
 	return i.loadTablePart(ctx)
@@ -103,7 +111,11 @@ func (i *IncrementalIterator) loadTablePart(ctx context.Context) ([]abstract.Cha
 		}
 	}
 
-	highWatermarkUUID, err := i.signalTable.CreateWatermark(ctx, i.tableQuery.TableID, HighWatermarkType, i.lowBound)
+	highWatermarkType := WatermarkType(HighWatermarkType)
+	if i.IsPartScan && uint64(len(chunk)) < i.limit {
+		highWatermarkType = TerminalHighWatermarkType
+	}
+	highWatermarkUUID, err := i.signalTable.CreateWatermark(ctx, i.tableQuery.TableID, highWatermarkType, i.lowBound)
 	if err != nil {
 		return nil, xerrors.Errorf("Failed to create watermark when selecting chunk")
 	}

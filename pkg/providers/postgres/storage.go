@@ -1102,12 +1102,18 @@ type StorageOpt interface {
 }
 
 type (
-	Metrics     struct{ core_metrics.Registry }
-	TypeMapping struct{ TypeNameToOIDMap }
+	Metrics             struct{ core_metrics.Registry }
+	TypeMapping         struct{ TypeNameToOIDMap }
+	PGXConnConfigOption struct{ pgxConnConfigOption }
 )
 
-func (m Metrics) isStorageOpt()     {}
-func (m TypeMapping) isStorageOpt() {}
+func (m Metrics) isStorageOpt()           {}
+func (m TypeMapping) isStorageOpt()       {}
+func (pgxConnConfigOption) isStorageOpt() {}
+
+func withConnectionConfigOption(connectionConfigOption pgxConnConfigOption) StorageOpt {
+	return connectionConfigOption
+}
 
 func WithMetrics(registry core_metrics.Registry) StorageOpt {
 	return Metrics{Registry: registry}
@@ -1299,7 +1305,7 @@ func (s *Storage) queryFromQueryTable(
 		fromStatement = tableQuery.TableID.Fqtn()
 	}
 
-	keyCols := make([]string, 0)
+	keyCols := tableQuery.QuotedPrimaryKey
 	cols := make([]string, 0)
 
 	for _, col := range tableSchema.Columns() {
@@ -1308,7 +1314,7 @@ func (s *Storage) queryFromQueryTable(
 				continue
 			}
 		}
-		if col.PrimaryKey && col.ColumnName != "" {
+		if tableQuery.QuotedPrimaryKey == nil && col.PrimaryKey && col.ColumnName != "" {
 			keyCols = append(keyCols, fmt.Sprintf("\"%v\"", col.ColumnName))
 		}
 		if col.OriginalType == PgUserDefinedHStore && !s.IsHomo {
@@ -1453,6 +1459,8 @@ func newStorage(ctx context.Context, config *PgStorageParams, opts ...StorageOpt
 			currMetrics = stats.NewSourceStats(option.Registry)
 		case TypeMapping:
 			typeNameToOID = option.TypeNameToOIDMap
+		case pgxConnConfigOption:
+			poolConfig.ConnConfig = option(poolConfig.ConnConfig)
 		}
 	}
 

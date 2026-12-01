@@ -114,12 +114,17 @@ func Register(providerType abstract.ProviderType, fac ProviderFactory) {
 
 // Source resolve a specific provider interface from registry by `transfer.SrcType()` provider type.
 func Source[T Provider](lgr log.Logger, registry core_metrics.Registry, cp coordinator.Coordinator, transfer *model.Transfer) (T, bool) {
+	return SourceForOperation[T](lgr, registry, cp, transfer, nil)
+}
+
+// SourceForOperation resolves a source provider bound to the given operation.
+func SourceForOperation[T Provider](lgr log.Logger, registry core_metrics.Registry, cp coordinator.Coordinator, transfer *model.Transfer, operation *model.TransferOperation) (T, bool) {
 	var defRes T
 	f, ok := knownProviders[transfer.SrcType()]
 	if !ok {
 		return defRes, false
 	}
-	res := f(lgr, registry, cp, transfer, nil)
+	res := f(lgr, registry, cp, transfer, operation)
 	typedRes, ok := res.(T)
 	return typedRes, ok
 }

@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/cenkalti/backoff/v4"
@@ -84,10 +85,13 @@ type Provider struct {
 	registry core_metrics.Registry
 	cp       coordinator.Coordinator
 	transfer *model.Transfer
+
+	activationOperationID string
 }
 
 func (p *Provider) CleanupSuitable(transferType abstract.TransferType) bool {
-	return transferType != abstract.TransferTypeSnapshotOnly
+	src, ok := p.transfer.Src.(*PgSource)
+	return transferType != abstract.TransferTypeSnapshotOnly || (ok && src.DBLogEnabled)
 }
 
 func (p *Provider) CleanupSource(ctx context.Context) error {
@@ -95,34 +99,20 @@ func (p *Provider) CleanupSource(ctx context.Context) error {
 	if err != nil {
 		return xerrors.Errorf("error getting src params from transfer: %w", err)
 	}
-	if p.transfer.SnapshotOnly() {
-		return nil
-	}
-	tracker := NewTracker(p.transfer.ID, p.cp)
-	if err := DropReplicationSlot(src, tracker); err != nil {
-		return xerrors.Errorf("Unable to drop replication slot: %w", err)
-	}
-	if src.DBLogEnabled {
-		if err := p.DBLogCleanup(ctx, src); err != nil {
-			return xerrors.Errorf("unable to cleanup dblog resourses")
-		}
-	}
-	return nil
+	return p.dropReplicationResources(ctx, src, true)
 }
 
 func (p *Provider) Deactivate(ctx context.Context, task *model.TransferOperation) error {
-	if p.transfer.SnapshotOnly() {
-		return nil
-	}
-
 	src, err := p.srcParamsFromTransfer()
 	if err != nil {
 		return xerrors.Errorf("error getting src params from transfer: %w", err)
 	}
 
-	tracker := NewTracker(p.transfer.ID, p.cp)
-	if err := DropReplicationSlot(src, tracker); err != nil {
-		return xerrors.Errorf("Unable to drop replication slot: %w", err)
+	if err := p.dropReplicationResources(ctx, src, false); err != nil {
+		return err
+	}
+	if p.transfer.SnapshotOnly() {
+		return nil
 	}
 
 	if !p.transfer.IncrementOnly() && src.PostSteps.AnyStepIsTrue() {
@@ -157,22 +147,20 @@ func (p *Provider) Activate(ctx context.Context, task *model.TransferOperation, 
 	}
 	p.logger.Info("Preparing PostgreSQL source")
 	tracker := NewTracker(p.transfer.ID, p.cp)
-	dblogSlotAlreadyExisted := false
-	if src.DBLogEnabled && !p.transfer.IncrementOnly() { // if there are present SNAPSHOT stage with turned-on DBLog
-		var err error
-		dblogSlotAlreadyExisted, err = p.DBLogCreateSlotAndInit(ctx, tracker)
+	dbLogSnapshot := src.DBLogEnabled && !p.transfer.IncrementOnly()
+	shardedDBLog := p.usesShardedDBLog()
+	dbLogResuming := false
+	if dbLogSnapshot {
+		dbLogResuming, err = p.prepareDBLogSnapshot(ctx, src, task, tables, tracker)
 		if err != nil {
-			return xerrors.Errorf("unable to init dblog, err: %w", err)
+			return xerrors.Errorf("initialize DBLog snapshot: %w", err)
 		}
-		callbacks.Rollbacks.Add(func() {
-			if err := DropReplicationSlot(src, tracker); err != nil {
-				logger.Log.Error("Unable to drop replication slot", log.Error(err), log.String("slot_name", src.SlotID))
-			}
-		})
 	} else if !p.transfer.SnapshotOnly() { // if there are present REPLICATION stage
 		if err := CreateReplicationSlot(src, tracker); err != nil {
 			return xerrors.Errorf("failed to create a replication slot %q at source: %w", src.SlotID, err)
 		}
+	}
+	if !shardedDBLog && (dbLogSnapshot || !p.transfer.SnapshotOnly()) {
 		callbacks.Rollbacks.Add(func() {
 			if err := DropReplicationSlot(src, tracker); err != nil {
 				logger.Log.Error("Unable to drop replication slot", log.Error(err), log.String("slot_name", src.SlotID))
@@ -181,18 +169,15 @@ func (p *Provider) Activate(ctx context.Context, task *model.TransferOperation, 
 	}
 
 	if !p.transfer.IncrementOnly() {
-		if src.DBLogEnabled && dblogSlotAlreadyExisted {
-			// The replication slot still exists from a previous run, so the signal table retains its saved
-			// progress (low_bound). Cleaning up the destination would drop those tables and make the saved
-			// low_bound invalid, causing data loss on resume. Skip cleanup and continue from where we left off.
-			logger.Log.Info("DBLog: replication slot already exists, skipping destination cleanup to preserve progress")
+		if dbLogResuming {
+			logger.Log.Info("Resuming DBLog snapshot without destination cleanup")
 		} else {
 			if err := callbacks.Cleanup(tables); err != nil {
 				return xerrors.Errorf("failed to cleanup sink: %w", err)
 			}
 		}
 	}
-	if src.PreSteps.AnyStepIsTrue() {
+	if src.PreSteps.AnyStepIsTrue() && (!shardedDBLog || !dbLogResuming) {
 		pgdump, err := ExtractPgDumpSchema(p.transfer)
 		if err != nil {
 			return xerrors.Errorf("failed to extract schema from source: %w", err)
@@ -201,13 +186,18 @@ func (p *Provider) Activate(ctx context.Context, task *model.TransferOperation, 
 			return xerrors.Errorf("failed to apply pre-steps to transfer schema: %w", err)
 		}
 	}
+	if shardedDBLog && !dbLogResuming {
+		state := postgres_dblog.SnapshotState{OperationID: task.OperationID, Completed: false, CompletedByOperationID: ""}
+		if err := postgres_dblog.WriteSnapshotState(p.cp, p.transfer.ID, state); err != nil {
+			return xerrors.Errorf("save DBLog snapshot operation: %w", err)
+		}
+	}
 	if !p.transfer.IncrementOnly() {
 		if err := callbacks.CheckIncludes(tables); err != nil {
 			return xerrors.Errorf("Failed in accordance with configuration: %w", err)
 		}
 
-		if src.DBLogEnabled {
-			logger.Log.Info("DBLog enabled")
+		if dbLogSnapshot && !shardedDBLog {
 			if err := p.DBLogUpload(ctx, tables, task); err != nil {
 				return xerrors.Errorf("DBLog snapshot loading failed: %w", p.maybeWrapError(ctx, src, err))
 			}
@@ -225,6 +215,45 @@ func (p *Provider) Activate(ctx context.Context, task *model.TransferOperation, 
 		if err := ApplyPgDumpPostSteps(pgdump, p.transfer, task, p.registry); err != nil {
 			return xerrors.Errorf("failed to apply post-steps to transfer schema: %w", err)
 		}
+	}
+	if p.transfer.SnapshotOnly() && shardedDBLog {
+		state, err := postgres_dblog.ReadSnapshotState(p.cp, p.transfer.ID)
+		if err != nil {
+			return xerrors.Errorf("read DBLog snapshot state before dropping the slot: %w", err)
+		}
+		if !state.Completed {
+			return xerrors.New("DBLog snapshot did not complete WAL replay")
+		}
+		if err := DropReplicationSlot(src, tracker); err != nil {
+			return xerrors.Errorf("drop completed DBLog snapshot slot: %w", err)
+		}
+	}
+	return nil
+}
+
+func (p *Provider) usesShardedDBLog() bool {
+	transfer := p.transfer
+	src, ok := transfer.Src.(*PgSource)
+	return ok && src.DBLogEnabled && !transfer.IncrementOnly() && transfer.IsSnapshotSharded()
+}
+
+func (p *Provider) dropReplicationResources(ctx context.Context, src *PgSource, clearLegacyWatermarks bool) error {
+	var state postgres_dblog.SnapshotState
+	if src.DBLogEnabled {
+		var err error
+		state, err = postgres_dblog.ReadSnapshotState(p.cp, p.transfer.ID)
+		if err != nil {
+			return xerrors.Errorf("read DBLog snapshot state for cleanup: %w", err)
+		}
+	}
+	if p.transfer.SnapshotOnly() && state.OperationID == "" && !p.usesShardedDBLog() {
+		return nil
+	}
+	if err := DropReplicationSlot(src, NewTracker(p.transfer.ID, p.cp)); err != nil {
+		return xerrors.Errorf("Unable to drop replication slot: %w", err)
+	}
+	if state.OperationID != "" || (src.DBLogEnabled && clearLegacyWatermarks && !p.transfer.SnapshotOnly()) {
+		return p.cleanupDBLogSnapshot(ctx, src, state.OperationID)
 	}
 	return nil
 }
@@ -324,7 +353,29 @@ func (p *Provider) Source(attemptMetrics *stats.ReplicationAttemptMetrics) (abst
 	}
 	sourceStats := attemptMetrics.BuildSourceStats(p.registry)
 	return backoff.RetryNotifyWithData(func() (abstract.Source, error) {
-		return NewSourceWrapper(s, p.transfer.ID, p.transfer.DataObjects, p.logger, sourceStats, p.cp, false)
+		source := s
+		if s.DBLogEnabled && !p.transfer.IncrementOnly() {
+			state, err := postgres_dblog.ReadSnapshotState(p.cp, p.transfer.ID)
+			if err != nil {
+				return nil, xerrors.Errorf("read DBLog snapshot boundary: %w", err)
+			}
+			// Older DBLog transfers have no snapshot state and resume their existing slot.
+			// A recorded snapshot must finish before replication starts.
+			if state.OperationID != "" && !state.Completed {
+				return nil, backoff.Permanent(abstract.NewFatalError(xerrors.New("DBLog snapshot has no completed WAL boundary")))
+			}
+			if state.OperationID != "" {
+				// The snapshot reader consumes the watermarks. CDC still needs the keeper heartbeat.
+				cdcSource := *s
+				cdcSource.ExcludedTables = append(slices.Clone(s.ExcludedTables), postgres_dblog.SignalTableTableID(s.KeeperSchema).Fqtn())
+				source = &cdcSource
+			}
+		}
+		reader, err := NewSourceWrapper(source, p.transfer.ID, p.transfer.DataObjects, p.logger, sourceStats, p.cp, false)
+		if err != nil {
+			return nil, xerrors.Errorf("initialize PostgreSQL replication source: %w", err)
+		}
+		return reader, nil
 	}, backoff.WithMaxRetries(backoffutil.NewExponentialBackOff(), 3), backoffutil.LogWithLogger(context.Background(), p.logger, "unable to init pg source"))
 }
 
@@ -380,6 +431,9 @@ func (p *Provider) Storage() (abstract.Storage, error) {
 		return nil, xerrors.Errorf("failed to create a PostgreSQL storage: %w", err)
 	}
 	storage.IsHomo = src.IsHomo
+	if p.activationOperationID != "" && p.usesShardedDBLog() {
+		return newDBLogSnapshotStorage(storage, p, src), nil
+	}
 	return storage, nil
 }
 
@@ -528,21 +582,20 @@ func (p *Provider) DBLogUpload(ctx context.Context, tables abstract.TableMap, ta
 	return postgres_dblog.UploadTables(ctx, tableDescs, p.transfer, task, p.registry, p.cp, pgStorage, newStorage)
 }
 
-func (p *Provider) DBLogCleanup(ctx context.Context, src *PgSource) error {
-	conn, err := MakeConnPoolFromSrc(src, p.logger)
-	if err != nil {
-		return xerrors.Errorf("failed to create a connection pool: %w", err)
+func New(lgr log.Logger, registry core_metrics.Registry, cp coordinator.Coordinator, transfer *model.Transfer, operation *model.TransferOperation) providers.Provider {
+	var activationOperationID string
+	if operation != nil {
+		switch operation.TaskType.Task.(type) {
+		case abstract.Activate, *abstract.Activate:
+			activationOperationID = operation.OperationID
+		}
 	}
-	defer conn.Close()
-
-	return postgres_dblog.DeleteWatermarks(ctx, conn, src.KeeperSchema, p.transfer.ID)
-}
-
-func New(lgr log.Logger, registry core_metrics.Registry, cp coordinator.Coordinator, transfer *model.Transfer, _ *model.TransferOperation) providers.Provider {
 	return &Provider{
 		logger:   lgr,
 		registry: registry,
 		cp:       cp,
 		transfer: transfer,
+
+		activationOperationID: activationOperationID,
 	}
 }

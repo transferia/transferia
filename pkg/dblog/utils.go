@@ -32,6 +32,13 @@ const (
 
 type ChangeItemConverter func(val interface{}, colSchema abstract.ColSchema) (string, error)
 
+// WALNormalize rewrites one contiguous WAL segment into the effects its part owns.
+// The caller must await application before submitting another segment or a snapshot.
+type WALNormalize func(context.Context, []abstract.ChangeItem) ([]abstract.ChangeItem, error)
+
+// ChangeKeyImages identifies both original key images, before local filtering.
+type ChangeKeyImages func(item *abstract.ChangeItem) (oldKey, newKey string, err error)
+
 func InferChunkSize(storage abstract.SizeableStorage, tableID abstract.TableID, chunkSizeInBytes uint64) (uint64, error) {
 	tableSize, err := storage.TableSizeInBytes(tableID)
 	if err != nil {
@@ -166,21 +173,49 @@ func stringArrToString(stringArray []string, separator string) string {
 	return builder.String()
 }
 
-func ResolveChunkMapFromArr(items []abstract.ChangeItem, primaryKey []string, converter ChangeItemConverter) (map[string]abstract.ChangeItem, error) {
-	chunk := make(map[string]abstract.ChangeItem)
-
-	for _, item := range items {
-		keyValue, err := PKeysToStringArr(&item, primaryKey, converter)
+func ResolveChunkMapFromArr(items []abstract.ChangeItem, primaryKey []string, converter ChangeItemConverter, keyImages ChangeKeyImages) (map[string]abstract.ChangeItem, error) {
+	chunk := make(map[string]abstract.ChangeItem, len(items))
+	for i := range items {
+		_, key, err := resolveChangeKeyImages(&items[i], primaryKey, converter, keyImages, false)
 		if err != nil {
-			return nil, xerrors.Errorf("failed to resolve key value: %w", err)
+			return nil, xerrors.Errorf("failed to resolve snapshot key: %w", err)
 		}
-
-		encodedKey := stringArrToString(keyValue, defaultSeparator)
-
-		chunk[encodedKey] = item
+		chunk[key] = items[i]
 	}
-
 	return chunk, nil
+}
+
+func resolveChangeKeyImages(item *abstract.ChangeItem, primaryKey []string, converter ChangeItemConverter, keyImages ChangeKeyImages, separateKeyImages bool) (oldKey, newKey string, err error) {
+	if keyImages != nil {
+		return keyImages(item)
+	}
+	keyForKind := func(kind changeitem.Kind) (string, error) {
+		image := *item
+		image.Kind = kind
+		values, err := PKeysToStringArr(&image, primaryKey, converter)
+		return stringArrToString(values, defaultSeparator), err
+	}
+	if !separateKeyImages {
+		key, err := keyForKind(item.Kind)
+		if err != nil {
+			return "", "", xerrors.Errorf("resolve primary key: %w", err)
+		}
+		return "", key, nil
+	}
+	// A part must suppress snapshot rows at both ends of a primary-key update.
+	if item.Kind == abstract.UpdateKind || item.Kind == abstract.DeleteKind {
+		oldKey, err = keyForKind(abstract.DeleteKind)
+		if err != nil {
+			return "", "", xerrors.Errorf("resolve old key: %w", err)
+		}
+	}
+	if item.Kind == abstract.UpdateKind || item.Kind == abstract.InsertKind {
+		newKey, err = keyForKind(abstract.InsertKind)
+		if err != nil {
+			return "", "", xerrors.Errorf("resolve new key: %w", err)
+		}
+	}
+	return oldKey, newKey, nil
 }
 
 func ConvertArrayToString(array []string) (string, error) {

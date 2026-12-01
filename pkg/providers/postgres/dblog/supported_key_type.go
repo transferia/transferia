@@ -1,16 +1,20 @@
 package dblog
 
 import (
+	"fmt"
 	"strings"
 
+	"github.com/jackc/pgtype"
 	"github.com/transferia/transferia/pkg/dblog"
 	"github.com/transferia/transferia/pkg/util/set"
+	ytschema "go.ytsaurus.tech/yt/go/schema"
 )
 
 var supportedTypesArr = []string{
 	"boolean",
 	"bit",
 	"varbit",
+	"bit varying",
 
 	"real",
 	"smallint",
@@ -139,5 +143,34 @@ func CheckTypeCompatibility(keyType string) dblog.TypeSupport {
 		return dblog.TypeUnsupported
 	default:
 		return dblog.TypeUnknown
+	}
+}
+
+// CheckLocalKeyCompatibility is deliberately narrower than legacy DBLog support.
+// The actual catalog OID, not the transfer's target DataType, selects the order.
+func CheckLocalKeyCompatibility(column KeyColumn) (bool, string) {
+	switch column.TypeOID {
+	case pgtype.Int2OID, pgtype.Int4OID, pgtype.Int8OID, pgtype.OIDOID, pgtype.BoolOID,
+		pgtype.UUIDOID, pgtype.ByteaOID, pgtype.MacaddrOID, pgtype.TIDOID,
+		pgtype.Float4OID, pgtype.Float8OID, pgtype.NumericOID:
+		return true, ""
+	case pgtype.BitOID, pgtype.VarbitOID:
+		if column.Schema.DataType == ytschema.TypeBytes.String() {
+			return false, "bit/varbit TypeBytes WAL profile loses the original bits and their length"
+		}
+		return true, ""
+	case pgtype.TextOID, pgtype.VarcharOID, pgtype.BPCharOID:
+		if column.CollationOID == 100 && column.CollationName == "default" && column.DefaultCollationIsC {
+			return true, ""
+		}
+		actualC := column.CollationOID == 950 && column.CollationName == "C"
+		actualPOSIX := column.CollationOID == 951 && column.CollationName == "POSIX"
+		if (!actualC && !actualPOSIX) || column.CollationProvider != "c" {
+			return false, fmt.Sprintf("collation %s (OID %d, provider %s) is not the system C/POSIX collation",
+				column.CollationName, column.CollationOID, column.CollationProvider)
+		}
+		return true, ""
+	default:
+		return false, fmt.Sprintf("type %s (OID %d) has no local comparator", column.Schema.OriginalType, column.TypeOID)
 	}
 }

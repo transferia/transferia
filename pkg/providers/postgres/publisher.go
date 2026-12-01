@@ -213,10 +213,23 @@ func walDataSample(data []byte) string {
 	return string(data[:maxSampleLength])
 }
 
-func newWalSource(config *PgSource, objects *model.DataObjects, transferID string, registry *stats.SourceStats, lgr log.Logger, slot AbstractSlot, cp coordinator.Coordinator, dbLogSnapshot bool) (abstract.Source, error) {
+func newWalSource(
+	config *PgSource,
+	walConnOption pgxConnConfigOption,
+	objects *model.DataObjects,
+	transferID string,
+	registry *stats.SourceStats,
+	lgr log.Logger,
+	slot AbstractSlot,
+	cp coordinator.Coordinator,
+	dbLogSnapshot bool,
+) (abstract.Source, error) {
 	connConfig, err := MakeConnConfigFromSrc(lgr, config)
 	if err != nil {
 		return nil, xerrors.Errorf("error making connection config from pg endpoint params: %w", err)
+	}
+	if walConnOption != nil {
+		connConfig = walConnOption(connConfig)
 	}
 	lgr.Infof("Trying to create WAL source for master host '%s'", connConfig.Host)
 

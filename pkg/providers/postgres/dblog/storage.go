@@ -3,6 +3,7 @@ package dblog
 import (
 	"context"
 
+	"github.com/jackc/pgx/v4"
 	"github.com/jackc/pgx/v4/pgxpool"
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/pkg/abstract"
@@ -35,10 +36,19 @@ type Storage struct {
 	represent    dblog.ChangeItemConverter
 	keeperSchema string
 	callbacks    storageCallbacks
+	part         *Part
+	partSignal   *PartSignalTable
 }
 
 // StorageOption configures optional DBLog callbacks.
 type StorageOption func(*Storage)
+
+func WithPart(part Part, signal *PartSignalTable) StorageOption {
+	return func(s *Storage) {
+		s.part = &part
+		s.partSignal = signal
+	}
+}
 
 // WithOnProgressReset sets the callback run when a table is read from the beginning.
 func WithOnProgressReset(callback func()) StorageOption {
@@ -75,6 +85,8 @@ func NewStorage(
 		transferID:   transferID,
 		keeperSchema: keeperSchema,
 		represent:    represent,
+		part:         nil,
+		partSignal:   nil,
 		callbacks: storageCallbacks{
 			onProgressReset:         nil,
 			chunkCompletionCallback: nil,
@@ -83,6 +95,9 @@ func NewStorage(
 	}
 	for _, opt := range opts {
 		opt(s)
+	}
+	if s.part != nil && s.partSignal == nil {
+		return nil, xerrors.New("DBLog part requires its prepared signal table")
 	}
 	return s, nil
 }
@@ -96,9 +111,21 @@ func (s *Storage) Ping() error {
 }
 
 func (s *Storage) LoadTable(ctx context.Context, tableDescr abstract.TableDescription, pusher abstract.Pusher) error {
-	pkColNames, err := dblog.ResolvePrimaryKeyColumns(ctx, s.pgStorage, tableDescr.ID(), CheckTypeCompatibility)
-	if err != nil {
-		return xerrors.Errorf("unable to get primary key: %w", err)
+	var pkColNames []string
+	var err error
+	if s.part == nil {
+		pkColNames, err = dblog.ResolvePrimaryKeyColumns(ctx, s.pgStorage, tableDescr.ID(), CheckTypeCompatibility)
+		if err != nil {
+			return xerrors.Errorf("unable to get primary key: %w", err)
+		}
+	} else {
+		if tableDescr.ID() != s.part.Table {
+			return xerrors.New("DBLog part does not belong to the requested table")
+		}
+		pkColNames = make([]string, len(s.part.PrimaryKey))
+		for i, column := range s.part.PrimaryKey {
+			pkColNames[i] = column.Schema.ColumnName
+		}
 	}
 
 	chunkSize := s.chunkSize
@@ -113,16 +140,42 @@ func (s *Storage) LoadTable(ctx context.Context, tableDescr abstract.TableDescri
 		s.logger.Infof("Storage.LoadTable - from config chunkSize: %d", chunkSize)
 	}
 
-	pgSignalTable, err := NewPgSignalTable(ctx, s.conn, s.logger, s.transferID, s.keeperSchema)
-	if err != nil {
-		return xerrors.Errorf("unable to create signal table: %w", err)
+	pgSignalTable := s.partSignal
+	var walNormalize dblog.WALNormalize
+	var keyImages dblog.ChangeKeyImages
+	if s.part == nil {
+		pgSignalTable, err = NewPgSignalTable(ctx, s.conn, s.logger, s.transferID, s.keeperSchema)
+		if err != nil {
+			return xerrors.Errorf("unable to create signal table: %w", err)
+		}
+	} else {
+		completed, err := s.partSignal.IsComplete(ctx, tableDescr.ID())
+		if err != nil {
+			return xerrors.Errorf("read DBLog completion: %w", err)
+		}
+		if completed {
+			return nil
+		}
+		filter, err := NewWALFilter([]Part{*s.part})
+		if err != nil {
+			return xerrors.Errorf("prepare DBLog part WAL filter: %w", err)
+		}
+		walNormalize = filter.Normalize
+		if s.part.Mode == TableModeRanges {
+			keyImages = filter.ResolveKeyImages
+		}
 	}
 
 	tableQuery := tablequery.NewTableQuery(tableDescr.ID(), true, tableDescr.Filter, 0, chunkSize)
+	if s.part != nil {
+		for _, name := range pkColNames {
+			tableQuery.QuotedPrimaryKey = append(tableQuery.QuotedPrimaryKey, pgx.Identifier{name}.Sanitize())
+		}
+	}
 	s.logger.Infof("Storage.LoadTable - tableQuery: %v", tableQuery)
 	lowBound, err := pgSignalTable.readLowBound(ctx, tableDescr.ID())
 	if err != nil {
-		return err
+		return xerrors.Errorf("read DBLog chunk cursor: %w", err)
 	}
 	s.logger.Infof("Storage.LoadTable - lowBound: %v", lowBound)
 	if len(lowBound) == 0 && s.callbacks.onProgressReset != nil {
@@ -144,6 +197,7 @@ func (s *Storage) LoadTable(ctx context.Context, tableDescr abstract.TableDescri
 		return xerrors.Errorf("unable to build iterator, err: %w", err)
 	}
 
+	iterator.IsPartScan = s.part != nil
 	items, err := iterator.Next(ctx)
 	if err != nil {
 		return xerrors.Errorf("failed to do initial iteration: %w", err)
@@ -151,7 +205,7 @@ func (s *Storage) LoadTable(ctx context.Context, tableDescr abstract.TableDescri
 
 	s.logger.Infof("Storage.LoadTable - first iteration done, extacted items: %d", len(items))
 
-	chunk, err := dblog.ResolveChunkMapFromArr(items, pkColNames, s.represent)
+	chunk, err := dblog.ResolveChunkMapFromArr(items, pkColNames, s.represent, keyImages)
 	if err != nil {
 		return xerrors.Errorf("failed to resolve chunk: %w", err)
 	}
@@ -168,12 +222,26 @@ func (s *Storage) LoadTable(ctx context.Context, tableDescr abstract.TableDescri
 		func() { s.src.Stop() },
 		pusher,
 		s.callbacks.chunkCompletionCallback,
+		walNormalize,
+		keyImages,
 	)
 
 	err = s.src.Run(asyncSink)
+	if s.part != nil && context.Cause(ctx) != nil {
+		return xerrors.Errorf("DBLog part scan interrupted: %w", context.Cause(ctx))
+	}
 	if err != nil {
 		s.src.Stop()
 		return xerrors.Errorf("unable to run worker: %w", err)
+	}
+	if s.partSignal != nil {
+		completed, err := s.partSignal.IsComplete(ctx, tableDescr.ID())
+		if err != nil {
+			return xerrors.Errorf("verify DBLog completion: %w", err)
+		}
+		if !completed {
+			return xerrors.New("DBLog part stopped before durable scan completion")
+		}
 	}
 
 	return nil

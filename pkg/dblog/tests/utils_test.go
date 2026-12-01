@@ -133,7 +133,7 @@ func TestResolveChunkMapFromArr(t *testing.T) {
 		"4#'11'3#'1'": items[1],
 	}
 
-	result, err := dblog.ResolveChunkMapFromArr(items, []string{"int", "text"}, converter)
+	result, err := dblog.ResolveChunkMapFromArr(items, []string{"int", "text"}, converter, nil)
 	require.NoError(t, err)
 	require.Equal(t, expected, result)
 }

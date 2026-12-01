@@ -10,6 +10,9 @@ type TableQuery struct {
 	Filter abstract.WhereStatement
 	Offset uint64 // offset (in rows) along the ordering key (not necessary primary key)
 	Limit  uint64
+
+	// QuotedPrimaryKey lists SQL identifiers in index order for both ORDER BY and the chunk cursor.
+	QuotedPrimaryKey []string
 }
 
 func NewTableQuery(
@@ -25,5 +28,7 @@ func NewTableQuery(
 		Filter:      filter,
 		Offset:      offset,
 		Limit:       limit,
+
+		QuotedPrimaryKey: nil,
 	}
 }

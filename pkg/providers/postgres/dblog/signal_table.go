@@ -61,12 +61,7 @@ func NewPgSignalTable(
 	transferID string,
 	schemaName string,
 ) (*signalTable, error) {
-	pgSignalTable := &signalTable{
-		conn:       conn,
-		logger:     logger,
-		transferID: transferID,
-		schemaName: schemaName,
-	}
+	pgSignalTable := NewPartSignalTable(conn, logger, transferID, schemaName)
 
 	if err := pgSignalTable.init(ctx); err != nil {
 		return nil, xerrors.Errorf("unable to initialize signal table: %w", err)
@@ -150,6 +145,29 @@ func (s *signalTable) CreateWatermark(
 	return newUUID, err
 }
 
+func ReadTerminalWatermark(item *abstract.ChangeItem, schemaName string) (string, abstract.TableID, string, bool) {
+	var table abstract.TableID
+	if item.Schema != schemaName || item.Table != SignalTableName ||
+		(item.Kind != abstract.InsertKind && item.Kind != abstract.UpdateKind) || len(item.ColumnValues) <= markTypeColumnIndex {
+		return "", table, "", false
+	}
+	kind, ok := item.ColumnValues[markTypeColumnIndex].(string)
+	if !ok || kind != dblog.TerminalHighWatermarkType {
+		return "", table, "", false
+	}
+	table.Namespace, ok = item.ColumnValues[tableSchemaColumnIndex].(string)
+	if !ok {
+		return "", table, "", false
+	}
+	table.Name, ok = item.ColumnValues[tableNameColumnIndex].(string)
+	if !ok {
+		return "", table, "", false
+	}
+	transferID, scopeOK := item.ColumnValues[tableTransferIDIndex].(string)
+	markUUID, markOK := item.ColumnValues[markColumnIndex].(string)
+	return transferID, table, markUUID, scopeOK && markOK
+}
+
 func (s *signalTable) IsWatermark(item *abstract.ChangeItem, tableID abstract.TableID, markUUID uuid.UUID) (bool, dblog.WatermarkType) {
 	isWatermark := item.Table == SignalTableName
 	if !isWatermark {
@@ -219,6 +237,16 @@ func (s *signalTable) resolveLowBoundQuery() string {
               	AND mark_type = ($4);`
 
 	return fmt.Sprintf(query, s.schemaName, SignalTableName)
+}
+
+// HasLegacySnapshotWatermarks checks the initialized signal table for the
+// transfer-scoped start or checkpoint of a legacy snapshot.
+func HasLegacySnapshotWatermarks(ctx context.Context, conn *pgxpool.Pool, schemaName string, transferID string) (bool, error) {
+	table := (pgx.Identifier{schemaName, SignalTableName}).Sanitize()
+	query := `SELECT EXISTS (SELECT 1 FROM ` + table + ` WHERE transfer_id = $1 AND mark_type IN ($2, $3))`
+	var hasWatermarks bool
+	err := conn.QueryRow(ctx, query, transferID, dblog.LowWatermarkType, dblog.SuccessWatermarkType).Scan(&hasWatermarks)
+	return hasWatermarks, err
 }
 
 func DeleteWatermarks(ctx context.Context, conn *pgxpool.Pool, schemaName string, transferID string) error {

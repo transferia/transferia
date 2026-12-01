@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v4"
 	"github.com/stretchr/testify/require"
 	"github.com/transferia/transferia/pkg/abstract"
 	"github.com/transferia/transferia/pkg/providers/postgres/dblog"
@@ -252,4 +253,12 @@ func TestCountPublisherMetrics(t *testing.T) {
 		require.Zero(t, changeItems)
 		require.Zero(t, parsedRows)
 	})
+}
+
+func TestDBLogSnapshotCursorUsesStandardStrings(t *testing.T) {
+	config, err := pgx.ParseConfig("standard_conforming_strings=off")
+	require.NoError(t, err)
+	option := dblog.SnapshotConnectionConfig(dblog.Part{})
+	require.Equal(t, "on", option(config).RuntimeParams["standard_conforming_strings"])
+	require.Equal(t, "off", config.RuntimeParams["standard_conforming_strings"])
 }

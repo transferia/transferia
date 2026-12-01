@@ -156,22 +156,26 @@ func SetInitialState(tables []abstract.TableDescription, incrementalTables []abs
 			// table already contains predicate
 			continue
 		}
-		for _, incremental := range incrementalTables {
-			if incremental.CursorField == "" || incremental.InitialState == "" {
-				continue
-			}
-			if table.ID() == incremental.TableID() {
-				result[i] = abstract.TableDescription{
-					Name:   incremental.Name,
-					Schema: incremental.Namespace,
-					Filter: abstract.WhereStatement(fmt.Sprintf(`"%s" > %s`, incremental.CursorField, incremental.InitialState)),
-					EtaRow: 0,
-					Offset: 0,
-				}
+		if filter := initialCursorFilter(table.ID(), incrementalTables); filter != abstract.NoFilter {
+			result[i] = abstract.TableDescription{
+				Name:   table.Name,
+				Schema: table.Schema,
+				Filter: filter,
+				EtaRow: 0,
+				Offset: 0,
 			}
 		}
 	}
 	return result
+}
+
+func initialCursorFilter(tableID abstract.TableID, incrementalTables []abstract.IncrementalTable) abstract.WhereStatement {
+	for _, incremental := range slices.Backward(incrementalTables) {
+		if incremental.Initialized() && tableID == incremental.TableID() {
+			return abstract.WhereStatement(fmt.Sprintf(`"%s" > %s`, incremental.CursorField, incremental.InitialState))
+		}
+	}
+	return abstract.NoFilter
 }
 
 func (s *Storage) BuildArrTableDescriptionWithIncrementalState(tables []abstract.TableDescription, incrementalTables []abstract.IncrementalTable) []abstract.TableDescription {

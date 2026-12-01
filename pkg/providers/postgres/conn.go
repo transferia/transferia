@@ -14,6 +14,8 @@ import (
 	"github.com/transferia/transferia/pkg/providers/postgres/pgerrors"
 )
 
+type pgxConnConfigOption func(*pgx.ConnConfig) *pgx.ConnConfig
+
 // go-sumtype:decl DataTypesOption
 type DataTypesOption interface {
 	isDataTypeOption()

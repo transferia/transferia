@@ -86,8 +86,20 @@ func NewSnapshotLoader(cp coordinator.Coordinator, operation *model.TransferOper
 	}
 }
 
+func (l *SnapshotLoader) newAsyncSink(options ...abstract.SinkOption) (abstract.AsyncSink, error) {
+	return sink_factory.MakeAsyncSink(
+		l.transfer,
+		l.operation,
+		l.lgr,
+		l.registry,
+		l.cp,
+		middlewares.MakeConfig(middlewares.WithEnableRetries),
+		options...,
+	)
+}
+
 func (l *SnapshotLoader) LoadSnapshot(ctx context.Context) error {
-	tables, err := ObtainAllSrcTables(l.transfer, l.registry)
+	tables, err := obtainAllSrcTables(l.transfer, l.registry, l.operation)
 	if err != nil {
 		return errors.CategorizedErrorf(categories.Source, tableListErrorText, err)
 	}
@@ -531,7 +543,7 @@ func (l *SnapshotLoader) uploadMain(ctx context.Context, inTables []abstract.Tab
 	ctx, cancelUpload := context.WithCancel(ctx)
 	defer cancelUpload()
 
-	sourceStorage, err := storage_factory.NewStorage(l.transfer, l.cp, l.registry)
+	sourceStorage, err := storage_factory.NewStorageForOperation(l.transfer, l.cp, l.registry, l.operation)
 	if err != nil {
 		return errors.CategorizedErrorf(categories.Source, resolveStorageErrorText, err)
 	}
@@ -566,7 +578,12 @@ func (l *SnapshotLoader) uploadMain(ctx context.Context, inTables []abstract.Tab
 		return errors.CategorizedErrorf(categories.Target, "unable to start loading tables: %w", err)
 	}
 
-	// Start load tables on secondary workers
+	if mainReader, ok := sourceStorage.(abstract.MainSnapshotReader); ok {
+		if err := mainReader.StartMainRead(ctx, cancelUpload, tppSetter.AllPartsOrNil(), l.newAsyncSink); err != nil {
+			return errors.CategorizedErrorf(categories.Source, "unable to start main snapshot read: %w", err)
+		}
+	}
+
 	if err := l.cp.CreateOperationWorkers(l.operation.OperationID, runtime.SnapshotWorkersNum()); err != nil {
 		return errors.CategorizedErrorf(categories.Internal, "unable to create operation workers for operation '%v': %w", l.operation.OperationID, err)
 	}
@@ -642,7 +659,7 @@ func (l *SnapshotLoader) uploadSecondary(ctx context.Context) error {
 		return xerrors.Errorf("failed to set extra runtime transformations: %w", err)
 	}
 
-	sourceStorage, err := storage_factory.NewStorage(l.transfer, l.cp, l.registry)
+	sourceStorage, err := storage_factory.NewStorageForOperation(l.transfer, l.cp, l.registry, l.operation)
 	if err != nil {
 		return errors.CategorizedErrorf(categories.Source, resolveStorageErrorText, err)
 	}

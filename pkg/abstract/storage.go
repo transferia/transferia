@@ -382,6 +382,16 @@ type SnapshotableStorage interface {
 	EndSnapshot(ctx context.Context) error
 }
 
+// MainSnapshotReader runs the source reader on the main worker for the whole sharded snapshot.
+//
+// StartMainRead starts that reader before secondary workers load parts.
+// onError cancels the upload when the reader fails. EndSnapshot waits for it to stop.
+type MainSnapshotReader interface {
+	SnapshotableStorage
+
+	StartMainRead(ctx context.Context, onError context.CancelFunc, parts []*OperationTablePart, newSink func(...SinkOption) (AsyncSink, error)) error
+}
+
 //---------------------------------------------------------------------------------------------------------------------
 
 type SharedMemoryBuilder interface {
