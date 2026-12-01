@@ -486,14 +486,23 @@ func (p *replication) parseWal2JsonChanges(xld *pglogrepl.XLogData) ([]abstract.
 			logger.Log.Error(err.Error())
 		}
 		if p.skippedTables[tableID] {
-			p.logger.Debug("skipping changes for a table added after replication had started", log.String("table", tableID.String()))
+			p.logger.Debug("skipping WAL change for a table on the skip list", log.String("table", tableID.String()))
 			continue
 		}
 		if !p.changeProcessor.hasSchemaForTable(tableID) {
 			if p.config.collapseInheritTablesEnabled() {
 				parentID, err := p.changeProcessor.resolveParentTable(p.sharedCtx, p.conn, tableID)
+				if xerrors.Is(err, pgx.ErrNoRows) {
+					p.skippedTables[tableID] = true
+					p.logger.Warn(
+						"unable to load table information, skipping WAL changes for this table",
+						log.String("table", tableID.String()),
+						log.Error(err),
+					)
+					continue
+				}
 				if err != nil {
-					return nil, xerrors.Errorf("unable to resolve parent: %w", err)
+					return nil, xerrors.Errorf("unable to resolve parent for table %s: %w", tableID.Fqtn(), err)
 				}
 				if !isTableOrParentIncluded(p.altNames, parentID, includeableFilter, p.config.collapseInheritTablesEnabled()) {
 					p.skippedTables[tableID] = true // to prevent next time resolve for parent
