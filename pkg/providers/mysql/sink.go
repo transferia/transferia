@@ -13,6 +13,7 @@ import (
 	"github.com/transferia/transferia/internal/logger"
 	core_metrics "github.com/transferia/transferia/library/go/core/metrics"
 	"github.com/transferia/transferia/library/go/core/xerrors"
+	"github.com/transferia/transferia/library/go/core/xerrors/multierr"
 	"github.com/transferia/transferia/pkg/abstract"
 	"github.com/transferia/transferia/pkg/abstract/model"
 	"github.com/transferia/transferia/pkg/errors/coded"
@@ -38,12 +39,14 @@ WHERE (TABLE_SCHEMA = ?) AND (TABLE_NAME = ?)
 `
 
 const (
-	ErrCodeDuplicateKey      = 1062
-	ErrCodeSyntax            = 1064
-	ErrCodeLockTimeout       = 1205
-	ErrCodeDeadlock          = 1213
-	ErrCodeUnknownDatabase   = 1049
-	ErrCodeInvalidCredential = 1045
+	ErrCodeDuplicateKey       = 1062
+	ErrCodeDupKeyName         = 1061
+	ErrCodeCantDropFieldOrKey = 1091
+	ErrCodeSyntax             = 1064
+	ErrCodeLockTimeout        = 1205
+	ErrCodeDeadlock           = 1213
+	ErrCodeUnknownDatabase    = 1049
+	ErrCodeInvalidCredential  = 1045
 )
 
 const maxSampleLen = 10000
@@ -208,16 +211,8 @@ func (s *sinker) prepareInputPerTables(input []abstract.ChangeItem) (map[abstrac
 				s.logger.Infof("Skipped dropping table '%v.%v' due cleanup policy", db, row.Table)
 				continue
 			}
-			ddlQ := EnableFKQuery
-			if s.config.SkipKeyChecks {
-				ddlQ = DisableFKQuery
-			}
-			ddlQ += fmt.Sprintf("DROP TABLE IF EXISTS `%v`.`%v`", db, row.Table)
-			if _, err := s.db.Exec(ddlQ); err != nil {
-				s.logger.Warn("Unable to exec DDL:\n"+util.SampleForLogging(ddlQ, maxSampleLen), log.Error(err))
-				return nil, xerrors.Errorf("unable to drop table: %w", err)
-			} else {
-				s.logger.Infof("Done DDL:\n%v", util.SampleForLogging(ddlQ, maxSampleLen))
+			if err := s.dropTable(db, row.Table, s.config.SkipKeyChecks); err != nil {
+				return nil, xerrors.Errorf("unable to drop table while preparing per-table input: %w", err)
 			}
 		case abstract.TruncateTableKind:
 			if s.config.Cleanup != model.Truncate {
@@ -274,7 +269,7 @@ func (s *sinker) prepareInputPerTables(input []abstract.ChangeItem) (map[abstrac
 	}
 	for tableID, rows := range tables {
 		if err := s.checkTable(tableID, rows[0].TableSchema); err != nil {
-			return nil, err
+			return nil, xerrors.Errorf("unable to check target table %s: %w", tableID.Fqtn(), err)
 		}
 	}
 	return tables, nil
@@ -293,6 +288,40 @@ func (s *sinker) refreshState() error {
 
 func emptyTableID(id abstract.TableID) bool {
 	return id.Namespace == "" && id.Name == ""
+}
+
+func (s *sinker) dropTable(database, table string, skipKeyChecks bool) (resultErr error) {
+	ctx := context.Background()
+	connection, err := s.db.Conn(ctx)
+	if err != nil {
+		return xerrors.Errorf("unable to get a connection to drop table: %w", err)
+	}
+	defer func() {
+		if closeErr := connection.Close(); closeErr != nil {
+			resultErr = multierr.Append(resultErr, xerrors.Errorf("unable to close the table cleanup connection: %w", closeErr))
+		}
+	}()
+
+	foreignKeyChecks := EnableFKQuery
+	if skipKeyChecks {
+		foreignKeyChecks = DisableFKQuery
+	}
+	if _, err = connection.ExecContext(ctx, foreignKeyChecks); err != nil {
+		return xerrors.Errorf("unable to configure foreign key checks before dropping table: %w", err)
+	}
+	defer func() {
+		if _, restoreErr := connection.ExecContext(ctx, "SET FOREIGN_KEY_CHECKS=1"); restoreErr != nil {
+			resultErr = multierr.Append(resultErr, xerrors.Errorf("unable to restore foreign key checks after dropping table: %w", restoreErr))
+		}
+	}()
+
+	statement := fmt.Sprintf("DROP TABLE IF EXISTS `%v`.`%v`", database, table)
+	if _, err = connection.ExecContext(ctx, statement); err != nil {
+		s.logger.Warn("Unable to exec DDL:\n"+util.SampleForLogging(statement, maxSampleLen), log.Error(err))
+		return xerrors.Errorf("unable to drop table: %w", err)
+	}
+	s.logger.Infof("Done DDL:\n%v", util.SampleForLogging(statement, maxSampleLen))
+	return nil
 }
 
 func (s *sinker) perTransactionPush(input []abstract.ChangeItem) error {
@@ -342,13 +371,8 @@ func (s *sinker) perTransactionPush(input []abstract.ChangeItem) error {
 					s.logger.Infof("Skipped dropping table '%v.%v' due cleanup policy", db, row.Table)
 					continue
 				}
-				ddlQ := DisableFKQuery
-				ddlQ += fmt.Sprintf("DROP TABLE IF EXISTS `%v`.`%v`", db, row.Table)
-				if _, err := s.db.Exec(ddlQ); err != nil {
-					s.logger.Warn("Unable to exec DDL:\n"+util.SampleForLogging(ddlQ, maxSampleLen), log.Error(err))
-					return xerrors.Errorf("unable to drop table: %w", err)
-				} else {
-					s.logger.Infof("Done DDL:\n%v", util.SampleForLogging(ddlQ, maxSampleLen))
+				if err := s.dropTable(db, row.Table, true); err != nil {
+					return xerrors.Errorf("unable to drop table while preparing transaction: %w", err)
 				}
 			case abstract.TruncateTableKind:
 				if s.config.Cleanup != model.Truncate {
@@ -401,7 +425,7 @@ func (s *sinker) perTransactionPush(input []abstract.ChangeItem) error {
 		// we have 1 or 2 transaction, no need to squash in between transactions
 		for _, tx := range txs {
 			if err := s.runTX(tx); err != nil {
-				return err
+				return xerrors.Errorf("unable to run batch transaction: %w", err)
 			}
 		}
 	} else {

@@ -515,6 +515,126 @@ func Test_pushQuires_Deadlock_ReturnsCodedError(t *testing.T) {
 	require.True(t, codes.MySQLDeadlock.Contains(err), "expected MySQLDeadlock, got: %v", err)
 }
 
+func TestPrepareInputPerTablesReturnsIndexDDLErrors(t *testing.T) {
+	for _, testCase := range []struct {
+		name      string
+		statement string
+		code      uint16
+	}{
+		{name: "duplicate index", statement: "ALTER TABLE `db`.`t` ADD KEY `idx_a` (`a`)", code: ErrCodeDupKeyName},
+		{name: "missing index", statement: "ALTER TABLE `db`.`t` DROP INDEX `idx_a`", code: ErrCodeCantDropFieldOrKey},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer db.Close()
+
+			mock.ExpectExec(".*").WillReturnError(&mysql.MySQLError{Number: testCase.code})
+			s := &sinker{
+				cache:  map[abstract.TableID]*abstract.TableSchema{},
+				db:     db,
+				config: &MysqlDestination{},
+				logger: logger.Log,
+			}
+
+			_, err = s.prepareInputPerTables([]abstract.ChangeItem{{
+				Kind:         abstract.DDLKind,
+				ColumnValues: []any{testCase.statement},
+			}})
+			require.Error(t, err)
+			require.True(t, IsErrorCode(err, testCase.code), "expected MySQL error %d, got: %v", testCase.code, err)
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestRunTXReturnsIndexDDLErrors(t *testing.T) {
+	for _, testCase := range []struct {
+		name      string
+		statement string
+		code      uint16
+	}{
+		{name: "duplicate index", statement: "ALTER TABLE `db`.`t` ADD KEY `idx_a` (`a`)", code: ErrCodeDupKeyName},
+		{name: "missing index", statement: "ALTER TABLE `db`.`t` DROP INDEX `idx_a`", code: ErrCodeCantDropFieldOrKey},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer db.Close()
+
+			mock.ExpectBegin()
+			mock.ExpectExec(regexp.QuoteMeta(EnableFKQuery + "SET UNIQUE_CHECKS=1;\n")).WillReturnResult(sqlmock.NewResult(0, 0))
+			mock.ExpectExec(regexp.QuoteMeta(testCase.statement)).WillReturnError(&mysql.MySQLError{Number: testCase.code})
+			mock.ExpectRollback()
+
+			s := &sinker{
+				db:                 db,
+				config:             &MysqlDestination{SQLMode: "default"},
+				logger:             logger.Log,
+				pendingTableCounts: map[abstract.TableID]int{},
+			}
+			err = s.runTX(txBatch{
+				gtid:           "ddl",
+				queries:        []string{testCase.statement},
+				size:           len(testCase.statement),
+				tableRowCounts: map[abstract.TableID]int{},
+				lsn:            0,
+			})
+			require.Error(t, err)
+			require.True(t, IsErrorCode(err, testCase.code), "expected MySQL error %d, got: %v", testCase.code, err)
+			require.NoError(t, s.currentTX.Rollback())
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestDropTableDisablesAndRestoresForeignKeyChecks(t *testing.T) {
+	for _, testCase := range []struct {
+		name       string
+		dropErr    error
+		restoreErr error
+	}{
+		{name: "success", dropErr: nil, restoreErr: nil},
+		{name: "drop failure", dropErr: xerrors.New("drop failed"), restoreErr: nil},
+		{name: "restore failure", dropErr: nil, restoreErr: xerrors.New("restore failed")},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer db.Close()
+
+			mock.ExpectExec(regexp.QuoteMeta("SET FOREIGN_KEY_CHECKS=0")).WillReturnResult(sqlmock.NewResult(0, 0))
+			dropExpectation := mock.ExpectExec(regexp.QuoteMeta("DROP TABLE IF EXISTS `db`.`child`"))
+			if testCase.dropErr == nil {
+				dropExpectation.WillReturnResult(sqlmock.NewResult(0, 0))
+			} else {
+				dropExpectation.WillReturnError(testCase.dropErr)
+			}
+			restoreExpectation := mock.ExpectExec(regexp.QuoteMeta("SET FOREIGN_KEY_CHECKS=1"))
+			if testCase.restoreErr == nil {
+				restoreExpectation.WillReturnResult(sqlmock.NewResult(0, 0))
+			} else {
+				restoreExpectation.WillReturnError(testCase.restoreErr)
+			}
+
+			s := &sinker{db: db, logger: logger.Log}
+			err = s.dropTable("db", "child", true)
+			if testCase.dropErr == nil && testCase.restoreErr == nil {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+				if testCase.dropErr != nil {
+					require.ErrorContains(t, err, testCase.dropErr.Error())
+				}
+				if testCase.restoreErr != nil {
+					require.ErrorContains(t, err, testCase.restoreErr.Error())
+				}
+			}
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
 func recipeTarget(t *testing.T) (*MysqlDestination, *sql.DB) {
 	if tcrecipes.Enabled() {
 		t.Skip("no mysql recipe for this package outside ya make")

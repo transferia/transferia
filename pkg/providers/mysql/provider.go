@@ -241,7 +241,7 @@ func (p *Provider) Activate(ctx context.Context, task *model.TransferOperation, 
 		if err := callbacks.Cleanup(tables); err != nil {
 			return xerrors.Errorf("Sinker cleanup failed: %w", err)
 		}
-		if err := LoadMysqlSchema(p.transfer, task, registry, false); err != nil {
+		if err := LoadMysqlSchema(p.transfer, task, registry, MysqlSchemaPhasePre); err != nil {
 			return xerrors.Errorf("Cannot load schema from source database: %w", err)
 		}
 
@@ -252,7 +252,7 @@ func (p *Provider) Activate(ctx context.Context, task *model.TransferOperation, 
 			return xerrors.Errorf("Snapshot loading failed: %w", err)
 		}
 		if p.transfer.SnapshotOnly() {
-			if err := LoadMysqlSchema(p.transfer, task, registry, true); err != nil {
+			if err := LoadMysqlSchema(p.transfer, task, registry, MysqlSchemaPhasePost); err != nil {
 				return xerrors.Errorf("Cannot load schema from source database: %w", err)
 			}
 		}
@@ -272,7 +272,7 @@ func (p *Provider) Deactivate(ctx context.Context, task *model.TransferOperation
 		return xerrors.Errorf("Unable to remove tracker: %w", err)
 	}
 	if !p.transfer.IncrementOnly() {
-		if err := LoadMysqlSchema(p.transfer, task, solomon.NewRegistry(solomon.NewRegistryOpts()), true); err != nil {
+		if err := LoadMysqlSchema(p.transfer, task, solomon.NewRegistry(solomon.NewRegistryOpts()), MysqlSchemaPhasePost); err != nil {
 			return xerrors.Errorf("Cannot load schema from source database: %w", err)
 		}
 	}
@@ -292,7 +292,7 @@ func (p *Provider) CleanupSource(ctx context.Context) error {
 }
 
 func (p *Provider) Update(ctx context.Context, addedTables []abstract.TableDescription) error {
-	return LoadMysqlSchema(p.transfer, new(model.TransferOperation), p.registry, false)
+	return loadMysqlSchemaForUpdate(p.transfer, new(model.TransferOperation), p.registry, addedTables)
 }
 
 func (p *Provider) Type() abstract.ProviderType {

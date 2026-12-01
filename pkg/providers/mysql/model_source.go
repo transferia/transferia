@@ -67,31 +67,6 @@ var _ model.WithConnectionID = (*MysqlSource)(nil)
 var _ model.EndpointParamsDbDefaults = (*MysqlSource)(nil)
 var _ model.ConnectionChecker = (*MysqlSource)(nil)
 
-type MysqlDumpSteps struct {
-	View    bool
-	Routine bool
-	Trigger bool
-	Tables  bool
-}
-
-func DefaultMysqlDumpPreSteps() *MysqlDumpSteps {
-	return &MysqlDumpSteps{
-		Tables:  true,
-		View:    false,
-		Routine: false,
-		Trigger: false,
-	}
-}
-
-func DefaultMysqlDumpPostSteps() *MysqlDumpSteps {
-	return &MysqlDumpSteps{
-		Tables:  false,
-		View:    false,
-		Routine: false,
-		Trigger: false,
-	}
-}
-
 func (s *MysqlSource) MarshalLogObject(enc zapcore.ObjectEncoder) error {
 	return logger.MarshalSanitizedObject(s, enc)
 }
@@ -188,9 +163,13 @@ func (s *MysqlSource) WithSnapshotShardingDefaults() {
 func (s *MysqlSource) WithMysqlDumpDefaults() {
 	if s.PreSteps == nil {
 		s.PreSteps = DefaultMysqlDumpPreSteps()
+	} else {
+		s.PreSteps.WithDefaults(DefaultMysqlDumpPreSteps())
 	}
 	if s.PostSteps == nil {
 		s.PostSteps = DefaultMysqlDumpPostSteps()
+	} else {
+		s.PostSteps.WithDefaults(DefaultMysqlDumpPostSteps())
 	}
 }
 

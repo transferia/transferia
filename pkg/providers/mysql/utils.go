@@ -184,19 +184,54 @@ func prepareArrayWithTypes(rows sqlRows, colNameToColTypeName map[string]string,
 }
 
 func pushCreateTable(ctx context.Context, tx Queryable, table abstract.TableID, st time.Time, pusher abstract.Pusher) error {
-	ddlItem := ddlValue{
-		statement:  "",
-		commitTime: st,
-		schema:     table.Namespace,
-		name:       "",
-	}
+	var tableName string
+	var statement string
 	query := fmt.Sprintf("SHOW CREATE TABLE `%v`.`%v`;", table.Namespace, table.Name)
-	err := tx.QueryRowContext(ctx, query).Scan(&ddlItem.name, &ddlItem.statement)
-	if err != nil {
+	if err := tx.QueryRowContext(ctx, query).Scan(&tableName, &statement); err != nil {
 		return xerrors.Errorf("unable to get create table statement: %w", err)
 	}
-	ddlItem.statement = strings.Replace(ddlItem.statement, "CREATE TABLE", "CREATE TABLE IF NOT EXISTS", 1)
-	return applyDDLs([]ddlValue{ddlItem}, pusher)
+	statement = strings.Replace(statement, "CREATE TABLE", "CREATE TABLE IF NOT EXISTS", 1)
+	item := new(abstract.ChangeItem)
+	item.CommitTime = uint64(st.UnixNano())
+	item.Kind = abstract.DDLKind
+	item.Schema = table.Namespace
+	item.Table = tableName
+	item.ColumnValues = []interface{}{statement}
+	if err := pushCreateTableDDL(item, pusher); err != nil {
+		return xerrors.Errorf("unable to apply create table DDL for %s.%s: %w", table.Namespace, table.Name, err)
+	}
+	return nil
+}
+
+const (
+	tableAlreadyExistsErrorCode      = uint16(1050)
+	tableOrViewNotExistsErrorCode    = uint16(1146)
+	routineAlreadyExistsErrorCode    = uint16(1304)
+	triggerAlreadyExistsErrorCode    = uint16(1359)
+	foreignKeyAlreadyExistsErrorCode = uint16(1826)
+)
+
+func pushCreateTableDDL(item *abstract.ChangeItem, pusher abstract.Pusher) error {
+	for attempt := 0; attempt < 2; attempt++ {
+		err := pusher([]abstract.ChangeItem{*item})
+		if err == nil || isSchemaObjectAlreadyExistsError(err) {
+			return nil
+		}
+		if attempt == 0 && IsErrorCode(err, tableOrViewNotExistsErrorCode) {
+			continue
+		}
+		logger.Log.Warnf("Unable to apply ddl:\n%v\nerr:%v", item.ColumnValues[0], err)
+		return xerrors.Errorf("unable to apply DDL for table %v: %w", item.Table, err)
+	}
+	return nil
+}
+
+func isSchemaObjectAlreadyExistsError(err error) bool {
+	return IsErrorCode(err, tableAlreadyExistsErrorCode) ||
+		IsErrorCode(err, ErrCodeDupKeyName) ||
+		IsErrorCode(err, routineAlreadyExistsErrorCode) ||
+		IsErrorCode(err, triggerAlreadyExistsErrorCode) ||
+		IsErrorCode(err, foreignKeyAlreadyExistsErrorCode)
 }
 
 // fileOffset for next file we add this number to LSN

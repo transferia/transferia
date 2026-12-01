@@ -6,6 +6,7 @@ import (
 	"github.com/transferia/transferia/internal/logger"
 	core_metrics "github.com/transferia/transferia/library/go/core/metrics"
 	"github.com/transferia/transferia/library/go/core/xerrors"
+	"github.com/transferia/transferia/library/go/core/xerrors/multierr"
 	"github.com/transferia/transferia/pkg/abstract"
 	"github.com/transferia/transferia/pkg/abstract/coordinator"
 	"github.com/transferia/transferia/pkg/abstract/model"
@@ -80,7 +81,21 @@ func RemoveTracker(src *MysqlSource, id string, cp coordinator.Coordinator, regi
 	return nil
 }
 
-func LoadMysqlSchema(transfer *model.Transfer, task *model.TransferOperation, registry core_metrics.Registry, isAfter bool) error {
+// MysqlSchemaPhase identifies a transfer lifecycle point at which schema objects are applied.
+type MysqlSchemaPhase string
+
+const (
+	MysqlSchemaPhasePre  MysqlSchemaPhase = "pre"
+	MysqlSchemaPhasePost MysqlSchemaPhase = "post"
+)
+
+type mysqlSchemaLoadRequest struct {
+	phase       MysqlSchemaPhase
+	steps       *MysqlDumpSteps
+	tableFilter schemaTableFilter
+}
+
+func LoadMysqlSchema(transfer *model.Transfer, task *model.TransferOperation, registry core_metrics.Registry, phase MysqlSchemaPhase) error {
 	mysqlSource, ok := transfer.Src.(*MysqlSource)
 	if !ok {
 		return nil
@@ -88,23 +103,151 @@ func LoadMysqlSchema(transfer *model.Transfer, task *model.TransferOperation, re
 	if transfer.SrcType() != transfer.DstType() {
 		return nil
 	}
-	sink, err := sink_factory.MakeAsyncSink(transfer, task, logger.Log, registry, coordinator.NewFakeClient(), middlewares.MakeConfig(middlewares.WithNoData))
-	if err != nil {
-		return xerrors.Errorf("unable to make sinker: %w", err)
-	}
-	defer sink.Close()
+	mysqlSource.WithMysqlDumpDefaults()
 
 	var steps *MysqlDumpSteps
-	if isAfter {
-		steps = mysqlSource.PostSteps
-	} else {
+	switch phase {
+	case MysqlSchemaPhasePre:
 		steps = mysqlSource.PreSteps
+	case MysqlSchemaPhasePost:
+		steps = mysqlSource.PostSteps
+	default:
+		return xerrors.Errorf("unknown MySQL schema phase %q", phase)
+	}
+	if !steps.AnyStepIsTrue() {
+		return nil
+	}
+	return loadMysqlSchema(transfer, task, registry, mysqlSchemaLoadRequest{
+		phase:       phase,
+		steps:       steps,
+		tableFilter: nil,
+	})
+}
+
+func loadMysqlSchemaForUpdate(
+	transfer *model.Transfer,
+	task *model.TransferOperation,
+	registry core_metrics.Registry,
+	addedTables []abstract.TableDescription,
+) error {
+	request, ok := mysqlSchemaLoadRequestForUpdate(transfer, addedTables)
+	if !ok {
+		return nil
+	}
+	return loadMysqlSchema(transfer, task, registry, request)
+}
+
+func mysqlSchemaLoadRequestForUpdate(
+	transfer *model.Transfer,
+	addedTables []abstract.TableDescription,
+) (mysqlSchemaLoadRequest, bool) {
+	if len(addedTables) == 0 {
+		return mysqlSchemaLoadRequest{phase: "", steps: nil, tableFilter: nil}, false
+	}
+	mysqlSource, ok := transfer.Src.(*MysqlSource)
+	if !ok || transfer.SrcType() != transfer.DstType() {
+		return mysqlSchemaLoadRequest{phase: "", steps: nil, tableFilter: nil}, false
+	}
+	mysqlSource.WithMysqlDumpDefaults()
+
+	return mysqlSchemaLoadRequest{
+		phase:       MysqlSchemaPhasePre,
+		steps:       mysqlSource.PreSteps,
+		tableFilter: newSchemaTableFilter(addedTables),
+	}, true
+}
+
+func loadMysqlSchema(
+	transfer *model.Transfer,
+	task *model.TransferOperation,
+	registry core_metrics.Registry,
+	request mysqlSchemaLoadRequest,
+) (resultErr error) {
+	mysqlSource, ok := transfer.Src.(*MysqlSource)
+	if !ok {
+		return nil
+	}
+	if transfer.SrcType() != transfer.DstType() || !request.steps.AnyStepIsTrue() {
+		return nil
+	}
+	logger.Log.Infof(
+		"Applying MySQL schema %s phase (all tables: %t, selected tables: %d)",
+		request.phase,
+		request.tableFilter == nil,
+		len(request.tableFilter),
+	)
+
+	schemaTransfer, err := mysqlSchemaTransfer(transfer)
+	if err != nil {
+		return xerrors.Errorf("unable to prepare MySQL schema transfer: %w", err)
 	}
 
-	if err = CopySchema(mysqlSource, steps, abstract.PusherFromAsyncSink(sink), registry); err != nil {
-		return xerrors.Errorf("unable to copy mysql schema: %w", err)
+	sinkCount := 1
+	if request.steps.IndexesAndForeignKeysEnabled() {
+		sinkCount = indexBuildConcurrency
+	}
+	sinks, pushers, err := makeMysqlSchemaSinks(schemaTransfer, task, registry, request.phase, sinkCount)
+	if err != nil {
+		return xerrors.Errorf("unable to create MySQL schema sinks: %w", err)
+	}
+	defer func() {
+		resultErr = multierr.Combine(resultErr, closeMysqlSchemaSinks(sinks))
+	}()
+
+	objectFilter := abstract.NewIntersectionIncludeable(mysqlSource, transfer)
+	if err = copySchema(mysqlSource, request.steps, pushers, objectFilter, request.tableFilter, registry); err != nil {
+		return xerrors.Errorf("unable to copy MySQL schema during %s phase: %w", request.phase, err)
 	}
 	return nil
+}
+
+func mysqlSchemaTransfer(transfer *model.Transfer) (*model.Transfer, error) {
+	destination, ok := transfer.Dst.(*MysqlDestination)
+	if !ok {
+		return nil, xerrors.Errorf("unexpected MySQL schema destination type: %T", transfer.Dst)
+	}
+
+	transferCopy := *transfer
+	destinationCopy := *destination
+	// Schema DDL is pushed one statement at a time. Disabling transaction batching here
+	// keeps retry handling local to schema copy without altering replication DDL semantics.
+	destinationCopy.PerTransactionPush = false
+	transferCopy.Dst = &destinationCopy
+	return &transferCopy, nil
+}
+
+func makeMysqlSchemaSinks(
+	transfer *model.Transfer,
+	task *model.TransferOperation,
+	registry core_metrics.Registry,
+	phase MysqlSchemaPhase,
+	count int,
+) ([]abstract.AsyncSink, []abstract.Pusher, error) {
+	if count < 1 {
+		return nil, nil, xerrors.Errorf("invalid MySQL schema sink count: %d", count)
+	}
+	sinks := make([]abstract.AsyncSink, 0, count)
+	pushers := make([]abstract.Pusher, 0, count)
+	for len(sinks) < count {
+		sink, err := sink_factory.MakeAsyncSink(transfer, task, logger.Log, registry, coordinator.NewFakeClient(), middlewares.MakeConfig(middlewares.WithNoData))
+		if err != nil {
+			makeErr := xerrors.Errorf("unable to make sink %d of %d for MySQL schema %s phase: %w", len(sinks)+1, count, phase, err)
+			return nil, nil, multierr.Combine(makeErr, closeMysqlSchemaSinks(sinks))
+		}
+		sinks = append(sinks, sink)
+		pushers = append(pushers, abstract.PusherFromAsyncSink(sink))
+	}
+	return sinks, pushers, nil
+}
+
+func closeMysqlSchemaSinks(sinks []abstract.AsyncSink) error {
+	var result error
+	for i := len(sinks) - 1; i >= 0; i-- {
+		if err := sinks[i].Close(); err != nil {
+			result = multierr.Append(result, xerrors.Errorf("unable to close MySQL schema sink %d: %w", i+1, err))
+		}
+	}
+	return result
 }
 
 func isFailOnDecimal(transfer *model.Transfer) bool {
