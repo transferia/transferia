@@ -2866,6 +2866,7 @@
   "pkg/util/zigzag.go":"transfer_manager/go/pkg/util/zigzag.go",
   "pkg/util/zigzag_test.go":"transfer_manager/go/pkg/util/zigzag_test.go",
   "pkg/worker/tasks/activate_delivery.go":"transfer_manager/go/pkg/worker/tasks/activate_delivery.go",
+  "pkg/worker/tasks/activate_delivery_test.go":"transfer_manager/go/pkg/worker/tasks/activate_delivery_test.go",
   "pkg/worker/tasks/add_tables.go":"transfer_manager/go/pkg/worker/tasks/add_tables.go",
   "pkg/worker/tasks/asynchronous_snapshot_state.go":"transfer_manager/go/pkg/worker/tasks/asynchronous_snapshot_state.go",
   "pkg/worker/tasks/asynchronous_snapshot_state_test.go":"transfer_manager/go/pkg/worker/tasks/asynchronous_snapshot_state_test.go",

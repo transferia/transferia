@@ -27,16 +27,6 @@ var NoTablesError = coded.Errorf(error_codes.NoTablesFound, "Unable to find any 
 func ActivateDelivery(ctx context.Context, task *model.TransferOperation, cp coordinator.Coordinator, transfer model.Transfer, registry core_metrics.Registry) error {
 	rollbacks := util.Rollbacks{}
 	defer rollbacks.Do()
-	rollbacks.Add(func() {
-		// apparently this may happen only if replication was started ?
-		// for async activation we will not need it only for replication stage
-		// TODO: remove set status when async replication is implemented
-		if !transfer.AsyncOperations || !transfer.SnapshotOnly() {
-			if err := cp.SetStatus(transfer.ID, model.Failing); err != nil {
-				logger.Log.Warn("failed to set failing transfer's status", log.Error(err))
-			}
-		}
-	})
 	operation := task
 	if operation == nil {
 		operation = new(model.TransferOperation)
