@@ -75,6 +75,9 @@ func (d *YdbDestination) MDBClusterID() string {
 	if d.IsOnPremise {
 		return ""
 	}
+	if d.DatabaseID != "" {
+		return d.DatabaseID
+	}
 	return d.Instance + d.Database
 }
 

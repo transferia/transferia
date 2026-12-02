@@ -96,6 +96,9 @@ func (s *YdbSource) MDBClusterID() string {
 	if s.IsOnPremise {
 		return ""
 	}
+	if s.DatabaseID != "" {
+		return s.DatabaseID
+	}
 	return s.Instance + s.Database
 }
 
