@@ -85,7 +85,7 @@ require (
 	go.uber.org/mock v0.6.0
 	go.uber.org/zap v1.28.0
 	go.ytsaurus.tech/library/go/core/log v0.0.5
-	go.ytsaurus.tech/yt/go v0.0.35
+	go.ytsaurus.tech/yt/go v0.0.36
 	golang.org/x/crypto v0.55.0
 	golang.org/x/exp v0.0.0-20260410095643-746e56fc9e2f
 	golang.org/x/mod v0.41.0
