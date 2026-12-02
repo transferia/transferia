@@ -68,7 +68,7 @@ func resolveHostsByConnection(clickhouseConn *conn_clickhouse.Connection, shardG
 	}
 
 	if len(hosts) == 0 {
-		return nil, abstract.NewFatalError(xerrors.Errorf("can't find shards for connection of ClickHouse '%v' and shard group '%v'", clickhouseConn, shardGroup))
+		return nil, abstract.NewFatalError(xerrors.Errorf("can't find shards for connection of ClickHouse cluster '%s' and shard group '%s'", clickhouseConn.ClusterID, shardGroup))
 	}
 
 	return hosts, nil

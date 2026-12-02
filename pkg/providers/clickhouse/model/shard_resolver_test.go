@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/transferia/transferia/library/go/core/xerrors"
+	"github.com/transferia/transferia/pkg/abstract/model"
 	"github.com/transferia/transferia/pkg/connection/clickhouse"
 	"github.com/transferia/transferia/pkg/dbaas"
 )
@@ -170,4 +171,46 @@ func TestResolveShardGroupHostsAndShards(t *testing.T) {
 		"shard1": {hosts[0]},
 		"shard2": {hosts[1]},
 	})
+}
+
+// TestResolveHostsByConnectionPasswordLeak guards against the ClickHouse
+// connection password leaking into the error message when a non-existent
+// shard group is requested.
+//
+// Data-flow (before the fix):
+//  1. resolveHostsByConnection formatted the entire *conn_clickhouse.Connection
+//     struct with %v, which included the Password field (model.SecretString,
+//     a plain string with no String() redaction).
+//  2. The error was wrapped by ResolveShardGroupHostsAndShards.
+//  3. taskWorkflow.OnError called errors.ToTransferStatusMessage(taskErr),
+//     which set result.Message = err.Error() — no sanitization.
+//  4. StatusMessagesToWarningText rendered the message into the warning text.
+//  5. apipb.Transfer.Warning was exposed via GET /v1/transfer (API_SCOPE_PUBLIC).
+//
+// The fix replaces the %v format of the entire Connection struct with
+// only the ClusterID and shard group name, which are safe to log.
+// This test asserts that the password is NOT present in the error message.
+func TestResolveHostsByConnectionPasswordLeak(t *testing.T) {
+	const password = "my-super-secret-password"
+
+	conn := &clickhouse.Connection{
+		Hosts: []*clickhouse.Host{
+			{Name: "host1", ShardName: "shard1", HTTPPort: 9001, NativePort: 9000},
+			{Name: "host2", ShardName: "shard2", HTTPPort: 9001, NativePort: 9000},
+		},
+		User:        "test_user",
+		Password:    model.SecretString(password),
+		ClusterID:   "cluster-id",
+		ShardGroups: map[string][]string{"shard-group-present": {"shard1", "shard2"}},
+	}
+
+	// Request a non-existent shard group — this triggers the error path.
+	_, _, err := ResolveShardGroupHostsAndShards(
+		context.Background(), conn, "connection-id", "shard-absent-01", 9000, 9001,
+	)
+	require.Error(t, err, "resolving a non-existent shard group must fail")
+
+	// The error message must NOT contain the password.
+	require.NotContains(t, err.Error(), password,
+		"ClickHouse connection password leaked into error message: %s", err.Error())
 }
