@@ -27,7 +27,7 @@ func StartMariaDBForSource(t *testing.T, src *provider_mysql.MysqlSource) func()
 	t.Cleanup(cancel)
 
 	req := testcontainers_go.ContainerRequest{
-		Image:        "mariadb:10.6",
+		Image:        "registry.yandex.net/docker.io/library/mariadb:10.6@sha256:75079c0fb96894284d00d035bc4bef94234814f6f6c28b79877bc69d3285d760",
 		ExposedPorts: []string{"3306/tcp"},
 		Env: map[string]string{
 			"MARIADB_ROOT_PASSWORD": password,
