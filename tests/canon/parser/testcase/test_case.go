@@ -59,14 +59,14 @@ func LoadStaticTestCases(t *testing.T, samples embed.FS) map[string]TestCase {
 		cases[caseName] = TestCase{
 			TopicName:    source.GroupTopics[0],
 			ParserConfig: parserConfig,
-			Data:         MakeDefaultPersqueueReadMessage(sampleData),
+			Data:         MakeDefaultReadMessage(sampleData),
 		}
 		return nil
 	}))
 	return cases
 }
 
-func MakeDefaultPersqueueReadMessage(data []byte) parsers.Message {
+func MakeDefaultReadMessage(data []byte) parsers.Message {
 	return parsers.Message{
 		Offset:     123,
 		SeqNo:      32,

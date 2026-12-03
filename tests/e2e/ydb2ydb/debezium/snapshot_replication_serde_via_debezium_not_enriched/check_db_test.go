@@ -22,7 +22,7 @@ import (
 	"github.com/transferia/transferia/tests/helpers/testenv"
 	"github.com/transferia/transferia/tests/helpers/transfer"
 	helpers_transformer "github.com/transferia/transferia/tests/helpers/transformer"
-	"github.com/transferia/transferia/tests/helpers/ydb"
+	ydbsnapshot "github.com/transferia/transferia/tests/helpers/ydb/table/snapshot"
 	"github.com/transferia/transferia/tests/helpers/ydb/testdata"
 )
 
@@ -84,7 +84,7 @@ func TestSnapshotAndReplicationSerDeViaDebeziumNotEnriched(t *testing.T) {
 	require.NoError(t, storage.WaitEqualRowsCountDifferentTables(t, "", path, "", pathOut, storagecomparison.GetSampleableStorageByModel(t, src), storagecomparison.GetSampleableStorageByModel(t, dst), 60*time.Second))
 	worker.Close(t)
 
-	dump := ydb.PullDataFromTable(t,
+	dump := ydbsnapshot.PullDataFromTable(t,
 		os.Getenv("YDB_TOKEN"),
 		testenv.GetEnvOfFail(t, "YDB_DATABASE"),
 		testenv.GetEnvOfFail(t, "YDB_ENDPOINT"),

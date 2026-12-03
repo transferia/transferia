@@ -10,7 +10,7 @@ import (
 	provider_ydb "github.com/transferia/transferia/pkg/providers/ydb"
 	eo "github.com/transferia/transferia/tests/e2e/ch_exactly_once_snapshot"
 	_ "github.com/transferia/transferia/tests/helpers/registration/ydb"
-	ydbrecipe "github.com/transferia/transferia/tests/helpers/ydb/recipe"
+	ydbrecipe "github.com/transferia/transferia/tests/helpers/ydb/recipe/ydb"
 	ydb_table "github.com/ydb-platform/ydb-go-sdk/v3/table"
 )
 

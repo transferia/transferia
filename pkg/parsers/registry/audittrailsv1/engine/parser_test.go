@@ -29,7 +29,7 @@ func init() {
 	rawLines = strings.Split(string(parserTest), "\n")
 }
 
-func makePersqueueReadMessage(i int, rawLine string) parsers.Message {
+func makeReadMessage(i int, rawLine string) parsers.Message {
 	return parsers.Message{
 		Offset:     uint64(i),
 		SeqNo:      0,
@@ -70,7 +70,7 @@ func TestNotElastic(t *testing.T) {
 			stats.NewSourceStats(metrics.NewRegistry()),
 		)
 		require.NoError(t, err)
-		msg := makePersqueueReadMessage(0, line)
+		msg := makeReadMessage(0, line)
 		result := parser.Do(msg, abstract.Partition{Partition: 0, Topic: "my-topic-name"})
 		require.Len(t, result, 1)
 		result[0] = normalizeChangeItem(result[0])
@@ -94,7 +94,7 @@ func TestElastic(t *testing.T) {
 			stats.NewSourceStats(metrics.NewRegistry()),
 		)
 		require.NoError(t, err)
-		msg := makePersqueueReadMessage(0, line)
+		msg := makeReadMessage(0, line)
 		result := parser.Do(msg, abstract.Partition{Partition: 0, Topic: "my-topic-name"})
 		require.Len(t, result, 1)
 		result[0] = normalizeChangeItem(result[0])

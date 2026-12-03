@@ -22,7 +22,7 @@ import (
 	"github.com/transferia/transferia/tests/helpers/storage/storagecomparison"
 	"github.com/transferia/transferia/tests/helpers/testenv"
 	transferhelpers "github.com/transferia/transferia/tests/helpers/transfer"
-	ydbrecipe "github.com/transferia/transferia/tests/helpers/ydb/recipe"
+	ydbrecipe "github.com/transferia/transferia/tests/helpers/ydb/recipe/ydb"
 	ydb_go_sdk "github.com/ydb-platform/ydb-go-sdk/v3"
 	ydb_table "github.com/ydb-platform/ydb-go-sdk/v3/table"
 	"go.ytsaurus.tech/library/go/core/log"

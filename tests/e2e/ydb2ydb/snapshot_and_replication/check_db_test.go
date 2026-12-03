@@ -22,7 +22,7 @@ import (
 	"github.com/transferia/transferia/tests/helpers/testenv"
 	transferhelpers "github.com/transferia/transferia/tests/helpers/transfer"
 	transformerhelpers "github.com/transferia/transferia/tests/helpers/transformer"
-	"github.com/transferia/transferia/tests/helpers/ydb"
+	ydbsnapshot "github.com/transferia/transferia/tests/helpers/ydb/table/snapshot"
 	"github.com/transferia/transferia/tests/helpers/ydb/testdata"
 )
 
@@ -152,7 +152,7 @@ func TestSnapshotAndReplication(t *testing.T) {
 	// canonize
 	for testName, tablePath := range map[string]string{"simple table": pathOut, "compound key": pathCompoundKeyOut} {
 		t.Run(testName, func(t *testing.T) {
-			dump := ydb.PullDataFromTable(t,
+			dump := ydbsnapshot.PullDataFromTable(t,
 				os.Getenv("YDB_TOKEN"),
 				testenv.GetEnvOfFail(t, "YDB_DATABASE"),
 				testenv.GetEnvOfFail(t, "YDB_ENDPOINT"),

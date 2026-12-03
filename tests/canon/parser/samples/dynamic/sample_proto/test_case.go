@@ -106,6 +106,6 @@ func MakeTestCaseSampleProto() testcase.TestCase {
 	return testcase.TestCase{
 		TopicName:    "/market-loyalty/testing/promos/market-perks",
 		ParserConfig: makeParser(),
-		Data:         testcase.MakeDefaultPersqueueReadMessage(makeData()),
+		Data:         testcase.MakeDefaultReadMessage(makeData()),
 	}
 }

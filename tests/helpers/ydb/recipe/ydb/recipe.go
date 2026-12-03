@@ -2,28 +2,21 @@ package ydbrecipe
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	ydbhelpers "github.com/transferia/transferia/tests/helpers/ydb"
+	ydbtopic "github.com/transferia/transferia/tests/helpers/ydb/topic"
 	ydb_go_sdk "github.com/ydb-platform/ydb-go-sdk/v3"
 	ydb_credentials "github.com/ydb-platform/ydb-go-sdk/v3/credentials"
-	"github.com/ydb-platform/ydb-go-sdk/v3/sugar"
 )
 
 func Driver(t *testing.T, opts ...ydb_go_sdk.Option) *ydb_go_sdk.Driver {
 	instance, port, database, creds := InstancePortDatabaseCreds(t)
-	dsn := sugar.DSN(fmt.Sprintf("%s:%d", instance, port), database)
-	if creds != nil {
-		opts = append(opts, ydb_go_sdk.WithCredentials(creds))
-	}
-	driver, err := ydb_go_sdk.Open(context.Background(), dsn, opts...)
-	require.NoError(t, err)
-
-	return driver
+	return ydbhelpers.OpenDriver(context.Background(), t, instance, port, database, creds, opts...)
 }
 
 func InstancePortDatabaseCreds(t *testing.T) (string, int, string, ydb_credentials.Credentials) {
@@ -50,4 +43,11 @@ func InstancePortDatabaseCreds(t *testing.T) (string, int, string, ydb_credentia
 
 func Token() string {
 	return os.Getenv("YDB_TOKEN")
+}
+
+func CreateAndFillTopic(t *testing.T, topicName string, messages [][]byte) {
+	t.Helper()
+	driver := Driver(t)
+	defer func() { require.NoError(t, driver.Close(context.Background())) }()
+	ydbtopic.CreateAndFillTopic(t, topicName, messages, driver)
 }

@@ -27,7 +27,7 @@ func init() {
 	rawLines = strings.Split(string(parserTest), "\n")
 }
 
-func makePersqueueReadMessage(i int, rawLine string) parsers.Message {
+func makeReadMessage(i int, rawLine string) parsers.Message {
 	return parsers.Message{
 		Offset:     uint64(i),
 		SeqNo:      0,
@@ -62,7 +62,7 @@ func TestParser(t *testing.T) {
 			continue
 		}
 		parser := NewCloudLoggingImpl(false, logger.Log, stats.NewSourceStats(metrics.NewRegistry()))
-		msg := makePersqueueReadMessage(0, line)
+		msg := makeReadMessage(0, line)
 		result := parser.Do(msg, abstract.Partition{Partition: 0, Topic: "my-topic-name"})
 		require.Len(t, result, 1)
 		require.Equal(t, "2022-11-18 05:39:48.017249864 +0000 UTC", result[0].ColumnValues[0].(time.Time).String())

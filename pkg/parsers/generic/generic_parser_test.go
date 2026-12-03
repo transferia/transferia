@@ -139,7 +139,7 @@ func TestJSONRest(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := &GenericParserConfig{Format: "json", Fields: tc.fields, AuxOpts: AuxParserOpts{AddRest: true, AddDedupeKeys: true}}
 			parser := NewGenericParser(cfg, tc.fields, logger.Log, stats.NewSourceStats(metrics.NewRegistry()))
-			items := parser.Do(makePersqueueReadMessage(0, tc.input), abstract.Partition{Topic: "test"})
+			items := parser.Do(makeReadMessage(0, tc.input), abstract.Partition{Topic: "test"})
 			require.Len(t, items, 1)
 			require.Equal(t, "test", items[0].Table)
 			require.Equal(t, tc.values, items[0].ColumnValues[:len(tc.fields)])
@@ -165,7 +165,7 @@ func TestJSONRestEvents(t *testing.T) {
 			}
 			cfg := &GenericParserConfig{Format: tc.format, Fields: fields, AuxOpts: AuxParserOpts{AddRest: true, AddDedupeKeys: true}}
 			parser := NewGenericParser(cfg, fields, logger.Log, stats.NewSourceStats(metrics.NewRegistry()))
-			batch := parser.Parse(makePersqueueReadMessage(0, tc.input), abstract.Partition{Topic: "test"})
+			batch := parser.Parse(makeReadMessage(0, tc.input), abstract.Partition{Topic: "test"})
 			require.Equal(t, 1, batch.Count())
 			require.True(t, batch.Next())
 			event, err := batch.Event()

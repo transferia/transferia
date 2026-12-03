@@ -28,7 +28,7 @@ var parserTestTSKVUnescape []byte
 //go:embed test_data/parse_base64_packed.jsonl
 var parserBase64Encoded []byte
 
-func makePersqueueReadMessage(i int, rawLine string) parsers.Message {
+func makeReadMessage(i int, rawLine string) parsers.Message {
 
 	return parsers.Message{
 		Offset:     uint64(i),
@@ -96,7 +96,7 @@ func BenchmarkNumberType(b *testing.B) {
 				if line == "" {
 					continue
 				}
-				msg := makePersqueueReadMessage(i, line)
+				msg := makeReadMessage(i, line)
 
 				result := parser.Do(msg, abstract.Partition{Partition: 0, Topic: ""})
 				require.True(b, len(result) > 0)
@@ -114,7 +114,7 @@ func BenchmarkNumberType(b *testing.B) {
 				if line == "" {
 					continue
 				}
-				msg := makePersqueueReadMessage(i, line)
+				msg := makeReadMessage(i, line)
 
 				result := parserWithNumbers.Do(msg, abstract.Partition{Partition: 0, Topic: ""})
 				require.True(b, len(result) > 0)
@@ -209,7 +209,7 @@ func TestParserNumberTypes(t *testing.T) {
 		if line == "" {
 			continue
 		}
-		msg := makePersqueueReadMessage(i, line)
+		msg := makeReadMessage(i, line)
 
 		result := parser.Do(msg, abstract.Partition{Partition: 0, Topic: ""})
 		require.Len(t, result, 1)
@@ -262,7 +262,7 @@ func TestBase64Unpack(t *testing.T) {
 		if line == "" {
 			continue
 		}
-		msg := makePersqueueReadMessage(i, line)
+		msg := makeReadMessage(i, line)
 
 		result := parserJSON.Do(msg, abstract.Partition{Partition: 0, Topic: ""})
 		require.Len(t, result, 1)
@@ -307,7 +307,7 @@ func TestUnescapeJSON(t *testing.T) {
 		if line == "" {
 			continue
 		}
-		msg := makePersqueueReadMessage(i, line)
+		msg := makeReadMessage(i, line)
 
 		result := parserJSON.Do(msg, abstract.Partition{Partition: 0, Topic: ""})
 		require.Len(t, result, 1)
@@ -349,7 +349,7 @@ func TestUnescapeTSKV(t *testing.T) {
 		if line == "" {
 			continue
 		}
-		msg := makePersqueueReadMessage(i, line)
+		msg := makeReadMessage(i, line)
 
 		result := parserJSON.Do(msg, abstract.Partition{Partition: 0, Topic: ""})
 		require.Len(t, result, 1)
@@ -431,7 +431,7 @@ func TestTimezoneRFC3339Parsing(t *testing.T) {
 			}
 			parser := NewGenericParser(parserConfig, fields, logger.Log, stats.NewSourceStats(metrics.NewRegistry().WithTags(map[string]string{"id": "TestTimezoneRFC3339Parsing"})))
 
-			msg := makePersqueueReadMessage(1, tc.jsonLine)
+			msg := makeReadMessage(1, tc.jsonLine)
 			result := parser.Do(msg, abstract.Partition{Partition: 0, Topic: ""})
 
 			require.Len(t, result, 1, "Expected exactly one parsed result")

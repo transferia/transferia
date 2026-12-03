@@ -20,7 +20,7 @@ import (
 	_ "github.com/transferia/transferia/tests/helpers/registration/ydb"
 	"github.com/transferia/transferia/tests/helpers/testenv"
 	"github.com/transferia/transferia/tests/helpers/transfer"
-	ydbrecipe "github.com/transferia/transferia/tests/helpers/ydb/recipe"
+	ydbrecipe "github.com/transferia/transferia/tests/helpers/ydb/recipe/ydb"
 	"github.com/transferia/transferia/tests/helpers/ydb/testdata"
 	ydb_table "github.com/ydb-platform/ydb-go-sdk/v3/table"
 	"github.com/ydb-platform/ydb-go-sdk/v3/topic/topicoptions"

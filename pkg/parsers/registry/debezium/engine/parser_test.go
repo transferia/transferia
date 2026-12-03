@@ -25,7 +25,7 @@ func init() {
 	rawLines = strings.Split(string(parserTest), "\n")
 }
 
-func makePersqueueReadMessage(i int, rawBytes []byte) parsers.Message {
+func makeReadMessage(i int, rawBytes []byte) parsers.Message {
 	return parsers.Message{
 		Offset:     uint64(i),
 		SeqNo:      0,
@@ -44,7 +44,7 @@ func TestParser(t *testing.T) {
 			continue
 		}
 		parser := NewDebeziumImpl(logger.Log, nil, 1)
-		msg := makePersqueueReadMessage(0, []byte(line))
+		msg := makeReadMessage(0, []byte(line))
 		result := parser.Do(msg, abstract.Partition{Partition: 0, Topic: ""})
 		require.Len(t, result, 1)
 		canonArr = append(canonArr, result[0])
@@ -56,7 +56,7 @@ func TestParser(t *testing.T) {
 
 func TestUnparsed(t *testing.T) {
 	parser := NewDebeziumImpl(logger.Log, nil, 1)
-	msg := makePersqueueReadMessage(0, []byte(`{}`))
+	msg := makeReadMessage(0, []byte(`{}`))
 	result := parser.Do(msg, abstract.Partition{Partition: 0, Topic: "my-topic-name"})
 	require.Len(t, result, 1)
 	fmt.Println(result[0].ToJSONString())
@@ -106,7 +106,7 @@ func TestIncorrectMagicByte(t *testing.T) {
 
 		// parser.Do
 
-		result := parser.Do(makePersqueueReadMessage(0, buf), abstract.Partition{Partition: 0, Topic: ""})
+		result := parser.Do(makeReadMessage(0, buf), abstract.Partition{Partition: 0, Topic: ""})
 		require.Len(t, result, 1)
 		require.True(t, strings.HasSuffix(result[0].Table, "_unparsed"))
 
@@ -116,7 +116,7 @@ func TestIncorrectMagicByte(t *testing.T) {
 			Topic:     "",
 			Partition: 0,
 			Messages: []parsers.Message{
-				makePersqueueReadMessage(0, buf),
+				makeReadMessage(0, buf),
 			},
 		}
 		result2 := parser.DoBatch(currMessageBatch)

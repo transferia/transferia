@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	ydbrecipe "github.com/transferia/transferia/tests/helpers/ydb/recipe"
 	ydb_go_sdk "github.com/ydb-platform/ydb-go-sdk/v3"
 	"github.com/ydb-platform/ydb-go-sdk/v3/topic/topicoptions"
 	"github.com/ydb-platform/ydb-go-sdk/v3/topic/topictypes"
@@ -16,11 +15,7 @@ import (
 
 const DefaultConsumer = "dtt_consumer"
 
-func CreateAndFillTopic(t *testing.T, topicName string, messages [][]byte) {
-	CreateAndFillTopicWithDriver(t, topicName, messages, ydbrecipe.Driver(t))
-}
-
-func CreateAndFillTopicWithDriver(t *testing.T, topicName string, messages [][]byte, driver *ydb_go_sdk.Driver) {
+func CreateAndFillTopic(t *testing.T, topicName string, messages [][]byte, driver *ydb_go_sdk.Driver) {
 	CreateTopic(t, topicName, driver)
 	WriteMessages(t, topicName, messages, driver)
 }

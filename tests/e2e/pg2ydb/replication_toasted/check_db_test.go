@@ -22,7 +22,7 @@ import (
 	"github.com/transferia/transferia/tests/helpers/storage/storagecomparison"
 	"github.com/transferia/transferia/tests/helpers/testenv"
 	transferhelpers "github.com/transferia/transferia/tests/helpers/transfer"
-	"github.com/transferia/transferia/tests/helpers/ydb"
+	ydbsnapshot "github.com/transferia/transferia/tests/helpers/ydb/table/snapshot"
 )
 
 var (
@@ -79,7 +79,7 @@ func TestSnapshotAndIncrement(t *testing.T) {
 	}, backoff.NewConstantBackOff(time.Second))
 	require.NoError(t, err)
 
-	dump := ydb.PullDataFromTable(t,
+	dump := ydbsnapshot.PullDataFromTable(t,
 		os.Getenv("YDB_TOKEN"),
 		testenv.GetEnvOfFail(t, "YDB_DATABASE"),
 		testenv.GetEnvOfFail(t, "YDB_ENDPOINT"),

@@ -52,7 +52,7 @@ func init() {
 	messagesData = append(messagesData, protobuf1Data)
 }
 
-func makePersqueueReadMessage(i int, rawLine []byte) parsers.Message {
+func makeReadMessage(i int, rawLine []byte) parsers.Message {
 	return parsers.Message{
 		Offset:     uint64(i),
 		SeqNo:      0,
@@ -83,7 +83,7 @@ func TestClient(t *testing.T) {
 		if len(data) == 0 {
 			continue
 		}
-		result := parser.Do(makePersqueueReadMessage(i, data), abstract.Partition{Partition: 0, Topic: ""})
+		result := parser.Do(makeReadMessage(i, data), abstract.Partition{Partition: 0, Topic: ""})
 		switch i {
 		case 0:
 			require.Len(t, result, 2)
@@ -113,7 +113,7 @@ func TestIncorrectMagicByte(t *testing.T) {
 
 		// parser.Do
 
-		result := parser.Do(makePersqueueReadMessage(0, buf), abstract.Partition{Partition: 0, Topic: ""})
+		result := parser.Do(makeReadMessage(0, buf), abstract.Partition{Partition: 0, Topic: ""})
 		require.Len(t, result, 1)
 		require.True(t, strings.HasSuffix(result[0].Table, "_unparsed"))
 
@@ -123,7 +123,7 @@ func TestIncorrectMagicByte(t *testing.T) {
 			Topic:     "",
 			Partition: 0,
 			Messages: []parsers.Message{
-				makePersqueueReadMessage(0, buf),
+				makeReadMessage(0, buf),
 			},
 		}
 		result2 := parser.DoBatch(currMessageBatch)
