@@ -15,6 +15,7 @@ import (
 	"github.com/transferia/transferia/pkg/format"
 	"github.com/transferia/transferia/pkg/functions"
 	"github.com/transferia/transferia/pkg/parsers"
+	eventhubmetrics "github.com/transferia/transferia/pkg/providers/eventhub/metrics"
 	"github.com/transferia/transferia/pkg/stats"
 	"go.ytsaurus.tech/library/go/core/log"
 )
@@ -46,6 +47,7 @@ type Source struct {
 	executor                       *functions.Executor
 	parser                         parsers.Parser
 	consumerClient                 *azeventhubs.ConsumerClient
+	probeClientForMetrics          *eventhubmetrics.ProbeClients
 	partitionClients               map[string]*azeventhubs.PartitionClient
 	partitionClientsMu             sync.Mutex
 }
@@ -77,6 +79,8 @@ func parseStartPosition(cfg *EventHubSource) (azeventhubs.StartPosition, error) 
 }
 
 func (s *Source) readPartition(partitionID string, partitionClient *azeventhubs.PartitionClient) {
+	partitionMetrics := s.probeClientForMetrics.RegisterPartition(s.metrics.SourceChecks(), s.hubName, partitionID)
+	defer partitionMetrics.Close()
 	for {
 		select {
 		case <-s.ctx.Done():
@@ -89,6 +93,10 @@ func (s *Source) readPartition(partitionID string, partitionClient *azeventhubs.
 		receiveCtx, cancel := context.WithTimeout(s.ctx, receiveTimeout)
 		events, err := partitionClient.ReceiveEvents(receiveCtx, receiveBatchSize, nil)
 		cancel()
+		// The management client can still reach the partition after this reader loses ownership.
+		if err == nil || xerrors.Is(err, context.DeadlineExceeded) {
+			partitionMetrics.ProbeIfDue(s.ctx)
+		}
 
 		if err != nil {
 			if xerrors.Is(err, context.DeadlineExceeded) || xerrors.Is(err, context.Canceled) {
@@ -317,6 +325,8 @@ func (s *Source) Stop() {
 		s.cancelFunc()
 		s.metrics.Close()
 
+		s.probeClientForMetrics.Close()
+
 		closeCtx, cancel := context.WithTimeout(context.Background(), closeTimeout)
 		defer cancel()
 
@@ -376,36 +386,35 @@ func NewSource(transferID string, cfg *EventHubSource, logger log.Logger, source
 	}
 
 	connString := buildConnectionString(cfg)
-	consumerClient, err := azeventhubs.NewConsumerClientFromConnectionString(
-		connString,
-		cfg.HubName,
-		consumerGroup,
-		nil,
-	)
+	newConsumerClient := func() (*azeventhubs.ConsumerClient, error) {
+		return azeventhubs.NewConsumerClientFromConnectionString(connString, cfg.HubName, consumerGroup, nil)
+	}
+	consumerClient, err := newConsumerClient()
 	if err != nil {
 		return nil, fmt.Errorf("failed to init eventhub consumer client: %w", err)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	source := &Source{
-		ctx:                ctx,
-		consumerClient:     consumerClient,
-		metrics:            sourceStats.BuildRegisteredSourceStats(),
-		startPosition:      startPosition,
-		transformer:        cfg.Transformer,
-		nameSpace:          cfg.NamespaceName,
-		hubName:            cfg.HubName,
-		transferID:         transferID,
-		logger:             logger,
-		cancelFunc:         cancel,
-		once:               sync.Once{},
-		stopCh:             make(chan struct{}),
-		errCh:              make(chan error, 128),
-		dataCh:             make(chan receivedEvent, 1024),
-		executor:           nil,
-		parser:             nil,
-		partitionClientsMu: sync.Mutex{},
-		partitionClients:   make(map[string]*azeventhubs.PartitionClient),
+		ctx:                   ctx,
+		consumerClient:        consumerClient,
+		probeClientForMetrics: eventhubmetrics.NewProbeClients(newConsumerClient),
+		metrics:               sourceStats.BuildRegisteredSourceStats(),
+		startPosition:         startPosition,
+		transformer:           cfg.Transformer,
+		nameSpace:             cfg.NamespaceName,
+		hubName:               cfg.HubName,
+		transferID:            transferID,
+		logger:                logger,
+		cancelFunc:            cancel,
+		once:                  sync.Once{},
+		stopCh:                make(chan struct{}),
+		errCh:                 make(chan error, 128),
+		dataCh:                make(chan receivedEvent, 1024),
+		executor:              nil,
+		parser:                nil,
+		partitionClientsMu:    sync.Mutex{},
+		partitionClients:      make(map[string]*azeventhubs.PartitionClient),
 	}
 
 	if cfg.Transformer != nil {

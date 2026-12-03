@@ -1,11 +1,61 @@
 package s3raw
 
 import (
+	"bytes"
+	"compress/gzip"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
+	"github.com/aws/aws-sdk-go/aws"
+	"github.com/aws/aws-sdk-go/aws/credentials"
+	"github.com/aws/aws-sdk-go/aws/session"
+	"github.com/aws/aws-sdk-go/service/s3"
 	"github.com/stretchr/testify/require"
+	"github.com/transferia/transferia/library/go/core/metrics/solomon"
+	sourcecheck "github.com/transferia/transferia/pkg/stats/replication_source_checked_at"
 )
+
+func TestGetObjectTracksReadsOnlyBeforeTransparentDecompression(t *testing.T) {
+	const payload = "replicated object"
+	var compressed bytes.Buffer
+	w := gzip.NewWriter(&compressed)
+	_, err := io.WriteString(w, payload)
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/bucket/gzip" {
+			w.Header().Set("Content-Encoding", "gzip")
+			_, _ = w.Write(compressed.Bytes())
+			return
+		}
+		_, _ = io.WriteString(w, payload)
+	}))
+	defer server.Close()
+	sess, err := session.NewSession(aws.NewConfig().WithEndpoint(server.URL).WithRegion("us-east-1").
+		WithS3ForcePathStyle(true).WithCredentials(credentials.AnonymousCredentials))
+	require.NoError(t, err)
+	for _, key := range []string{"plain", "gzip"} {
+		t.Run(key, func(t *testing.T) {
+			registry := solomon.NewRegistry(nil)
+			check := sourcecheck.New(registry).RegisterSource()
+			defer check.Close()
+			fetcher := s3Fetcher{client: s3.New(sess), sourceCheckMetrics: check}
+			obj, err := fetcher.getObject(t.Context(), &s3.GetObjectInput{Bucket: aws.String("bucket"), Key: aws.String(key)})
+			require.NoError(t, err)
+			defer obj.Body.Close()
+			gauge := registry.Gauge("replication.source_checked_at").(*solomon.Gauge)
+			require.Positive(t, gauge.Value().(float64))
+			gauge.Set(0) // Distinguish a body observation from the successful GET.
+			data, err := io.ReadAll(obj.Body)
+			require.NoError(t, err)
+			require.Equal(t, payload, string(data))
+			require.Equal(t, key == "plain", gauge.Value().(float64) > 0)
+		})
+	}
+}
 
 func TestCalcRange(t *testing.T) {
 	buff := make([]byte, 100)

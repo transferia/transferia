@@ -32,6 +32,7 @@ func ListNewMyFiles(
 	inReader s3_reader.Reader,
 	s3client s3iface.S3API,
 	currDispatcher *dispatcher.Dispatcher,
+	recordResponseForMetrics ...func(),
 ) error {
 	var fatalError error = nil
 	listStat := newStat()
@@ -39,6 +40,9 @@ func ListNewMyFiles(
 	endOfBucket := false
 	for {
 		callback := func(o *aws_s3.ListObjectsOutput, _ bool) bool {
+			for _, recordResponse := range recordResponseForMetrics {
+				recordResponse()
+			}
 			if fatalError != nil {
 				return false
 			}

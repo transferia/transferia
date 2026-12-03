@@ -6,6 +6,7 @@ import (
 
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/pkg/abstract"
+	"github.com/transferia/transferia/pkg/providers/mongo/metrics"
 	"github.com/transferia/transferia/pkg/stats"
 	"github.com/transferia/transferia/pkg/util"
 	"go.mongodb.org/mongo-driver/bson"
@@ -18,12 +19,13 @@ import (
 // it tries to get only document id's to load changes
 // using this ID's it loads documents directly
 type databaseDocumentKeyWatcher struct {
-	logger       log.Logger
-	databaseName string
-	client       *MongoClientWrapper
-	changeStream *mongo_driver.ChangeStream
-	config       *MongoSource
-	metrics      stats.RegisteredSourceStats
+	logger        log.Logger
+	databaseName  string
+	client        *MongoClientWrapper
+	changeStream  *mongo_driver.ChangeStream
+	config        *MongoSource
+	metrics       stats.RegisteredSourceStats
+	cursorMetrics metrics.CursorCheck
 }
 
 func (f *databaseDocumentKeyWatcher) GetResumeToken() bson.Raw {
@@ -31,6 +33,7 @@ func (f *databaseDocumentKeyWatcher) GetResumeToken() bson.Raw {
 }
 
 func (f *databaseDocumentKeyWatcher) Close(ctx context.Context) {
+	f.cursorMetrics.Close()
 	if err := f.changeStream.Close(ctx); err != nil {
 		f.logger.Warn("Cannot close change stream", log.String("database", f.databaseName), log.Error(err))
 	}
@@ -38,7 +41,7 @@ func (f *databaseDocumentKeyWatcher) Close(ctx context.Context) {
 
 // Watch assumed to run in single thread
 // you should call it exactly once
-func (f *databaseDocumentKeyWatcher) Watch(ctx context.Context, changeEventPusher changeEventPusher) error {
+func (f *databaseDocumentKeyWatcher) Watch(ctx context.Context, changeEventPusher changeEventPusher, _ metrics.CursorCheck) error {
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -54,7 +57,8 @@ func (f *databaseDocumentKeyWatcher) Watch(ctx context.Context, changeEventPushe
 		}
 	}(batcher)
 
-	for f.changeStream.Next(ctx) {
+	changeStreamMetrics := f.cursorMetrics.ChangeStream(f.changeStream)
+	for changeStreamMetrics.Next(ctx) {
 		var docIDEvent KeyChangeEvent
 		st := time.Now()
 		byteSize := len(f.changeStream.Current)
@@ -83,6 +87,9 @@ func (f *databaseDocumentKeyWatcher) Watch(ctx context.Context, changeEventPushe
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if f.changeStream.Err() != nil {
 		return xerrors.Errorf("change stream error: %w", f.changeStream.Err())
 	}
@@ -144,14 +151,17 @@ func NewDatabaseDocumentKeyWatcher(s *mongoSource, dbPu ParallelizationUnitDatab
 		return nil, xerrors.New("Mongo driver opened nil database object without error")
 	}
 
+	cursorMetrics := metrics.RegisterCursor(s.metrics.SourceChecks(), dbName)
+	cursorMetrics.RecordFind()
 	rollbacks.Cancel()
 
 	return &databaseDocumentKeyWatcher{
-		logger:       s.logger,
-		databaseName: dbName,
-		client:       s.client,
-		changeStream: cs,
-		config:       s.config,
-		metrics:      s.metrics,
+		logger:        s.logger,
+		databaseName:  dbName,
+		client:        s.client,
+		changeStream:  cs,
+		cursorMetrics: cursorMetrics,
+		config:        s.config,
+		metrics:       s.metrics,
 	}, nil
 }

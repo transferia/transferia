@@ -2,6 +2,7 @@ package kafka
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -25,6 +26,19 @@ func (m *MockHostResolver) ResolveHosts(context.Context) ([]dbaas.ClusterHost, e
 // MockResolverFactory implements dbaas.ResolverFactory for testing
 type MockResolverFactory struct {
 	resolvers map[string]dbaas.HostResolver
+	password  *mockPasswordResolver
+}
+
+type mockPasswordResolver struct {
+	password string
+	calls    int
+}
+
+var _ dbaas.PasswordResolver = (*mockPasswordResolver)(nil)
+
+func (r *mockPasswordResolver) ResolvePassword() (string, error) {
+	r.calls++
+	return r.password, nil
 }
 
 func (m *MockResolverFactory) HostResolver(_ context.Context, typ dbaas.ProviderType, clusterID string) (dbaas.HostResolver, error) {
@@ -36,6 +50,9 @@ func (m *MockResolverFactory) HostResolver(_ context.Context, typ dbaas.Provider
 }
 
 func (m *MockResolverFactory) PasswordResolver(typ dbaas.ProviderType, clusterID string) (dbaas.PasswordResolver, error) {
+	if m.password != nil {
+		return m.password, nil
+	}
 	return nil, dbaas.NotSupported
 }
 
@@ -45,6 +62,33 @@ func (m *MockResolverFactory) ShardResolver(typ dbaas.ProviderType, clusterID st
 
 func (m *MockResolverFactory) ShardGroupHostsResolver(_ context.Context, typ dbaas.ProviderType, clusterID string) (dbaas.ShardGroupHostsResolver, error) {
 	return nil, dbaas.NotSupported
+}
+
+func TestKafkaProbeConnectionUsesResolvedPassword(t *testing.T) {
+	hosts := &MockHostResolver{hosts: []dbaas.ClusterHost{{Name: "broker-a:9092"}, {Name: "broker-b:9092"}}}
+	password := &mockPasswordResolver{password: "first-password"}
+	previous, _ := dbaas.Current()
+	t.Cleanup(func() { dbaas.Init(previous) })
+	dbaas.Init(&MockResolverFactory{resolvers: map[string]dbaas.HostResolver{"cluster": hosts}, password: password})
+
+	cfg := &KafkaSource{
+		Connection: &KafkaConnectionOptions{ClusterID: "cluster"},
+		Auth:       &KafkaAuth{Enabled: true, User: DefaultAuth, Password: "configured-password"},
+	}
+	_, first, err := kafkaClientCommonOptions(cfg)
+	require.NoError(t, err)
+
+	slices.Reverse(hosts.hosts)
+	_, reordered, err := kafkaClientCommonOptions(cfg)
+	require.NoError(t, err)
+	require.Equal(t, first, reordered)
+
+	password.password = "rotated-password"
+	_, rotated, err := kafkaClientCommonOptions(cfg)
+	require.NoError(t, err)
+	require.NotEqual(t, first, rotated)
+	require.Equal(t, 3, password.calls, "resolve the password once per reader")
+	require.Equal(t, "configured-password", cfg.Auth.Password)
 }
 
 func TestResolveBrokers(t *testing.T) {

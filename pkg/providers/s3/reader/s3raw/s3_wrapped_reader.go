@@ -11,7 +11,6 @@ import (
 
 	"github.com/aws/aws-sdk-go/aws"
 	aws_s3 "github.com/aws/aws-sdk-go/service/s3"
-	"github.com/aws/aws-sdk-go/service/s3/s3iface"
 	"github.com/transferia/transferia/internal/logger"
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/pkg/providers/s3/encryption"
@@ -29,7 +28,6 @@ var (
 
 type wrappedReader[T io.ReadCloser] struct {
 	fetcher                *s3Fetcher
-	client                 s3iface.S3API
 	stats                  *stats.SourceStats
 	fullUncompressedObject []byte
 	currReader             T
@@ -128,7 +126,7 @@ func (r *wrappedReader[T]) Close() error {
 }
 
 func (r *wrappedReader[T]) ReadAll(ctx context.Context) ([]byte, error) {
-	file, err := r.client.GetObjectWithContext(
+	file, err := r.fetcher.getObject(
 		ctx,
 		&aws_s3.GetObjectInput{
 			Bucket: aws.String(r.fetcher.bucket),
@@ -208,7 +206,6 @@ func (r *wrappedReader[T]) Size() int64 {
 
 func newWrappedReader[T io.ReadCloser](
 	fetcher *s3Fetcher,
-	client s3iface.S3API,
 	stats *stats.SourceStats,
 	encryptionKey *encryption.Key,
 	wrapper wrapper[T],
@@ -216,15 +213,11 @@ func newWrappedReader[T io.ReadCloser](
 	if fetcher == nil {
 		return nil, xerrors.New("missing s3 fetcher for wrapped reader")
 	}
-	if client == nil {
-		return nil, xerrors.New("missing s3 client for wrapped reader")
-	}
 	if stats == nil {
 		return nil, xerrors.New("missing stats for wrapped reader")
 	}
 	return &wrappedReader[T]{
 		fetcher:                fetcher,
-		client:                 client,
 		stats:                  stats,
 		fullUncompressedObject: nil,
 		currReader:             *new(T),

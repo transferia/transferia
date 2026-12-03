@@ -2,6 +2,7 @@ package kafka
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -13,8 +14,13 @@ import (
 	"github.com/transferia/transferia/library/go/core/metrics/nop"
 	"github.com/transferia/transferia/library/go/core/metrics/solomon"
 	"github.com/transferia/transferia/pkg/abstract"
+	cpclient "github.com/transferia/transferia/pkg/abstract/coordinator"
+	"github.com/transferia/transferia/pkg/abstract/model"
+	"github.com/transferia/transferia/pkg/config/env"
 	"github.com/transferia/transferia/pkg/stats"
+	"github.com/transferia/transferia/pkg/stats/replication_source_checked_at"
 	"github.com/transferia/transferia/pkg/util/queues/sequencer"
+	mocksink "github.com/transferia/transferia/tests/helpers/mock_sink"
 	sourcehelpers "github.com/transferia/transferia/tests/helpers/source"
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -229,4 +235,65 @@ func TestPendingAgeIncludesKafkaOffsetCommit(t *testing.T) {
 	release()
 	require.NoError(t, <-done)
 	require.Eventually(t, func() bool { return age() == 0 }, 5*time.Second, 10*time.Millisecond)
+}
+
+func TestPartitionSourcesShareBrokerProbe(t *testing.T) {
+	if !env.In(env.EnvironmentInternal) {
+		t.Skip("source check metrics are enabled only in internal installations")
+	}
+
+	const topic = "shared_partition_probe"
+	cfg, err := SourceRecipe()
+	require.NoError(t, err)
+	cfg.Topic = topic
+	admin := newClient(t, cfg)
+	t.Cleanup(admin.Close)
+	result, err := kadm.NewClient(admin).CreateTopic(t.Context(), 2, 1, nil, topic)
+	require.NoError(t, err)
+	require.NoError(t, result.Err)
+
+	registry := solomon.NewRegistry(nil)
+	provider := New(logger.Log, registry, cpclient.NewFakeClient(), &model.Transfer{ID: "shared-probe", Src: cfg}, &model.TransferOperation{}).(*Provider)
+	attempt := stats.NewReplicationAttemptMetrics(registry)
+	start := func(partition uint32) abstract.QueueToS3Source {
+		src, err := provider.PartitionSource(abstract.NewPartition(topic, partition), attempt)
+		require.NoError(t, err)
+		done := make(chan error, 1)
+		go func() { done <- src.Run(mocksink.NewMockQueueToS3Sink(nil, nil, nil)) }()
+		t.Cleanup(func() {
+			src.Stop()
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.Canceled) && !errors.Is(err, kgo.ErrClientClosed) {
+					require.NoError(t, err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Errorf("partition %d did not stop", partition)
+			}
+		})
+		return src
+	}
+	first := start(0)
+	start(1)
+	timestamps := func() map[string]float64 {
+		result := make(map[string]float64)
+		metrics, err := registry.Gather()
+		if err != nil {
+			return result
+		}
+		for _, metric := range metrics.List() {
+			if metric.Name() == "replication.source_checked_at" && metric.Labels()["topic"] == topic {
+				result[metric.Labels()["partition"]] = metric.Value().(float64)
+			}
+		}
+		return result
+	}
+	require.Eventually(t, func() bool {
+		values := timestamps()
+		return values["0"] > 0 && values["1"] > 0
+	}, sourcecheck.ProbeInterval+15*time.Second, 100*time.Millisecond)
+	first.Stop()
+	values := timestamps()
+	require.NotContains(t, values, "0")
+	require.Positive(t, values["1"])
 }

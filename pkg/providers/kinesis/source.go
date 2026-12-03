@@ -276,6 +276,7 @@ func NewSource(
 	c, err := consumer.New(
 		cfg.Stream,
 		consumer.WithStore(store),
+		consumer.WithSourceChecks(sourceStats.SourceChecks()),
 		consumer.WithClient(ksis),
 		consumer.WithShardIteratorType(aws_kinesis.ShardIteratorTypeTrimHorizon),
 	)

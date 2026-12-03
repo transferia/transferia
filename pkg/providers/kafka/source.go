@@ -14,6 +14,7 @@ import (
 	"github.com/transferia/transferia/pkg/functions"
 	"github.com/transferia/transferia/pkg/parsequeue"
 	"github.com/transferia/transferia/pkg/parsers"
+	kafka_metrics "github.com/transferia/transferia/pkg/providers/kafka/metrics"
 	kafka_reader "github.com/transferia/transferia/pkg/providers/kafka/reader"
 	"github.com/transferia/transferia/pkg/stats"
 	"github.com/transferia/transferia/pkg/util/queues/sequencer"
@@ -47,6 +48,9 @@ type Source struct {
 
 	pmx               sync.Mutex
 	partitionReleased bool // becomes true, when consumer loses partitions
+
+	sourceCheckMetrics *kafka_metrics.SourceChecks
+	partitionCheck     *kafka_metrics.PartitionCheck
 }
 
 func (s *Source) YSRNamespaceID() string {
@@ -102,7 +106,9 @@ func (s *Source) run(parseQ parsequeue.WaitableQueue[[]kgo.Record]) error {
 		default:
 		}
 
-		fetchCtx, cancel := context.WithTimeout(s.ctx, nextFetchDuration)
+		fetchTimeoutForMetrics := s.sourceCheckMetrics.ProbeIdlePartitionsBeforeFetch(s.ctx, nextFetchDuration)
+		fetchTimeoutForMetrics = s.partitionCheck.BeforeFetch(fetchTimeoutForMetrics)
+		fetchCtx, cancel := context.WithTimeout(s.ctx, fetchTimeoutForMetrics)
 		m, err := s.reader.FetchMessage(fetchCtx)
 		cancel()
 		if err != nil {
@@ -164,6 +170,7 @@ func (s *Source) run(parseQ parsequeue.WaitableQueue[[]kgo.Record]) error {
 func (s *Source) Stop() {
 	s.once.Do(func() {
 		s.cancel()
+		s.partitionCheck.Close()
 		if err := s.reader.Close(); err != nil {
 			s.logger.Warn("unable to close reader", log.Error(err))
 		}
@@ -398,6 +405,9 @@ func newBaseSource(cfg *KafkaSource, inflightThrottler throttler.Throttler, logg
 		sequencer:         sequencer.NewSequencer(),
 		pmx:               sync.Mutex{},
 		partitionReleased: false,
+
+		sourceCheckMetrics: nil,
+		partitionCheck:     nil,
 	}
 
 	if cfg.Transformer != nil {
@@ -425,7 +435,7 @@ func newBaseSource(cfg *KafkaSource, inflightThrottler throttler.Throttler, logg
 }
 
 func NewSource(transferID string, cfg *KafkaSource, logger log.Logger, sourceStats *stats.SourceStats) (*Source, error) {
-	opts, err := kafkaClientCommonOptions(cfg)
+	opts, _, err := kafkaClientCommonOptions(cfg)
 	if err != nil {
 		return nil, xerrors.Errorf("unable to build options: %w", err)
 	}
@@ -445,6 +455,8 @@ func NewSource(transferID string, cfg *KafkaSource, logger log.Logger, sourceSta
 		return nil, abstract.NewFatalError(xerrors.New("kafka topic required"))
 	}
 
+	source.sourceCheckMetrics = kafka_metrics.NewSourceChecks(sourceStats.SourceChecks())
+	opts = source.sourceCheckMetrics.GroupOptions(opts)
 	opts = append(opts,
 		kgo.OnPartitionsRevoked(func(ctx context.Context, c *kgo.Client, m map[string][]int32) {
 			source.pmx.Lock()
@@ -452,6 +464,7 @@ func NewSource(transferID string, cfg *KafkaSource, logger log.Logger, sourceSta
 			// Pending metrics intentionally ignore rebalances. Offsets committed
 			// by the new owner may remain pending here until this attempt ends.
 			source.partitionReleased = true
+			source.sourceCheckMetrics.Release(m)
 		}),
 	)
 

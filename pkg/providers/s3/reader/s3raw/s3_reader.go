@@ -42,6 +42,7 @@ func (r *s3RawReader) ReadAt(p []byte, off int64) (int, error) {
 	logger.Log.Debugf("make a GetObject request for S3 object s3://%s/%s with range %s", r.fetcher.bucket, r.fetcher.key, rng)
 
 	resp, err := r.fetcher.getObject(
+		r.fetcher.ctx,
 		&aws_s3.GetObjectInput{
 			Bucket: aws.String(r.fetcher.bucket),
 			Key:    aws.String(r.fetcher.key),

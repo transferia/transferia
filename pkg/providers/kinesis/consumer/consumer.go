@@ -13,6 +13,7 @@ import (
 	"github.com/transferia/transferia/internal/logger"
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	yslices "github.com/transferia/transferia/library/go/slices"
+	"github.com/transferia/transferia/pkg/stats/replication_source_checked_at"
 	"go.ytsaurus.tech/library/go/core/log"
 )
 
@@ -31,6 +32,7 @@ func New(streamName string, opts ...Option) (*Consumer, error) {
 
 	c := &Consumer{
 		streamName:               streamName,
+		sourceChecksMetrics:      nil,
 		initialShardIteratorType: aws_kinesis.ShardIteratorTypeLatest,
 		initialTimestamp:         nil,
 		client:                   nil,
@@ -62,6 +64,7 @@ func New(streamName string, opts ...Option) (*Consumer, error) {
 }
 
 type Consumer struct {
+	sourceChecksMetrics      *sourcecheck.Checks
 	streamName               string
 	initialShardIteratorType string
 	initialTimestamp         *time.Time
@@ -127,6 +130,9 @@ func (c *Consumer) Scan(ctx context.Context, fn ScanFunc) error {
 // ScanShard loops over records on a specific shard, calls the callback func
 // for each record and checkpoints the progress of scan.
 func (c *Consumer) ScanShard(ctx context.Context, shardID string, fn ScanFunc) error {
+	sourceCheckMetrics := c.sourceChecksMetrics.RegisterPartition(sourcecheck.Partition{Database: "", Topic: c.streamName, Partition: shardID})
+	defer sourceCheckMetrics.Close()
+
 	// get last seq number from checkpoint
 	lastSeqNum, err := c.group.GetCheckpoint(c.streamName, shardID)
 	if err != nil {
@@ -166,6 +172,7 @@ func (c *Consumer) ScanShard(ctx context.Context, shardID string, fn ScanFunc) e
 				return xerrors.Errorf("get shard iterator error: %w", err)
 			}
 		} else {
+			sourceCheckMetrics.RecordResponse()
 			err = fn(yslices.Map(resp.Records, func(r *aws_kinesis.Record) *Record {
 				lastSeqNum = *r.SequenceNumber
 				return &Record{r, shardID, resp.MillisBehindLatest}

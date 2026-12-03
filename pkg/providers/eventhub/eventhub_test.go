@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math/rand"
+	"net"
 	"os"
 	"strings"
 	"testing"
@@ -17,7 +18,9 @@ import (
 	"github.com/transferia/transferia/pkg/abstract"
 	"github.com/transferia/transferia/pkg/abstract/model"
 	provider_eventhub "github.com/transferia/transferia/pkg/providers/eventhub"
+	eventhubmetrics "github.com/transferia/transferia/pkg/providers/eventhub/metrics"
 	"github.com/transferia/transferia/pkg/stats"
+	sourcecheck "github.com/transferia/transferia/pkg/stats/replication_source_checked_at"
 	mocksink "github.com/transferia/transferia/tests/helpers/mock_sink"
 	"go.ytsaurus.tech/library/go/core/log"
 	ya_zap "go.ytsaurus.tech/library/go/core/log/zap"
@@ -30,6 +33,34 @@ const (
 )
 
 var namespace, hub, consumerGroup string
+
+func TestFirstProbeAllowsTimeForAMQPConnection(t *testing.T) {
+	dialBudget := make(chan time.Duration, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	client := eventhubmetrics.NewProbeClient(func() (*azeventhubs.ConsumerClient, error) {
+		return azeventhubs.NewConsumerClientFromConnectionString(
+			"Endpoint=sb://test.servicebus.windows.net/;SharedAccessKeyName=test;SharedAccessKey=test",
+			"orders", "test", &azeventhubs.ConsumerClientOptions{
+				RetryOptions: azeventhubs.RetryOptions{MaxRetries: -1},
+				NewWebSocketConn: func(ctx context.Context, _ azeventhubs.WebSocketConnParams) (net.Conn, error) {
+					deadline, _ := ctx.Deadline()
+					dialBudget <- time.Until(deadline)
+					return nil, context.Canceled
+				},
+			})
+	})
+	defer client.Close()
+	check := client.RegisterPartition(sourcecheck.New(dt_metrics.NewRegistry()), "orders", "0")
+	defer check.Close()
+	check.ProbeIfDue(ctx)
+	select {
+	case remaining := <-dialBudget:
+		require.Greater(t, remaining, time.Second)
+	case <-time.After(5 * time.Second):
+		t.Fatal("probe did not start dialing")
+	}
+}
 
 func init() {
 	namespace = os.Getenv("EVENTHUB_NAMESPACE")

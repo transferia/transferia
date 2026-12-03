@@ -48,7 +48,7 @@ func (m *mutexedPgConn) Close(ctx context.Context) error {
 	return m.pgconn.Close(ctx)
 }
 
-func (m *mutexedPgConn) ReceiveMessage(ctx context.Context, slotMonitor *SlotMonitor) (pgproto3.BackendMessage, error) {
+func (m *mutexedPgConn) ReceiveMessage(ctx context.Context, slotMonitor *SlotMonitor, shortReadsForMetrics bool) (pgproto3.BackendMessage, error) {
 	var result pgproto3.BackendMessage
 
 	const initialReceiveTimeout time.Duration = 1 * time.Minute
@@ -56,15 +56,16 @@ func (m *mutexedPgConn) ReceiveMessage(ctx context.Context, slotMonitor *SlotMon
 	receiveBackoff := backoff.NewExponentialBackOff()
 	receiveBackoff.InitialInterval = initialReceiveTimeout
 	receiveBackoff.MaxElapsedTime = 2 * time.Hour
+	if shortReadsForMetrics {
+		// Keep retry waits short enough to read a requested keepalive promptly.
+		receiveBackoff.InitialInterval = time.Second
+		receiveBackoff.MaxInterval = time.Second
+	}
 	ctxBackoff := backoff.WithContext(receiveBackoff, ctx)
 
 	currentCtxInterval := initialReceiveTimeout
 	if backoffedErr := backoff.Retry(func() error {
-		defer m.lockSelf("ReceiveMessage")()
-
-		receiveCtx, cancel := context.WithTimeout(ctx, currentCtxInterval)
-		defer cancel()
-		msg, err := m.pgconn.ReceiveMessage(receiveCtx)
+		msg, err := m.receiveWithReadDeadline(ctx, currentCtxInterval, shortReadsForMetrics)
 
 		if err != nil {
 			if validateErr := slotMonitor.validateSlot(ctx); validateErr != nil {
@@ -82,6 +83,28 @@ func (m *mutexedPgConn) ReceiveMessage(ctx context.Context, slotMonitor *SlotMon
 		return nil, xerrors.Errorf("failed to ReceiveMessage: %w", backoffedErr)
 	}
 	return result, nil
+}
+
+func (m *mutexedPgConn) receiveWithReadDeadline(ctx context.Context, timeout time.Duration, shortReadsForMetrics bool) (pgproto3.BackendMessage, error) {
+	unlock := m.lockSelf("ReceiveMessage")
+	receiveCtx, cancelReceive := context.WithTimeout(ctx, timeout)
+	defer cancelReceive()
+
+	for {
+		readCtx := receiveCtx
+		cancel := func() {}
+		if shortReadsForMetrics {
+			readCtx, cancel = context.WithTimeout(receiveCtx, 10*time.Second)
+		}
+
+		msg, err := m.pgconn.ReceiveMessage(readCtx)
+		unlock()
+		cancel()
+		if !shortReadsForMetrics || !xerrors.Is(err, context.DeadlineExceeded) || receiveCtx.Err() != nil {
+			return msg, err
+		}
+		unlock = m.lockSelf("ReceiveMessage")
+	}
 }
 
 func (m *mutexedPgConn) SendStandbyStatusUpdate(ctx context.Context, statusUpdate pglogrepl.StandbyStatusUpdate) error {

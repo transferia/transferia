@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net"
 	"regexp"
 	"slices"
 	"strconv"
@@ -22,6 +23,7 @@ import (
 	"github.com/transferia/transferia/internal/logger"
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/pkg/abstract"
+	"github.com/transferia/transferia/pkg/stats/replication_source_checked_at"
 	"github.com/transferia/transferia/pkg/util"
 	"go.ytsaurus.tech/library/go/core/log"
 )
@@ -36,6 +38,8 @@ var globalExclude = []*regexp.Regexp{
 // MySQL must open row format for binlog
 type Canal struct {
 	cfg *Config
+
+	sourceChecksMetrics *sourcecheck.Checks
 
 	parser *parser.Parser
 	master *masterInfo
@@ -65,12 +69,13 @@ var (
 	ErrExcludedTable        = xerrors.New("table is excluded")
 )
 
-func NewCanal(cfg *Config) (*Canal, error) {
+func NewCanal(cfg *Config, sourceChecksMetrics *sourcecheck.Checks) (*Canal, error) {
 	var rollbacks util.Rollbacks
 	defer rollbacks.Do()
 
 	c := new(Canal)
 	c.cfg = cfg
+	c.sourceChecksMetrics = sourceChecksMetrics
 
 	c.ctx, c.cancel = context.WithCancel(context.Background())
 	rollbacks.Add(c.cancel)
@@ -460,6 +465,16 @@ func (c *Canal) prepareSyncer() error {
 
 	logger.Log.Info("mysql canal config after", log.Any("cfg.host", cfg.Host), log.Any("cfg.port", cfg.Port))
 
+	if c.sourceChecksMetrics != nil {
+		dialer := &net.Dialer{}
+		cfg.Dialer = func(ctx context.Context, network string, address string) (net.Conn, error) {
+			conn, err := dialer.DialContext(ctx, network, address)
+			if err != nil {
+				return nil, err
+			}
+			return c.sourceChecksMetrics.Source().ObserveConnection(conn), nil
+		}
+	}
 	c.syncer = mysql_replication.NewBinlogSyncer(cfg)
 
 	return nil

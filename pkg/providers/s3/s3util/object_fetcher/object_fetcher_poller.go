@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/aws/aws-sdk-go/aws"
+	aws_s3 "github.com/aws/aws-sdk-go/service/s3"
 	"github.com/aws/aws-sdk-go/service/s3/s3iface"
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/pkg/logging/batching_logger"
@@ -38,7 +40,7 @@ func (s *ObjectFetcherPoller) RunBackgroundThreads(_ chan error) {}
 // FetchObjects fetches objects from an S3 bucket and extracts the new objects in need of syncing from this list.
 // The last synced object is used as reference to identify new objects. The newest object is added to the internal state for storing.
 // All objects not matching the object type or pathPrefix are skipped.
-func (s *ObjectFetcherPoller) FetchObjects(inReader s3_reader.Reader) ([]file.File, error) {
+func (s *ObjectFetcherPoller) FetchObjects(inReader s3_reader.Reader, recordResponseForMetrics ...func()) ([]file.File, error) {
 	err := s.dispatcher.BeforeListing()
 	if err != nil {
 		return nil, xerrors.Errorf("contract is broken, err: %w", err)
@@ -51,6 +53,7 @@ func (s *ObjectFetcherPoller) FetchObjects(inReader s3_reader.Reader) ([]file.Fi
 		inReader,
 		s.s3client,
 		s.dispatcher,
+		recordResponseForMetrics...,
 	)
 	if err != nil {
 		return nil, xerrors.Errorf("unable to list objects, err: %w", err)
@@ -150,4 +153,13 @@ func newObjectFetcherPoller(
 		coordinatorStateAdapter: coordinatorStateAdapter,
 		dispatcher:              currDispatcher,
 	}, nil
+}
+
+func (s *ObjectFetcherPoller) CheckSource(ctx context.Context) error {
+	_, err := s.s3client.ListObjectsWithContext(ctx, &aws_s3.ListObjectsInput{
+		Bucket:  aws.String(s.srcModel.Bucket),
+		Prefix:  aws.String(s.srcModel.PathPrefix),
+		MaxKeys: aws.Int64(1),
+	})
+	return err
 }

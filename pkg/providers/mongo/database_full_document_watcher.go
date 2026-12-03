@@ -8,6 +8,7 @@ import (
 
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/pkg/abstract"
+	"github.com/transferia/transferia/pkg/providers/mongo/metrics"
 	"github.com/transferia/transferia/pkg/util"
 	"go.mongodb.org/mongo-driver/bson"
 	mongo_driver "go.mongodb.org/mongo-driver/mongo"
@@ -18,9 +19,10 @@ import (
 // namespaceOnlyWatcher subscribes for changes in database
 // this is a default watcher (old behaviour)
 type databaseFullDocumentWatcher struct {
-	logger       log.Logger
-	database     *mongo_driver.Database
-	changeStream *mongo_driver.ChangeStream
+	logger        log.Logger
+	database      *mongo_driver.Database
+	changeStream  *mongo_driver.ChangeStream
+	cursorMetrics metrics.CursorCheck
 }
 
 // patchEventTypes are the events of a stream opened with showExpandedEvents which it would deliver without the
@@ -35,6 +37,7 @@ func (f *databaseFullDocumentWatcher) GetResumeToken() bson.Raw {
 }
 
 func (f *databaseFullDocumentWatcher) Close(ctx context.Context) {
+	f.cursorMetrics.Close()
 	if f.changeStream != nil {
 		if err := f.changeStream.Close(ctx); err != nil {
 			f.logger.Warn("Cannot close change stream", log.String("database", f.database.Name()), log.Error(err))
@@ -42,8 +45,9 @@ func (f *databaseFullDocumentWatcher) Close(ctx context.Context) {
 	}
 }
 
-func (f *databaseFullDocumentWatcher) Watch(ctx context.Context, pusher changeEventPusher) error {
-	for f.changeStream.Next(ctx) {
+func (f *databaseFullDocumentWatcher) Watch(ctx context.Context, pusher changeEventPusher, _ metrics.CursorCheck) error {
+	changeStreamMetrics := f.cursorMetrics.ChangeStream(f.changeStream)
+	for changeStreamMetrics.Next(ctx) {
 		var chgEvent ChangeEvent
 		st := time.Now()
 		if err := f.changeStream.Decode(&chgEvent); err != nil {
@@ -80,11 +84,14 @@ func (f *databaseFullDocumentWatcher) Watch(ctx context.Context, pusher changeEv
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if f.changeStream.Err() == nil {
 		return xerrors.New(fmt.Sprintf("Premature end of full document change stream for database %s", f.database.Name()))
 	}
 
-	return f.changeStream.Err()
+	return xerrors.Errorf("full document change stream for database %s: %w", f.database.Name(), f.changeStream.Err())
 }
 
 // lookupFullDocument turns an update event into one carrying the current document instead of the description.
@@ -217,10 +224,13 @@ func NewDatabaseFullDocumentWatcher(
 	}
 	s.logger.Infof("Change stream for %s is open", dbName)
 
+	cursorMetrics := metrics.RegisterCursor(s.metrics.SourceChecks(), dbName)
+	cursorMetrics.RecordFind()
 	rollbacks.Cancel()
 	return &databaseFullDocumentWatcher{
-		logger:       s.logger,
-		database:     db,
-		changeStream: cs,
+		logger:        s.logger,
+		database:      db,
+		changeStream:  cs,
+		cursorMetrics: cursorMetrics,
 	}, nil
 }

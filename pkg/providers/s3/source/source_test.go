@@ -27,7 +27,7 @@ type mockObjectFetcher struct {
 	cntFetchObjects int
 }
 
-func (m *mockObjectFetcher) FetchObjects(reader reader.Reader) ([]file.File, error) {
+func (m *mockObjectFetcher) FetchObjects(reader reader.Reader, _ ...func()) ([]file.File, error) {
 	m.cntFetchObjects++
 	return []file.File{}, nil
 }
@@ -47,7 +47,7 @@ type oneObjectFetcher struct {
 	fetched bool
 }
 
-func (m *oneObjectFetcher) FetchObjects(reader.Reader) ([]file.File, error) {
+func (m *oneObjectFetcher) FetchObjects(_ reader.Reader, _ ...func()) ([]file.File, error) {
 	if m.fetched {
 		return nil, nil
 	}

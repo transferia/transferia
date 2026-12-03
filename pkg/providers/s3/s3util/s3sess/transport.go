@@ -30,7 +30,7 @@ func NewCredentialsRoundTripper(credentials credentials.Credentials, wrapped htt
 
 func (t *withCredentialsRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	if len(req.Header.Get(XYaCloudTokenHeader)) == 0 {
-		tokenGetCtx, cancel := context.WithTimeout(context.Background(), tokenGetTimeout)
+		tokenGetCtx, cancel := context.WithTimeout(req.Context(), tokenGetTimeout)
 		defer cancel()
 		token, err := t.credentials.Token(tokenGetCtx)
 		if err != nil {

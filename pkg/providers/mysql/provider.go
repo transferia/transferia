@@ -190,8 +190,8 @@ func (p *Provider) Source(attemptMetrics *stats.ReplicationAttemptMetrics) (abst
 			src.Timezone = timeZone
 		}
 	}
-	sourceStats := attemptMetrics.BuildSourceStats(p.registry)
 	if err := backoff.Retry(func() error {
+		sourceStats := attemptMetrics.BuildSourceStats(p.registry)
 		if source, err := NewSource(src, p.transfer.ID, p.transfer.DataObjects, p.logger, p.registry, p.cp, failOnDecimal, sourceStats); err != nil {
 			return xerrors.Errorf("unable to create new mysql source: %w", err)
 		} else {

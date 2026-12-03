@@ -12,6 +12,7 @@ import (
 	"github.com/transferia/transferia/pkg/abstract"
 	"github.com/transferia/transferia/pkg/format"
 	"github.com/transferia/transferia/pkg/parsequeue"
+	ydbmetrics "github.com/transferia/transferia/pkg/providers/ydb/metrics"
 	"github.com/transferia/transferia/pkg/stats"
 	"github.com/transferia/transferia/pkg/util"
 	"github.com/transferia/transferia/pkg/util/jsonx"
@@ -43,6 +44,8 @@ type Source struct {
 	schema       *schemaWrapper
 	memThrottler throttler.Throttler
 	ydbClient    *ydb_go_sdk.Driver
+
+	sourceChecksMetrics ydbmetrics.TopicChecks
 }
 
 func (s *Source) Run(sink abstract.AsyncSink) error {
@@ -100,6 +103,7 @@ func (s *Source) run(parseQ *parsequeue.WaitableParseQueue[[]batchWithSize]) err
 		if err != nil && !xerrors.Is(err, context.DeadlineExceeded) {
 			return xerrors.Errorf("read returned error, err: %w", err)
 		}
+		s.sourceChecksMetrics.ProbeReader(s.ctx, s.ydbClient, s.reader.ReadSessionID)
 		if ydbBatch != nil {
 			pendingID++
 			if len(ydbBatch.Messages) > 0 {
@@ -330,7 +334,9 @@ func NewSource(transferID string, cfg *YdbSource, logger log.Logger, sourceStats
 		commitMode = topicoptions.CommitModeSync
 	}
 
-	reader, err := newReader(feedName, cfg.customConsumerOrDefault(), cfg.Database, cfg.Tables, ydbClient, commitMode, logger)
+	sourceChecksMetrics := ydbmetrics.NewTopicChecks(sourceStats.SourceChecks(), cfg.customConsumerOrDefault())
+	rb.Add(sourceStats.SourceChecks().Close)
+	reader, err := newReader(feedName, cfg.customConsumerOrDefault(), cfg.Database, cfg.Tables, ydbClient, commitMode, logger, sourceChecksMetrics)
 	if err != nil {
 		return nil, xerrors.Errorf("failed to create stream reader: %w", err)
 	}
@@ -350,6 +356,8 @@ func NewSource(transferID string, cfg *YdbSource, logger log.Logger, sourceStats
 		schema:       schema,
 		memThrottler: throttler.NewMemoryThrottler(uint64(cfg.BufferSize)),
 		ydbClient:    ydbClient,
+
+		sourceChecksMetrics: sourceChecksMetrics,
 	}
 
 	rb.Add(src.metrics.Close)

@@ -288,9 +288,7 @@ func NewPartitionedStrategy(transfer *model.Transfer, cp coordinator.Coordinator
 		logger: logger,
 	}
 
-	partitionedStrategy.newSource = func(partition abstract.Partition) (abstract.QueueToS3Source, error) {
-		return source_factory.NewPartitionableSource(transfer, logger, registry, cp, partition, partitionedStrategy.attemptMetrics)
-	}
+	partitionedStrategy.newSource = source_factory.NewPartitionSourceFactory(transfer, logger, registry, cp, partitionedStrategy.attemptMetrics)
 
 	partitionedStrategy.newSink = func(partition abstract.Partition) (abstract.QueueToS3Sink, error) {
 		return sink_factory.MakeAsyncReplicationSink(

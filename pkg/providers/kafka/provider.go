@@ -12,6 +12,7 @@ import (
 	"github.com/transferia/transferia/pkg/middlewares"
 	"github.com/transferia/transferia/pkg/providers"
 	kafka_client "github.com/transferia/transferia/pkg/providers/kafka/client"
+	kafka_metrics "github.com/transferia/transferia/pkg/providers/kafka/metrics"
 	"github.com/transferia/transferia/pkg/stats"
 	"github.com/transferia/transferia/pkg/util/gobwrapper"
 	"github.com/transferia/transferia/pkg/util/queues/coherence_check"
@@ -53,10 +54,11 @@ var systemTopics = set.New(
 )
 
 type Provider struct {
-	logger   log.Logger
-	registry core_metrics.Registry
-	cp       coordinator.Coordinator
-	transfer *model.Transfer
+	logger          log.Logger
+	registry        core_metrics.Registry
+	cp              coordinator.Coordinator
+	transfer        *model.Transfer
+	partitionProbes kafka_metrics.PartitionProbes
 }
 
 func (p *Provider) Sniffer(_ context.Context) (abstract.Fetchable, error) {
@@ -139,9 +141,10 @@ func (p *Provider) PartitionLister() (abstract.PartitionLister, error) {
 	if !ok {
 		return nil, xerrors.Errorf("unexpected source type: %T", p.transfer.Src)
 	}
-	src.GroupTopics = p.inferTopicsFromTransfer(src)
+	listerConfig := *src
+	listerConfig.GroupTopics = p.inferTopicsFromTransfer(src)
 
-	return NewPartitionLister(src)
+	return NewPartitionLister(&listerConfig)
 }
 
 func (p *Provider) inferTopicsFromTransfer(src *KafkaSource) []string {
@@ -157,7 +160,8 @@ func (p *Provider) PartitionSource(partition abstract.Partition, attemptMetrics 
 	if !ok {
 		return nil, xerrors.Errorf("unexpected async source type: %T", p.transfer.Src)
 	}
-	if err := src.WithConnectionID(); err != nil {
+	readerConfig := *src
+	if err := readerConfig.WithConnectionID(); err != nil {
 		return nil, xerrors.Errorf("unable to resolve connection for async source: %w", err)
 	}
 
@@ -167,7 +171,7 @@ func (p *Provider) PartitionSource(partition abstract.Partition, attemptMetrics 
 	}
 
 	sourceStats := attemptMetrics.BuildSourceStats(p.registry)
-	return NewPartitionSource(p.transfer.ID, src, partitionDesc, p.logger, sourceStats)
+	return newPartitionSource(p.transfer.ID, &readerConfig, partitionDesc, p.logger, sourceStats, &p.partitionProbes)
 }
 
 func (p *Provider) Sink(middlewares.Config) (abstract.Sinker, error) {
@@ -213,9 +217,10 @@ func (p *Provider) Activate(_ context.Context, _ *model.TransferOperation, _ abs
 
 func New(lgr log.Logger, registry core_metrics.Registry, cp coordinator.Coordinator, transfer *model.Transfer, _ *model.TransferOperation) providers.Provider {
 	return &Provider{
-		logger:   lgr,
-		registry: registry,
-		cp:       cp,
-		transfer: transfer,
+		logger:          lgr,
+		registry:        registry,
+		cp:              cp,
+		transfer:        transfer,
+		partitionProbes: kafka_metrics.PartitionProbes{},
 	}
 }

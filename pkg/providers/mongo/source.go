@@ -118,6 +118,12 @@ func (s *mongoSource) Run(sink abstract.AsyncSink) error {
 
 		go func(parallelizationUnit ParallelizationUnit, watcher ChangeStreamWatcher, pusher changeEventPusher) {
 			defer s.readWg.Done()
+			// Per-database watchers own their rows from Watch through Close.
+			var sourceCheckMetrics mongo_metrics.CursorCheck
+			if _, perDatabase := parallelizationUnit.(ParallelizationUnitDatabase); !perDatabase {
+				sourceCheckMetrics = mongo_metrics.RegisterCursor(s.metrics.SourceChecks(), "")
+				defer sourceCheckMetrics.Close()
+			}
 			currentWatcher := watcher
 			// watchers
 			defer func(watcher *ChangeStreamWatcher) {
@@ -126,7 +132,7 @@ func (s *mongoSource) Run(sink abstract.AsyncSink) error {
 				}
 			}(&currentWatcher)
 			for currentWatcher != nil {
-				err := currentWatcher.Watch(s.ctx, pusher)
+				err := currentWatcher.Watch(s.ctx, pusher, sourceCheckMetrics)
 				// goroutine should die on her own when context finished
 				// this is an exception which will never be processed by watcher fallback
 				if xerrors.Is(err, context.Canceled) {

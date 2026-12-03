@@ -9,6 +9,7 @@ import (
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	yslices "github.com/transferia/transferia/library/go/slices"
 	"github.com/transferia/transferia/pkg/abstract"
+	"github.com/transferia/transferia/pkg/providers/mongo/metrics"
 	"github.com/transferia/transferia/pkg/stats"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
@@ -40,7 +41,7 @@ func (w *localOplogRsWatcher) Close(ctx context.Context) {
 	// no resources are occupied (should not close mongoClient)
 }
 
-func (w *localOplogRsWatcher) Watch(ctx context.Context, pusher changeEventPusher) error {
+func (w *localOplogRsWatcher) Watch(ctx context.Context, pusher changeEventPusher, sourceCheckMetrics metrics.CursorCheck) error {
 	batcher, err := newKeyBatcher(ctx, w.logger, MakeDefaultFullDocumentExtractor(w.client), pusher, w.config.BatchingParams, w.txnTracker.metrics)
 	if err != nil {
 		return xerrors.Errorf("cannot initialize batcher: %w", err)
@@ -53,7 +54,7 @@ func (w *localOplogRsWatcher) Watch(ctx context.Context, pusher changeEventPushe
 
 	oplogTime := w.initialTime
 	for {
-		newTime, eventsRead, err := w.watchBatchFrom(ctx, oplogTime, batcher)
+		newTime, eventsRead, err := w.watchBatchFrom(ctx, oplogTime, batcher, sourceCheckMetrics)
 		if err != nil {
 			return xerrors.Errorf("batch watching error: %w", err)
 		}
@@ -152,7 +153,7 @@ func (w localOplogRsWatcher) openOplogCursor(ctx context.Context, ts primitive.T
 	return openCursorFunc(false)
 }
 
-func (w localOplogRsWatcher) watchBatchFrom(ctx context.Context, ts primitive.Timestamp, batcher *keyBatcher) (until primitive.Timestamp, eventsRead int, err error) {
+func (w localOplogRsWatcher) watchBatchFrom(ctx context.Context, ts primitive.Timestamp, batcher *keyBatcher, sourceCheckMetrics metrics.CursorCheck) (until primitive.Timestamp, eventsRead int, err error) {
 	w.logger.Infof("Begin watching batch from time %v", FromMongoTimestamp(ts))
 	// check that timestamp is still in oplog
 	from, to, err := GetLocalOplogInterval(ctx, w.client)
@@ -173,8 +174,9 @@ func (w localOplogRsWatcher) watchBatchFrom(ctx context.Context, ts primitive.Ti
 		}
 	}()
 
+	sourceCheckMetrics.RecordFind()
 	until = ts
-	for oplogCursor.Next(ctx) {
+	for sourceCheckMetrics.Next(ctx, oplogCursor) {
 		eventsRead++
 		var oplogChangeEvent oplogRsChangeEventV2
 

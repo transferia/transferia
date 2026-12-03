@@ -88,6 +88,7 @@ func NewPartitionReader(group string, partition int32, topic string, clientOpts 
 	adminClient := kadm.NewClient(client)
 	offset, err := fetchPartitionNextOffset(group, partition, topic, adminClient)
 	if err != nil {
+		client.Close()
 		return nil, xerrors.Errorf("unable to get offsets: %w", err)
 	}
 	client.AddConsumePartitions(map[string]map[int32]kgo.Offset{

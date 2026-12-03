@@ -280,6 +280,8 @@ func (p *poller) Run(sink abstract.AsyncSink) error {
 	slotTroubleCh := p.slotMonitor.StartSlotMonitoring(int64(p.config.SlotByteLagLimit))
 	go p.monitorStuckQueries()
 	defer p.wg.Done()
+	sourceCheckMetrics := p.metrics.SourceChecks().RegisterSource()
+	defer sourceCheckMetrics.Close()
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 	p.wg.Add(2)
@@ -295,7 +297,7 @@ func (p *poller) Run(sink abstract.AsyncSink) error {
 			return err
 		case <-ticker.C:
 			p.metrics.Master.Set(1)
-			window, changes, err := p.pullChanges()
+			window, changes, err := p.pullChanges(sourceCheckMetrics.RecordResponse)
 			if err != nil {
 				//nolint:descriptiveerrors
 				return err
@@ -327,7 +329,7 @@ func (p *poller) Run(sink abstract.AsyncSink) error {
 	}
 }
 
-func (p *poller) pullChanges() (*pollWindow, []abstract.ChangeItem, error) {
+func (p *poller) pullChanges(recordResponseForMetrics func()) (*pollWindow, []abstract.ChangeItem, error) {
 	pullStart := time.Now()
 	peekQ := p.peekQ()
 	objectsFilter, err := abstract.BuildIncludeableFromObjects(p.objects.GetIncludeObjects(), ProviderType)
@@ -359,7 +361,12 @@ func (p *poller) pullChanges() (*pollWindow, []abstract.ChangeItem, error) {
 	totalSize := 0
 	parseStart := time.Now()
 	var left uint32
-	for rows.Next() {
+	// Query can return before the first row or the end of an empty result arrives.
+	hasRow := rows.Next()
+	if rows.Err() == nil {
+		recordResponseForMetrics()
+	}
+	for ; hasRow; hasRow = rows.Next() {
 		var cXid uint32
 		var raw []byte
 		err := rows.Scan(&lsn, &cXid, &raw)

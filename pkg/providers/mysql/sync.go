@@ -41,6 +41,9 @@ func (c *Canal) startSyncer() (*mysql_replication.BinlogStreamer, error) {
 }
 
 func (c *Canal) runSyncBinlog() error {
+	sourceCheckMetrics := c.sourceChecksMetrics.RegisterSource()
+	defer sourceCheckMetrics.Close()
+
 	s, err := c.startSyncer()
 	if err != nil {
 		return xerrors.Errorf("failed to start syncer: %w", err)

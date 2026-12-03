@@ -31,14 +31,16 @@ var (
 var _ ObjectFetcher = (*ObjectFetcherSQS)(nil)
 
 type ObjectFetcherSQS struct {
-	ctx         context.Context
-	logger      log.Logger
-	sqsClient   *sqs.SQS
-	queueURL    *string                                        // string pointer is used here since the aws sdk expects/returns all data types as pointers
-	toDelete    []*sqs.DeleteMessageBatchRequestEntry          // unusable messages from the queue (different non-creation events, folder creation events...)
-	inflight    map[string]*sqs.DeleteMessageBatchRequestEntry // inflight messages being processed, key is file name, value is ReceiptHandle of the message
-	pathPattern string
-	mu          sync.Mutex
+	ctx                  context.Context
+	logger               log.Logger
+	sqsClient            *sqs.SQS
+	queueURL             *string                                        // string pointer is used here since the aws sdk expects/returns all data types as pointers
+	toDelete             []*sqs.DeleteMessageBatchRequestEntry          // unusable messages from the queue (different non-creation events, folder creation events...)
+	inflight             map[string]*sqs.DeleteMessageBatchRequestEntry // inflight messages being processed, key is file name, value is ReceiptHandle of the message
+	pathPattern          string
+	queueNameForMetrics  string
+	queueOwnerForMetrics string
+	mu                   sync.Mutex
 }
 
 // DTO struct is used for unmarshalling SQS messages in the FetchObjects method.
@@ -79,7 +81,7 @@ func objectsToArrFileEntry(in []object) []file.File {
 	return result
 }
 
-func (s *ObjectFetcherSQS) fetchMessages(inReader s3_reader.Reader) ([]object, error) {
+func (s *ObjectFetcherSQS) fetchMessages(inReader s3_reader.Reader, recordResponseForMetrics []func()) ([]object, error) {
 	messages, err := s.sqsClient.ReceiveMessageWithContext(s.ctx, &sqs.ReceiveMessageInput{
 		QueueUrl:            s.queueURL,
 		MaxNumberOfMessages: aws.Int64(10),  // maximum is 10, but fewer  msg can be delivered
@@ -88,6 +90,10 @@ func (s *ObjectFetcherSQS) fetchMessages(inReader s3_reader.Reader) ([]object, e
 	})
 	if err != nil {
 		return nil, xerrors.Errorf("failed to fetch new messages from sqs queue: %w", err)
+	}
+
+	for _, recordResponse := range recordResponseForMetrics {
+		recordResponse()
 	}
 
 	var objectList []object
@@ -148,11 +154,11 @@ func (s *ObjectFetcherSQS) fetchMessages(inReader s3_reader.Reader) ([]object, e
 	return objectList, nil
 }
 
-func (s *ObjectFetcherSQS) FetchObjects(inReader s3_reader.Reader) ([]file.File, error) {
+func (s *ObjectFetcherSQS) FetchObjects(inReader s3_reader.Reader, recordResponseForMetrics ...func()) ([]file.File, error) {
 	var objectList []object
 	returnResults := false
 	for {
-		obj, err := s.fetchMessages(inReader)
+		obj, err := s.fetchMessages(inReader, recordResponseForMetrics)
 		if err != nil {
 			return nil, xerrors.Errorf("failed to read new messages form SQS: %w", err)
 		}
@@ -338,13 +344,20 @@ func NewObjectFetcherSQS(
 	}
 
 	return &ObjectFetcherSQS{
-		ctx:         ctx,
-		logger:      logger,
-		sqsClient:   sqs.New(sqsSession),
-		queueURL:    queueURL,
-		toDelete:    []*sqs.DeleteMessageBatchRequestEntry{},
-		inflight:    make(map[string]*sqs.DeleteMessageBatchRequestEntry),
-		pathPattern: srcModel.PathPattern,
-		mu:          sync.Mutex{},
+		ctx:                  ctx,
+		logger:               logger,
+		sqsClient:            client,
+		queueNameForMetrics:  sqsConfig.QueueName,
+		queueOwnerForMetrics: sqsConfig.OwnerAccountID,
+		queueURL:             queueURL,
+		toDelete:             []*sqs.DeleteMessageBatchRequestEntry{},
+		inflight:             make(map[string]*sqs.DeleteMessageBatchRequestEntry),
+		pathPattern:          srcModel.PathPattern,
+		mu:                   sync.Mutex{},
 	}, nil
+}
+
+func (s *ObjectFetcherSQS) CheckSource(ctx context.Context) error {
+	_, err := fetchQueueURL(ctx, s.sqsClient, s.queueOwnerForMetrics, s.queueNameForMetrics)
+	return err
 }

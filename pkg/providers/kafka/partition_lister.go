@@ -52,7 +52,7 @@ func NewPartitionLister(cfg *KafkaSource) (*PartitionLister, error) {
 		return nil, xerrors.Errorf("unable to resolve connection for partition lister: %w", err)
 	}
 
-	opts, err := kafkaClientCommonOptions(cfg)
+	opts, _, err := kafkaClientCommonOptions(cfg)
 	if err != nil {
 		return nil, xerrors.Errorf("unable to build options for partition lister: %w", err)
 	}

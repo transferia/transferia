@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go/service/kinesis/kinesisiface"
+	"github.com/transferia/transferia/pkg/stats/replication_source_checked_at"
 )
 
 // Option is used to override defaults when creating a new Consumer
@@ -68,5 +69,12 @@ type ShardClosedHandler = func(streamName, shardID string) error
 func WithShardClosedHandler(h ShardClosedHandler) Option {
 	return func(c *Consumer) {
 		c.shardClosedHandler = h
+	}
+}
+
+// WithSourceChecks records successful GetRecords responses for each shard.
+func WithSourceChecks(sourceChecksMetrics *sourcecheck.Checks) Option {
+	return func(c *Consumer) {
+		c.sourceChecksMetrics = sourceChecksMetrics
 	}
 }

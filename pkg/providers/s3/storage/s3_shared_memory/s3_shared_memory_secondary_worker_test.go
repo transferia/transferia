@@ -25,7 +25,7 @@ type recordingObjectFetcher struct {
 	commitError error
 }
 
-func (s *recordingObjectFetcher) FetchObjects(s3_reader.Reader) ([]file.File, error) {
+func (s *recordingObjectFetcher) FetchObjects(_ s3_reader.Reader, _ ...func()) ([]file.File, error) {
 	return s.files, nil
 }
 

@@ -492,6 +492,7 @@ func (source *oracleLogMinerSource) readLogMinerView(ctx context.Context, connec
 		return nil
 	}
 
+	source.metrics.SourceChecks().Source().RecordResponse()
 	skipOld := !source.run.currentPosition.OnlySCN()
 	for rows.Next() {
 		if source.run.batchProcessError != nil {
@@ -827,6 +828,7 @@ func (source *oracleLogMinerSource) Run(sink abstract.AsyncSink) error {
 		return xerrors.New("No position in tracker")
 	}
 
+	source.metrics.SourceChecks().RegisterSource()
 	source.logger.Infof("Start log miner replication, from position: [%v]", startPosition)
 
 	runCtx, cancel := context.WithCancel(context.Background())

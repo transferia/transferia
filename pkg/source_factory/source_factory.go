@@ -25,16 +25,23 @@ func NewSource(transfer *model.Transfer, lgr log.Logger, registry core_metrics.R
 }
 
 func NewPartitionableSource(transfer *model.Transfer, lgr log.Logger, registry core_metrics.Registry, cp coordinator.Coordinator, partition abstract.Partition, attemptMetrics *stats.ReplicationAttemptMetrics) (abstract.QueueToS3Source, error) {
+	return NewPartitionSourceFactory(transfer, lgr, registry, cp, attemptMetrics)(partition)
+}
+
+// NewPartitionSourceFactory keeps the endpoint provider for the duration of one replication attempt.
+func NewPartitionSourceFactory(transfer *model.Transfer, lgr log.Logger, registry core_metrics.Registry, cp coordinator.Coordinator, attemptMetrics *stats.ReplicationAttemptMetrics) func(abstract.Partition) (abstract.QueueToS3Source, error) {
 	replicator, ok := providers.Source[providers.PartitionableSource](lgr, registry, cp, transfer)
-	if !ok {
-		lgr.Error("Unable to create partitionable source")
-		return nil, xerrors.Errorf("unknown source: %s: %T", transfer.SrcType(), transfer.Src)
+	return func(partition abstract.Partition) (abstract.QueueToS3Source, error) {
+		if !ok {
+			lgr.Error("Unable to create partitionable source")
+			return nil, xerrors.Errorf("unknown source: %s: %T", transfer.SrcType(), transfer.Src)
+		}
+		res, err := replicator.PartitionSource(partition, attemptMetrics)
+		if err != nil {
+			return nil, xerrors.Errorf("unable to create async %T: %w", transfer.Src, err)
+		}
+		return res, nil
 	}
-	res, err := replicator.PartitionSource(partition, attemptMetrics)
-	if err != nil {
-		return nil, xerrors.Errorf("unable to create async %T: %w", transfer.Src, err)
-	}
-	return res, nil
 }
 
 func NewPartitionLister(transfer *model.Transfer, lgr log.Logger, registry core_metrics.Registry, cp coordinator.Coordinator) (abstract.PartitionLister, error) {

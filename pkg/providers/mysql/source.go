@@ -684,7 +684,7 @@ func NewSource(src *MysqlSource, transferID string, objects *model.DataObjects, 
 		config.TLSConfig = tlsConfig
 	}
 
-	canal, err := NewCanal(config)
+	canal, err := NewCanal(config, sourceStats.SourceChecks())
 	if err != nil {
 		return nil, xerrors.Errorf("failed to create canal: %w", err)
 	}

@@ -6,6 +6,8 @@ import (
 
 	core_metrics "github.com/transferia/transferia/library/go/core/metrics"
 	"github.com/transferia/transferia/pkg/abstract"
+	"github.com/transferia/transferia/pkg/config/env"
+	"github.com/transferia/transferia/pkg/stats/replication_source_checked_at"
 )
 
 type SourceStats struct {
@@ -30,6 +32,33 @@ type SourceStats struct {
 	PushTime      core_metrics.Timer
 	DelayTime     core_metrics.Timer
 	tableStat     map[string]*TableStat
+
+	sourceChecksMetrics *sourcecheck.Checks
+}
+
+func (s *SourceStats) enableSourceChecks(tags map[string]string) {
+	if env.In(env.EnvironmentInternal) {
+		registry := s.registry
+		if len(tags) > 0 {
+			registry = registry.WithTags(tags)
+		}
+		s.sourceChecksMetrics = sourcecheck.New(registry)
+	}
+}
+
+func (s *SourceStats) SourceChecks() *sourcecheck.Checks {
+	if s == nil {
+		return nil
+	}
+	return s.sourceChecksMetrics
+}
+
+// TopicConsumerProbes shares consumer descriptions between the partition readers of this attempt.
+func (s *SourceStats) TopicConsumerProbes() *sourcecheck.TopicConsumerProbes {
+	if s.SourceChecks() == nil {
+		return nil
+	}
+	return &s.attempt.topicConsumerProbes
 }
 
 func (s *SourceStats) SourceRows(table string, rows uint64) {
@@ -52,7 +81,15 @@ func (s *SourceStats) SourceRows(table string, rows uint64) {
 }
 
 func (s *SourceStats) WithTags(tags map[string]string) *SourceStats {
+	if s.attempt == nil {
+		return NewSourceStats(s.registry.WithTags(tags))
+	}
 	return s.attempt.BuildSourceStats(s.registry.WithTags(tags))
+}
+
+// WithSourceCheckTags creates independent checks for a child reader that shares the source counters.
+func (s *SourceStats) WithSourceCheckTags(tags map[string]string) *SourceStats {
+	return s.attempt.BuildSourceStatsWithCheckTags(s.registry, tags)
 }
 
 // RegisteredSourceStats pairs source metrics with the pending reader
@@ -97,7 +134,9 @@ func (s *SourceStats) BuildRegisteredSourceStats() RegisteredSourceStats {
 	return RegisteredSourceStats{SourceStats: s, pending: pending}
 }
 
-func (s *SourceStats) Close() {}
+func (s *SourceStats) Close() {
+	s.SourceChecks().Close()
+}
 
 func NewSourceStats(registry core_metrics.Registry) *SourceStats {
 	return &SourceStats{
@@ -122,5 +161,7 @@ func NewSourceStats(registry core_metrics.Registry) *SourceStats {
 		DecodeTime:    registry.Timer("publisher.time.parse_ms"),
 		PushTime:      registry.Timer("publisher.time.push_ms"),
 		DelayTime:     registry.Timer("publisher.time.delay_ms"),
+
+		sourceChecksMetrics: nil,
 	}
 }

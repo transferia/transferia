@@ -1,6 +1,7 @@
 package object_fetcher
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"sync"
@@ -30,14 +31,14 @@ func (w *ObjectFetcherContractor) RunBackgroundThreads(errCh chan error) {
 	w.impl.RunBackgroundThreads(errCh)
 }
 
-func (w *ObjectFetcherContractor) FetchObjects(reader s3_reader.Reader) ([]file.File, error) {
+func (w *ObjectFetcherContractor) FetchObjects(reader s3_reader.Reader, recordResponseForMetrics ...func()) ([]file.File, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
 	if !w.fileNames.Empty() {
 		return nil, xerrors.Errorf("contract is broken - FetchObjects should be called only when all previous objects are committed - left %d files, files:%v", w.fileNames.Len(), w.fileNames.Slice())
 	}
-	result, err := w.impl.FetchObjects(reader)
+	result, err := w.impl.FetchObjects(reader, recordResponseForMetrics...)
 	for _, el := range result {
 		w.fileNames.Add(el.FileName)
 	}
@@ -68,4 +69,8 @@ func NewObjectFetcherContractor(logger log.Logger, in ObjectFetcher) *ObjectFetc
 		mu:        sync.Mutex{},
 		fileNames: set.New[string](),
 	}
+}
+
+func (w *ObjectFetcherContractor) CheckSource(ctx context.Context) error {
+	return w.impl.CheckSource(ctx)
 }

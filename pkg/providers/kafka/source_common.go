@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/transferia/transferia/library/go/core/xerrors"
+	kafka_metrics "github.com/transferia/transferia/pkg/providers/kafka/metrics"
 	"github.com/twmb/franz-go/pkg/kgo"
 )
 
@@ -48,19 +49,19 @@ func kgoDialTLSConfig(cfg *KafkaSource, tlsConfig *tls.Config) kgo.Opt {
 	}
 }
 
-func kafkaClientCommonOptions(cfg *KafkaSource) ([]kgo.Opt, error) {
+func kafkaClientCommonOptions(cfg *KafkaSource) ([]kgo.Opt, kafka_metrics.ProbeConnection, error) {
 	tlsConfig, err := cfg.Connection.TLSConfig()
 	if err != nil {
-		return nil, xerrors.Errorf("unable to get TLS config: %w", err)
+		return nil, kafka_metrics.ProbeConnection{}, xerrors.Errorf("unable to get TLS config: %w", err)
 	}
-	cfg.Auth.Password, err = ResolvePassword(cfg.Connection, cfg.Auth)
+	auth := *cfg.Auth
+	auth.Password, err = ResolvePassword(cfg.Connection, &auth)
 	if err != nil {
-		return nil, xerrors.Errorf("unable to get password: %w", err)
+		return nil, kafka_metrics.ProbeConnection{}, xerrors.Errorf("unable to get password: %w", err)
 	}
-	mechanism := cfg.Auth.GetFranzAuthMechanism()
 	brokers, err := ResolveBrokers(cfg.Connection)
 	if err != nil {
-		return nil, xerrors.Errorf("unable to resolve brokers: %w", err)
+		return nil, kafka_metrics.ProbeConnection{}, xerrors.Errorf("unable to resolve brokers: %w", err)
 	}
 
 	// common kafka client options
@@ -72,9 +73,14 @@ func kafkaClientCommonOptions(cfg *KafkaSource) ([]kgo.Opt, error) {
 		kgo.RequestTimeoutOverhead(20 * time.Second),
 	}
 
+	mechanism := auth.GetFranzAuthMechanism()
 	if mechanism != nil {
 		opts = append(opts, kgo.SASL(mechanism))
 	}
 
-	return opts, nil
+	connectionForMetrics := kafka_metrics.NewProbeConnection(
+		cfg.Connection.ClusterID, brokers, tlsConfig != nil, cfg.Connection.TLSFile,
+		mechanism, auth.User, auth.Password,
+	)
+	return opts, connectionForMetrics, nil
 }

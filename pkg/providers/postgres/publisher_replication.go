@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"fmt"
+	"io"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +28,7 @@ import (
 	"github.com/transferia/transferia/pkg/providers/postgres/pgerrors"
 	postgres_sequencer "github.com/transferia/transferia/pkg/providers/postgres/sequencer"
 	"github.com/transferia/transferia/pkg/stats"
+	sourcecheck "github.com/transferia/transferia/pkg/stats/replication_source_checked_at"
 	"github.com/transferia/transferia/pkg/util"
 	backoffutil "github.com/transferia/transferia/pkg/util/backoff"
 	"go.ytsaurus.tech/library/go/core/log"
@@ -62,6 +64,8 @@ type replication struct {
 	objectsFilter   abstract.Includeable
 
 	skippedTables map[abstract.TableID]bool
+
+	sourceCheckMetrics *sourcecheck.Check
 }
 
 var pgFatalCode = map[string]bool{
@@ -117,6 +121,7 @@ func (p *replication) Stop() {
 		close(p.stopCh)
 		p.sharedCtxCancel()
 		p.metrics.Close()
+		p.sourceCheckMetrics.Close()
 		if err := p.replConn.Close(context.Background()); err != nil {
 			p.logger.Error("Cannot close replication connection", log.Error(err))
 		}
@@ -288,7 +293,10 @@ func (p *replication) standbyStatus() {
 			lastLsn = copiedMaxLsn
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute*5)
-		statusUpdate := pglogrepl.StandbyStatusUpdate{WALWritePosition: pglogrepl.LSN(copiedMaxLsn)}
+		statusUpdate := pglogrepl.StandbyStatusUpdate{
+			WALWritePosition: pglogrepl.LSN(copiedMaxLsn),
+			ReplyRequested:   p.sourceCheckMetrics.ReserveProbe(time.Now()),
+		}
 		if err := p.replConn.SendStandbyStatusUpdate(ctx, statusUpdate); err != nil {
 			logger.Log.Warn("Unable to send standby status", log.Error(err))
 		} else {
@@ -331,7 +339,7 @@ func (p *replication) receiver(parseQ parsequeue.WaitableQueue[[]abstract.Change
 		}
 		p.metrics.Master.Set(1)
 
-		backendMessage, err := p.replConn.ReceiveMessage(p.sharedCtx, p.slotMonitor)
+		backendMessage, err := p.replConn.ReceiveMessage(p.sharedCtx, p.slotMonitor, p.sourceCheckMetrics != nil)
 		if err != nil {
 			if xerrors.Is(err, context.Canceled) {
 				return
@@ -568,7 +576,9 @@ func newReplicationPublisher(
 ) (abstract.Source, error) {
 	var rb util.Rollbacks
 	defer rb.Do()
-	replConn, err := startReplication(connConfig, version, source.SlotID, wal2jsonArgs, lgr)
+	sourceCheckMetrics := stats.SourceChecks().RegisterSource()
+	rb.Add(sourceCheckMetrics.Close)
+	replConn, err := startReplication(connConfig, version, source.SlotID, wal2jsonArgs, lgr, sourceCheckMetrics)
 	if err != nil {
 		return nil, xerrors.Errorf("unable to start replication: %w", err)
 	}
@@ -614,6 +624,8 @@ func newReplicationPublisher(
 		objectsFilter:   nil,
 
 		skippedTables: make(map[abstract.TableID]bool),
+
+		sourceCheckMetrics: sourceCheckMetrics,
 	}, nil
 }
 
@@ -623,6 +635,7 @@ func startReplication(
 	slotName string,
 	wal2jsonArgs wal2jsonArguments,
 	lgr log.Logger,
+	sourceCheckMetrics *sourcecheck.Check,
 ) (*mutexedPgConn, error) {
 	curTry, maxTries := 0, 5
 	operation := func() (*mutexedPgConn, error) {
@@ -630,6 +643,7 @@ func startReplication(
 		var rb util.Rollbacks
 		defer rb.Do()
 		rConnConfig := makeReplicationConnConfig(connConfig.Config, version)
+		startWALReadMetrics := prepareWALReadMetrics(rConnConfig, sourceCheckMetrics)
 		rConn, err := newReplicationConnection(rConnConfig, lgr)
 		if err != nil {
 			// Protocol violation, means that database do not accept replication protocol. Do not retry this case.
@@ -695,6 +709,7 @@ func startReplication(
 			//nolint:descriptiveerrors
 			return nil, err
 		}
+		startWALReadMetrics()
 		rb.Cancel()
 		return rConn, nil
 	}
@@ -703,6 +718,26 @@ func startReplication(
 		backoff.WithMaxRetries(backoff.NewConstantBackOff(15*time.Second), uint64(maxTries)),
 		backoffutil.LogWarnWithLogger(context.Background(), lgr, "cannot start replication"),
 	)
+}
+
+func prepareWALReadMetrics(config *pgconn.Config, check *sourcecheck.Check) func() {
+	if check == nil {
+		return func() {}
+	}
+	type walReader struct{ io.Reader }
+	var _ io.Reader = (*walReader)(nil)
+	var readerForMetrics *walReader
+	buildFrontend := config.BuildFrontend
+	config.BuildFrontend = func(reader io.Reader, writer io.Writer) pgconn.Frontend {
+		readerForMetrics = &walReader{reader}
+		return buildFrontend(readerForMetrics, writer)
+	}
+	return func() {
+		// START_REPLICATION has returned CopyBothResponse. The connection is still
+		// owned by the startup goroutine, so the frontend's reader can switch here.
+		readerForMetrics.Reader = check.ObserveReads(readerForMetrics.Reader)
+		check.RecordResponse()
+	}
 }
 
 func makeReplicationConnConfig(srcConfig pgconn.Config, version PgVersion) *pgconn.Config {

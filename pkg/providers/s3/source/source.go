@@ -104,6 +104,7 @@ func (s *S3Source) newBackoffForFetchInterval() backoff.BackOff {
 }
 
 func (s *S3Source) run(parseQ *parsequeue.ParseQueue[s3_pusher.Chunk]) error {
+	sourceCheckMetrics := s.metrics.SourceChecks().RegisterSource()
 	defer s.metrics.Master.Set(0)
 
 	fetchDelayTimer := s.newBackoffForFetchInterval()
@@ -128,10 +129,12 @@ func (s *S3Source) run(parseQ *parsequeue.ParseQueue[s3_pusher.Chunk]) error {
 
 		if nextFetchDelay > 0 {
 			s.logger.Infof("Waiting %v before fetching objects to reduce source load", nextFetchDelay)
-			time.Sleep(nextFetchDelay)
+			if !sourceCheckMetrics.WaitWithIdleProbe(s.ctx, nextFetchDelay, s.objectFetcher.CheckSource) {
+				return nil
+			}
 		}
 
-		objectList, err := s.objectFetcher.FetchObjects(s.reader)
+		objectList, err := s.objectFetcher.FetchObjects(s.reader, sourceCheckMetrics.RecordResponse)
 		if err != nil {
 			return xerrors.Errorf("failed to get list of new objects: %w", err)
 		}

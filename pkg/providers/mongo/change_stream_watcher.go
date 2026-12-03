@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/transferia/transferia/pkg/providers/mongo/metrics"
 	"go.mongodb.org/mongo-driver/bson"
 )
 
@@ -41,7 +42,7 @@ type changeEventPusher func(ctx context.Context, event *changeEvent) error
 // encapsulates method with which full documents of mongo collections are retrieved
 type ChangeStreamWatcher interface {
 	// Watch is one-shot method. After return all allocated resources should be freed with calling Close
-	Watch(context.Context, changeEventPusher) error
+	Watch(context.Context, changeEventPusher, metrics.CursorCheck) error
 	Close(context.Context)
 	// GetResumeToken returns last resume token to watch from, or nil if info is not available
 	// this may be used in future for chaining watchers in the oplog during fallback

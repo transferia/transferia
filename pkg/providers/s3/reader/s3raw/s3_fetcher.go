@@ -6,10 +6,12 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go/aws"
+	"github.com/aws/aws-sdk-go/aws/request"
 	aws_s3 "github.com/aws/aws-sdk-go/service/s3"
 	"github.com/aws/aws-sdk-go/service/s3/s3iface"
 	"github.com/transferia/transferia/internal/logger"
 	"github.com/transferia/transferia/library/go/core/xerrors"
+	sourcecheck "github.com/transferia/transferia/pkg/stats/replication_source_checked_at"
 )
 
 type s3Fetcher struct {
@@ -20,6 +22,8 @@ type s3Fetcher struct {
 
 	objectSize            uint64 // the full size of the object stored in the S3 bucket
 	lastModifiedTimestamp time.Time
+
+	sourceCheckMetrics *sourcecheck.Check
 }
 
 func (f *s3Fetcher) headObjectInfo(input *aws_s3.HeadObjectInput) error {
@@ -64,16 +68,25 @@ func (f *s3Fetcher) lastModified() time.Time {
 	return f.lastModifiedTimestamp
 }
 
-func (f *s3Fetcher) getObject(input *aws_s3.GetObjectInput) (*aws_s3.GetObjectOutput, error) {
-	resp, err := f.client.GetObjectWithContext(f.ctx, input)
+func (f *s3Fetcher) getObject(ctx context.Context, input *aws_s3.GetObjectInput) (*aws_s3.GetObjectOutput, error) {
+	var reqForMetrics *request.Request
+	resp, err := f.client.GetObjectWithContext(ctx, input, func(req *request.Request) { reqForMetrics = req })
 	if err != nil {
 		return nil, xerrors.Errorf("unable to get ObjectWithContext, err: %w", err)
+	}
+	if f.sourceCheckMetrics != nil {
+		f.sourceCheckMetrics.RecordResponse()
+		// net/http may serve transparently decoded bytes after the network read completed.
+		if reqForMetrics != nil && reqForMetrics.HTTPResponse != nil && !reqForMetrics.HTTPResponse.Uncompressed {
+			resp.Body = f.sourceCheckMetrics.ObserveBody(resp.Body)
+		}
 	}
 	return resp, nil
 }
 
 func (f *s3Fetcher) makeReader() (io.ReadCloser, error) {
 	resp, err := f.getObject(
+		f.ctx,
 		&aws_s3.GetObjectInput{
 			Bucket: aws.String(f.bucket),
 			Key:    aws.String(f.key),
@@ -85,7 +98,7 @@ func (f *s3Fetcher) makeReader() (io.ReadCloser, error) {
 	return resp.Body, nil
 }
 
-func newS3Fetcher(ctx context.Context, client s3iface.S3API, bucket string, key string) (*s3Fetcher, error) {
+func newS3Fetcher(ctx context.Context, client s3iface.S3API, bucket string, key string, sourceCheckMetrics *sourcecheck.Check) (*s3Fetcher, error) {
 	result := &s3Fetcher{
 		ctx:    ctx,
 		client: client,
@@ -94,6 +107,8 @@ func newS3Fetcher(ctx context.Context, client s3iface.S3API, bucket string, key 
 
 		objectSize:            0,
 		lastModifiedTimestamp: time.Time{},
+
+		sourceCheckMetrics: sourceCheckMetrics,
 	}
 	err := result.init()
 	return result, err

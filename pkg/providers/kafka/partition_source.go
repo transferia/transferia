@@ -6,6 +6,7 @@ import (
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/pkg/abstract"
 	queue_to_s3_parsequeue "github.com/transferia/transferia/pkg/parsequeue/queue_to_s3"
+	kafka_metrics "github.com/transferia/transferia/pkg/providers/kafka/metrics"
 	kafka_reader "github.com/transferia/transferia/pkg/providers/kafka/reader"
 	"github.com/transferia/transferia/pkg/stats"
 	"github.com/transferia/transferia/pkg/util/queues/sequencer"
@@ -69,7 +70,11 @@ type PartitionDescription struct {
 }
 
 func NewPartitionSource(transferID string, cfg *KafkaSource, partitionDesc PartitionDescription, logger log.Logger, sourceStats *stats.SourceStats) (*PartitionSource, error) {
-	opts, err := kafkaClientCommonOptions(cfg)
+	return newPartitionSource(transferID, cfg, partitionDesc, logger, sourceStats, new(kafka_metrics.PartitionProbes))
+}
+
+func newPartitionSource(transferID string, cfg *KafkaSource, partitionDesc PartitionDescription, logger log.Logger, sourceStats *stats.SourceStats, partitionProbes *kafka_metrics.PartitionProbes) (*PartitionSource, error) {
+	opts, connectionForMetrics, err := kafkaClientCommonOptions(cfg)
 	if err != nil {
 		return nil, xerrors.Errorf("unable to build options for partition source: %w", err)
 	}
@@ -85,6 +90,11 @@ func NewPartitionSource(transferID string, cfg *KafkaSource, partitionDesc Parti
 		return nil, xerrors.Errorf("unable to create reader for partition: %w", err)
 	}
 	baseSource.reader = r
+	baseSource.partitionCheck, err = partitionProbes.Assign(sourceStats.SourceChecks(), connectionForMetrics, opts, partitionDesc.Topic, partitionDesc.Partition)
+	if err != nil {
+		baseSource.Stop()
+		return nil, xerrors.Errorf("unable to create partition probe client: %w", err)
+	}
 
 	return &PartitionSource{
 		Source:        baseSource,
