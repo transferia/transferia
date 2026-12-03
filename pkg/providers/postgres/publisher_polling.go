@@ -258,6 +258,9 @@ func (p *poller) commitOffset(lsn string, slotName string) error {
 			return err
 		}
 	}
+	if pos, err := pglogrepl.ParseLSN(lsn); err == nil {
+		p.metrics.ConfirmPosition(stats.OrderedPosition(nil, uint64(pos)))
+	}
 	p.logger.Infof("Offset committed %v in %v (%v)", lsn, time.Since(start), r.RowsAffected())
 	return nil
 }
@@ -375,6 +378,7 @@ func (p *poller) pullChanges() (*pollWindow, []abstract.ChangeItem, error) {
 		lsn, _ := pglogrepl.ParseLSN(lsn)
 
 		totalSize += len(raw)
+		p.metrics.StartWaitingForPositionConfirmation(stats.OrderedPosition(nil, uint64(lsn)))
 		changes, err := p.parseChange(raw)
 		if err != nil {
 			//nolint:descriptiveerrors

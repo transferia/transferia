@@ -55,13 +55,46 @@ func (s *SourceStats) WithTags(tags map[string]string) *SourceStats {
 	return s.attempt.BuildSourceStats(s.registry.WithTags(tags))
 }
 
-// RegisteredSourceStats owns the metrics associated with one source instance.
+// RegisteredSourceStats pairs source metrics with the pending reader
+// for one source instance.
 type RegisteredSourceStats struct {
 	*SourceStats
+	pending *pendingReader
 }
 
+func (s RegisteredSourceStats) StartWaitingForPositionConfirmation(position PendingPosition) {
+	s.pending.StartWaitingForPositionConfirmation(position)
+}
+
+// StartWaitingForEventConfirmation returns a key for an event that must be
+// confirmed independently, even if it shares a source position with other events.
+func (s RegisteredSourceStats) StartWaitingForEventConfirmation() *byte {
+	if s.pending == nil {
+		return nil
+	}
+	keyForMetrics := new(byte)
+	s.StartWaitingForPositionConfirmation(ExactKey(keyForMetrics))
+	return keyForMetrics
+}
+
+func (s RegisteredSourceStats) ConfirmPosition(position PendingPosition) {
+	s.pending.Confirm(position)
+}
+
+// Close unregisters the source's pending reader.
+func (s RegisteredSourceStats) Close() {
+	s.pending.Close()
+	s.SourceStats.Close()
+}
+
+// BuildRegisteredSourceStats registers a new reader in the worker's meter.
+// The source closes the reader when it stops.
 func (s *SourceStats) BuildRegisteredSourceStats() RegisteredSourceStats {
-	return RegisteredSourceStats{SourceStats: s}
+	var pending *pendingReader
+	if s != nil && s.attempt != nil && s.attempt.pending != nil {
+		pending = s.attempt.pending.NewReader()
+	}
+	return RegisteredSourceStats{SourceStats: s, pending: pending}
 }
 
 func (s *SourceStats) Close() {}

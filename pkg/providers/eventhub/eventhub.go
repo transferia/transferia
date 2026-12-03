@@ -103,6 +103,11 @@ func (s *Source) readPartition(partitionID string, partitionClient *azeventhubs.
 		}
 
 		for _, event := range events {
+			if event != nil && len(event.Body) > 0 {
+				s.metrics.StartWaitingForPositionConfirmation(stats.ExactPosition(partitionID, uint64(event.SequenceNumber)))
+			}
+		}
+		for _, event := range events {
 			if event == nil || len(event.Body) == 0 {
 				continue
 			}
@@ -245,10 +250,12 @@ func (s *Source) changeItemAsMessage(ci abstract.ChangeItem) (parsers.Message, a
 
 func (s *Source) processMessages(sink abstract.AsyncSink, buffer []receivedEvent) {
 	var data []abstract.ChangeItem
+	pendingPositions := make([]stats.PendingPosition, len(buffer))
 	totalSize := 0
-	for _, item := range buffer {
+	for i, item := range buffer {
 		totalSize += len(item.event.Body)
 		data = append(data, s.makeRawChangeItem(item.partitionID, item.event))
+		pendingPositions[i] = stats.ExactPosition(item.partitionID, uint64(item.event.SequenceNumber))
 	}
 
 	s.logger.Infof("begin transform for batches %v, total size: %v", len(data), format.SizeInt(totalSize))
@@ -294,6 +301,12 @@ func (s *Source) processMessages(sink abstract.AsyncSink, buffer []receivedEvent
 		default:
 		}
 	} else {
+		// This source tracks delivery to the sink and keeps no durable checkpoint.
+		// A restart uses the configured starting position, so delivered events may
+		// be read again even when pending has reached zero.
+		for _, position := range pendingPositions {
+			s.metrics.ConfirmPosition(position)
+		}
 		s.metrics.PushTime.RecordDuration(time.Since(pushStart))
 	}
 }

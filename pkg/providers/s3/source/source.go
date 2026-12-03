@@ -146,6 +146,9 @@ func (s *S3Source) run(parseQ *parsequeue.ParseQueue[s3_pusher.Chunk]) error {
 			continue
 		}
 
+		for _, object := range objectList {
+			s.metrics.StartWaitingForPositionConfirmation(stats.ExactKey(object.FileName))
+		}
 		fetchDelayTimer.Reset()
 		nextFetchDelay = fetchDelayTimer.NextBackOff()
 		s.logger.Infof("New files found (%d), next fetch delay: %v", len(objectList), nextFetchDelay)
@@ -153,7 +156,12 @@ func (s *S3Source) run(parseQ *parsequeue.ParseQueue[s3_pusher.Chunk]) error {
 		err = util.ParallelDoWithContextAbort(s.ctx, len(objectList), int(s.srcModel.Concurrency), func(i int, ctx context.Context) error {
 			singleObject := objectList[i].FileName
 			readErr := s.reader.Read(ctx, singleObject, currPusher)
-			return reader_error.ApplyNoSuchFileHandleMode(s.logger, s.srcModel.NoSuchFileHandleMode, readErr)
+			err := reader_error.ApplyNoSuchFileHandleMode(s.logger, s.srcModel.NoSuchFileHandleMode, readErr)
+			if readErr != nil && err == nil {
+				// The missing-file policy discarded this object.
+				s.metrics.ConfirmPosition(stats.ExactKey(singleObject))
+			}
+			return err
 		})
 		if err != nil {
 			if _, ok := reader_error.AsReaderErrorNoFiles(err); ok {
@@ -186,6 +194,7 @@ func (s *S3Source) ack(chunk s3_pusher.Chunk, pushSt time.Time) error {
 		if err != nil {
 			return xerrors.Errorf("file path commit error: %w", err)
 		}
+		s.metrics.ConfirmPosition(stats.ExactKey(chunk.FilePath))
 	}
 
 	s.logger.Debug(
@@ -223,6 +232,7 @@ func NewSource(
 		return nil, xerrors.Errorf("failed to create object fetcher, err: %w", err)
 	}
 	return &S3Source{
+
 		ctx:           ctx,
 		cancel:        cancel,
 		logger:        logger,

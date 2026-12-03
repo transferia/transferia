@@ -292,6 +292,7 @@ func (p *replication) standbyStatus() {
 		if err := p.replConn.SendStandbyStatusUpdate(ctx, statusUpdate); err != nil {
 			logger.Log.Warn("Unable to send standby status", log.Error(err))
 		} else {
+			p.metrics.ConfirmPosition(stats.OrderedPosition(nil, copiedMaxLsn))
 			p.logger.Infof("Heartbeat send %v", copiedMaxLsn)
 		}
 		if tracker, ok := p.slot.(*LsnTrackedSlot); ok && copiedMaxLsn > 0 {
@@ -533,6 +534,8 @@ func (p *replication) parseWal2JsonChanges(xld *pglogrepl.XLogData) ([]abstract.
 				continue
 			}
 		}
+		// Only rows sent downstream can advance the acknowledged WAL position.
+		p.metrics.StartWaitingForPositionConfirmation(stats.OrderedPosition(nil, uint64(xld.WALStart)))
 		if err := p.changeProcessor.fixupChange(&changeItem, item.ColumnTypeOIDs, item.OldKeys.KeyTypeOids, i, xld.WALStart); err != nil {
 			//nolint:descriptiveerrors
 			return nil, err

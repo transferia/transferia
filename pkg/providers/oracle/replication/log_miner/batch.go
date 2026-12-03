@@ -13,16 +13,18 @@ const (
 )
 
 type logMinerBatch struct {
-	Rows             []abstract.ChangeItem
-	CreateTime       time.Time
-	ProgressPosition *oracle_common.LogPosition
+	pendingKeysForMetrics []*byte
+	Rows                  []abstract.ChangeItem
+	CreateTime            time.Time
+	ProgressPosition      *oracle_common.LogPosition
 }
 
 func newLogMinerBatch() *logMinerBatch {
 	return &logMinerBatch{
-		Rows:             []abstract.ChangeItem{},
-		CreateTime:       time.Now(),
-		ProgressPosition: nil,
+		pendingKeysForMetrics: nil,
+		Rows:                  []abstract.ChangeItem{},
+		CreateTime:            time.Now(),
+		ProgressPosition:      nil,
 	}
 }
 

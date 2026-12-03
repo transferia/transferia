@@ -93,6 +93,8 @@ func (s *Source) run(parseQ *parsequeue.WaitableParseQueue[[]*consumer.Record]) 
 				return nil
 			}
 
+			last := data[len(data)-1]
+			s.metrics.StartWaitingForPositionConfirmation(stats.OrderedPosition(last.ShardID, *last.SequenceNumber))
 			if err := parseQ.Add(data); err != nil {
 				return err
 			}
@@ -122,7 +124,9 @@ func (s *Source) ack(data []*consumer.Record, pushSt time.Time) error {
 		offsets[r.ShardID] = *r.SequenceNumber
 	}
 	for shardID, seqNo := range offsets {
-		_ = s.consumer.SetCheckpoint(shardID, seqNo)
+		if err := s.consumer.SetCheckpoint(shardID, seqNo); err == nil {
+			s.metrics.ConfirmPosition(stats.OrderedPosition(shardID, seqNo))
+		}
 	}
 
 	dataSize := 0

@@ -87,6 +87,9 @@ func (h *binlogHandler) OnDDL(nextPos mysql_driver.Position, queryEvent *mysql_r
 		}
 		h.hasSystemDDL = true
 	}
+	h.metrics.StartWaitingForPositionConfirmation(
+		stats.OrderedPosition(nil, CalculateLSN(nextPos.Name, uint64(nextPos.Pos))),
+	)
 	for {
 		if h.isClosed {
 			h.logger.Warn("unable to proceed DDL, handler is closed", log.Any("event", queryEvent))
@@ -141,6 +144,9 @@ func (h *binlogHandler) OnXID(nextPos mysql_driver.Position) error {
 }
 
 func (h *binlogHandler) OnRow(event *RowsEvent) error {
+	h.metrics.StartWaitingForPositionConfirmation(
+		stats.OrderedPosition(nil, CalculateLSN(h.nextPos.Name, uint64(event.Header.LogPos))),
+	)
 	throttled := false
 	throtleSt := time.Now()
 	for {
@@ -605,6 +611,7 @@ func (p *publisher) flusher() {
 			p.logger.Error("Unable to commit offset", log.Error(err))
 			return
 		}
+		h.metrics.ConfirmPosition(stats.OrderedPosition(nil, CalculateLSN(nPos.Name, uint64(nPos.Pos))))
 		lastPushedGTID = infl[len(infl)-1].TxID
 	}
 }

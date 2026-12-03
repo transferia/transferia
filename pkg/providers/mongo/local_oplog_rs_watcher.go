@@ -206,8 +206,12 @@ func (w localOplogRsWatcher) watchBatchFrom(ctx context.Context, ts primitive.Ti
 					)
 				}
 				// replace event with noop (to keep track of the oplog timeline)
+				pendingKeysForMetrics := mongoKeyChangeEvent.pendingKeysForMetrics
 				mongoKeyChangeEvent = newNoopChangeEvent(oplogChangeEvent.Timestamp)
+				mongoKeyChangeEvent.pendingKeysForMetrics = pendingKeysForMetrics
 			}
+			mongoKeyChangeEvent.pendingKeysForMetrics.Start(w.txnTracker.metrics)
+			mongoKeyChangeEvent.pendingKeysForMetrics.SetOplogPosition(mongoKeyChangeEvent.ClusterTime)
 			if held && holdTS.Compare(mongoKeyChangeEvent.ClusterTime) < 0 {
 				// keep persisted progress behind pending transactions so that restart re-reads their entries
 				mongoKeyChangeEvent.ClusterTime = holdTS

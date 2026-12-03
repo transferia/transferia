@@ -79,6 +79,8 @@ func multiNamespaceFetch(t *testing.T) {
 		for key := 0; key < keysPerNamespace; key++ {
 			require.NoError(t, batcher.PushKeyChangeEvent(&keyChangeEvent{
 				keyEvent: &KeyChangeEvent{
+					pendingKeysForMetrics: nil,
+
 					OperationType: "insert",
 					DocumentKey:   DocumentKey{ID: key},
 					Namespace:     ns,
@@ -93,6 +95,8 @@ func multiNamespaceFetch(t *testing.T) {
 	// "drop" goes through the default branch: flushes everything accumulated, then pushes itself
 	require.NoError(t, batcher.PushKeyChangeEvent(&keyChangeEvent{
 		keyEvent: &KeyChangeEvent{
+			pendingKeysForMetrics: nil,
+
 			OperationType: "drop",
 			DocumentKey:   DocumentKey{ID: nil},
 			Namespace:     Namespace{Database: "db", Collection: "coll_0"},
@@ -151,6 +155,8 @@ func failedNamespaceFetch(t *testing.T) {
 	for _, coll := range []string{"ok", "broken"} {
 		require.NoError(t, batcher.PushKeyChangeEvent(&keyChangeEvent{
 			keyEvent: &KeyChangeEvent{
+				pendingKeysForMetrics: nil,
+
 				OperationType: "insert",
 				DocumentKey:   DocumentKey{ID: 1},
 				Namespace:     Namespace{Database: "db", Collection: coll},
@@ -163,6 +169,8 @@ func failedNamespaceFetch(t *testing.T) {
 	}
 	err = batcher.PushKeyChangeEvent(&keyChangeEvent{ // flushes synchronously
 		keyEvent: &KeyChangeEvent{
+			pendingKeysForMetrics: nil,
+
 			OperationType: "drop",
 			DocumentKey:   DocumentKey{ID: nil},
 			Namespace:     Namespace{Database: "db", Collection: "ok"},
@@ -205,6 +213,8 @@ func triggerBatchSizeFlushing(t *testing.T) {
 		require.False(t, triggered.Load(), "Batcher should not be triggered yet")
 		err := batcher.PushKeyChangeEvent(&keyChangeEvent{
 			keyEvent: &KeyChangeEvent{
+				pendingKeysForMetrics: nil,
+
 				OperationType: "insert",
 				DocumentKey:   DocumentKey{ID: value},
 				Namespace:     Namespace{},
@@ -249,6 +259,8 @@ func triggerKeySizeFlushing(t *testing.T) {
 		require.False(t, triggered.Load(), "Batcher should not be triggered yet")
 		err := batcher.PushKeyChangeEvent(&keyChangeEvent{
 			keyEvent: &KeyChangeEvent{
+				pendingKeysForMetrics: nil,
+
 				OperationType: "insert",
 				DocumentKey:   DocumentKey{ID: value},
 				Namespace:     Namespace{},
@@ -303,6 +315,8 @@ func triggerIntervalFlushing(t *testing.T) {
 			}
 			err := batcher.PushKeyChangeEvent(&keyChangeEvent{
 				keyEvent: &KeyChangeEvent{
+					pendingKeysForMetrics: nil,
+
 					OperationType: "insert",
 					DocumentKey:   DocumentKey{ID: value},
 					Namespace:     Namespace{},

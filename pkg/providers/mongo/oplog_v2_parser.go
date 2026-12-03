@@ -69,6 +69,8 @@ func newNoopChangeEvent(clusterTime primitive.Timestamp) *KeyChangeEvent {
 	var documentKey DocumentKey
 	var namespace, toNamespace Namespace
 	return &KeyChangeEvent{
+		pendingKeysForMetrics: nil,
+
 		OperationType: OperationTypeNoop,
 		DocumentKey:   documentKey,
 		Namespace:     namespace,
@@ -194,6 +196,8 @@ func (e oplogRsChangeEventV2) toMongoKeyChangeEvent(log log.Logger) (*KeyChangeE
 	}
 	// OK, construct event
 	return &KeyChangeEvent{
+		pendingKeysForMetrics: nil,
+
 		OperationType: operationType,
 		DocumentKey:   documentKey,
 		Namespace:     namespace,

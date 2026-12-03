@@ -7,13 +7,14 @@ import (
 )
 
 type batchWithSize struct {
-	ydbBatch *topicreader.Batch
+	pendingID uint64
+	ydbBatch  *topicreader.Batch
 
 	totalSize     uint64
 	messageValues [][]byte
 }
 
-func newBatchWithSize(batch *topicreader.Batch) (batchWithSize, error) {
+func newBatchWithSize(batch *topicreader.Batch, pendingID uint64) (batchWithSize, error) {
 	var totalSize uint64
 	values := make([][]byte, 0, len(batch.Messages))
 	for _, msg := range batch.Messages {
@@ -28,6 +29,7 @@ func newBatchWithSize(batch *topicreader.Batch) (batchWithSize, error) {
 	}
 
 	return batchWithSize{
+		pendingID:     pendingID,
 		ydbBatch:      batch,
 		totalSize:     totalSize,
 		messageValues: values,

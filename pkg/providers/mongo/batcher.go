@@ -222,6 +222,8 @@ func (f *keyBatcher) putInBatch(chEvent *keyChangeEvent) error {
 	}
 
 	if oplogEvent, exists := f.batch[kd]; exists {
+		// The replacement represents all collapsed operations on this document.
+		event.pendingKeysForMetrics = oplogEvent.keyEvent.pendingKeysForMetrics.Merge(event.pendingKeysForMetrics)
 		if oplogEvent.keyEvent.ClusterTime.Compare(event.ClusterTime) <= 0 {
 			// refresh key time to newer time and register collapse
 			oplogEvent.keyEvent.OperationType = event.OperationType
@@ -349,11 +351,18 @@ func (f *keyBatcher) processBatch(batchAndMetainfo keyBatch) error {
 	// group batch by namespace
 	for ns, keys := range groupByNamespace(batchAndMetainfo) {
 		inList := bson.A{}
+		var missingForMetrics map[*KeyChangeEvent]struct{}
 		for _, key := range keys {
 			switch key.keyEvent.OperationType {
 			case OperationTypeInsert, OperationTypeUpdate, OperationTypeReplace:
 				inList = append(inList, key.keyEvent.DocumentKey.ID)
 				keysToFetch++
+				if len(key.keyEvent.pendingKeysForMetrics) != 0 {
+					if missingForMetrics == nil {
+						missingForMetrics = make(map[*KeyChangeEvent]struct{})
+					}
+					missingForMetrics[key.keyEvent] = struct{}{}
+				}
 			default:
 				// do not upload full document for events "delete", "drop", ...
 				changeEventSlice = append(changeEventSlice, newDeleteEvent(&key))
@@ -381,6 +390,11 @@ func (f *keyBatcher) processBatch(batchAndMetainfo keyBatch) error {
 				}
 
 				nsEvents = append(nsEvents, newUpsertEvent(lastOplogEvent.keyEvent, sizedFullDoc))
+				delete(missingForMetrics, lastOplogEvent.keyEvent)
+			}
+			// A disappeared document has no delivery to wait for.
+			for keyForMetrics := range missingForMetrics {
+				keyForMetrics.pendingKeysForMetrics.Confirm(f.metrics)
 			}
 			keysFetched.Add(int64(len(nsEvents)))
 			fetchedMutex.Lock()

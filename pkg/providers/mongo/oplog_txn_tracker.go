@@ -77,6 +77,11 @@ func (t *oplogTxnTracker) Process(
 		delete(t.pending, key)
 		return withClusterTime(txn.events, e.Timestamp), txn.size + entrySize, nil
 	case selector.AbortTransaction != 0:
+		if txn := t.pending[key]; txn != nil {
+			for _, event := range txn.events {
+				event.pendingKeysForMetrics.Confirm(t.metrics)
+			}
+		}
 		delete(t.pending, key)
 		return nil, 0, nil
 	case selector.Prepare || selector.PartialTxn || len(selector.ApplyOps) > 0:
@@ -90,6 +95,9 @@ func (t *oplogTxnTracker) Process(
 			if txn == nil {
 				txn = &pendingOplogTxn{events: nil, size: 0, holdTS: prevTS, firstTS: e.Timestamp, warned: false}
 				t.pending[key] = txn
+			}
+			for _, event := range events {
+				event.pendingKeysForMetrics.Start(t.metrics)
 			}
 			txn.events = append(txn.events, events...)
 			txn.size += entrySize

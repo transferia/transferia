@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	mongo_metrics "github.com/transferia/transferia/pkg/providers/mongo/metrics"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
@@ -25,6 +26,8 @@ const (
 )
 
 type KeyChangeEvent struct {
+	pendingKeysForMetrics mongo_metrics.Pending
+
 	OperationType OperationType       `bson:"operationType"`
 	DocumentKey   DocumentKey         `bson:"documentKey"`
 	Namespace     Namespace           `bson:"ns"`

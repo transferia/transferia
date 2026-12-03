@@ -75,6 +75,7 @@ func (s *Source) run(parseQ *parsequeue.WaitableParseQueue[[]batchWithSize]) err
 	var bufSize uint64
 	messagesCount := 0
 	var buffer []batchWithSize
+	var pendingID uint64
 
 	lastPushTime := time.Now()
 	for {
@@ -100,7 +101,11 @@ func (s *Source) run(parseQ *parsequeue.WaitableParseQueue[[]batchWithSize]) err
 			return xerrors.Errorf("read returned error, err: %w", err)
 		}
 		if ydbBatch != nil {
-			batch, err := newBatchWithSize(ydbBatch)
+			pendingID++
+			if len(ydbBatch.Messages) > 0 {
+				s.metrics.StartWaitingForPositionConfirmation(stats.ExactKey(pendingID))
+			}
+			batch, err := newBatchWithSize(ydbBatch, pendingID)
 			if err != nil {
 				return xerrors.Errorf("unable to read message values: %w", err)
 			}
@@ -199,6 +204,9 @@ func (s *Source) ack(buffer []batchWithSize, pushSt time.Time) error {
 		if err != nil {
 			return xerrors.Errorf("failed to commit change items: %w", err)
 		}
+		// Async Commit only queues the offset. We stop tracking the delivered batch here even if
+		// the session expired or the server ACK is still pending. The batch may be replayed.
+		s.metrics.ConfirmPosition(stats.ExactKey(batch.pendingID))
 	}
 
 	s.metrics.PushTime.RecordDuration(time.Since(pushSt))

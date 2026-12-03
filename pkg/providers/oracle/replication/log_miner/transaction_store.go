@@ -30,13 +30,16 @@ type transactionData struct {
 type transactionStart struct {
 	Position *oracle_common.LogPosition
 	IsActive bool
+	// A separate key gives each transaction its own identity without retaining rows.
+	pendingKeyForMetrics *byte
 }
 
 // Done transaction output for user
 type FinishedTransaction struct {
-	Info             *oracle_common.TransactionInfo
-	Rows             []LogMinerRow
-	ProgressPosition *oracle_common.LogPosition
+	pendingKeyForMetrics *byte
+	Info                 *oracle_common.TransactionInfo
+	Rows                 []LogMinerRow
+	ProgressPosition     *oracle_common.LogPosition
 }
 
 func newTransactionStore(ctx context.Context, logger log.Logger) *transactionStore {
@@ -80,8 +83,9 @@ func (store *transactionStore) StartTransaction(id string, position *oracle_comm
 	}
 
 	start := transactionStart{
-		Position: position,
-		IsActive: true,
+		Position:             position,
+		IsActive:             true,
+		pendingKeyForMetrics: new(byte),
 	}
 	startNode := store.starts.PushBack(&start)
 	data := transactionData{
@@ -117,14 +121,19 @@ func (store *transactionStore) FinishTransaction(id string, position *oracle_com
 		info := oracle_common.NewTransactionInfo(data.ID, start.Position, position)
 
 		finishedTransaction := &FinishedTransaction{
-			Info:             info,
-			Rows:             data.Rows,
-			ProgressPosition: progressPosition,
+			Info:                 info,
+			pendingKeyForMetrics: start.pendingKeyForMetrics,
+			Rows:                 data.Rows,
+			ProgressPosition:     progressPosition,
 		}
 		return finishedTransaction, nil
 	} else {
 		return nil, xerrors.Errorf("Can't find transaction with id '%v'", id)
 	}
+}
+
+func (store *transactionStore) pendingKeyForMetrics(id string) *byte {
+	return store.transactions[id].StartElement.Value.(*transactionStart).pendingKeyForMetrics
 }
 
 func (store *transactionStore) ContainsTransaction(id string) bool {

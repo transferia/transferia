@@ -371,10 +371,16 @@ type LogMinerRow struct {
 
 func (source *oracleLogMinerSource) pushTransaction(transaction *FinishedTransaction, batch *logMinerBatch, useData bool) error {
 	if source.run.startPosition.Type() == oracle_common.PositionSnapshotStarted && transaction.Info.OracleEndPosition().SCN() <= source.run.startPosition.SCN() {
+		source.metrics.ConfirmPosition(stats.ExactKey(transaction.pendingKeyForMetrics))
 		return nil
 	}
 
+	if !useData {
+		source.metrics.ConfirmPosition(stats.ExactKey(transaction.pendingKeyForMetrics))
+	}
+
 	if len(transaction.Rows) > 0 && useData {
+		batch.pendingKeysForMetrics = append(batch.pendingKeysForMetrics, transaction.pendingKeyForMetrics)
 		builder := strings.Builder{}
 		for _, row := range transaction.Rows {
 			// https://docs.oracle.com/en/database/oracle/oracle-database/21/refrn/V-LOGMNR_CONTENTS.html
@@ -546,6 +552,7 @@ func (source *oracleLogMinerSource) readLogMinerView(ctx context.Context, connec
 					if err := source.run.transactions.StartTransaction(row.XID, source.run.currentPosition); err != nil {
 						return xerrors.Errorf("Transaction '%v' begin error: %w", row.XID, err)
 					}
+					source.metrics.StartWaitingForPositionConfirmation(stats.ExactKey(source.run.transactions.pendingKeyForMetrics(row.XID)))
 				}
 				if err := source.run.transactions.AddRowToTransaction(row.XID, &row); err != nil {
 					return xerrors.Errorf("Transaction '%v' add row error: %w", row.XID, err)
@@ -619,6 +626,12 @@ func (source *oracleLogMinerSource) pushBatch(batch *logMinerBatch) {
 			source.logger.Error("Can't write position to tracker", log.Error(err))
 			return
 		}
+	}
+	// Committed transactions leave pending together after their batch is delivered.
+	// An open transaction can hold the checkpoint behind a delivered batch or prevent a checkpoint write.
+	// Pending age can therefore reach zero while some delivered rows would still be replayed on restart.
+	for _, pendingKeyForMetrics := range batch.pendingKeysForMetrics {
+		source.metrics.ConfirmPosition(stats.ExactKey(pendingKeyForMetrics))
 	}
 }
 

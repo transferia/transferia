@@ -43,6 +43,7 @@ func (s *PartitionSource) queueToS3Ack(pushResult abstract.QueueResult) error {
 		return xerrors.Errorf("failed to commit commit messages: %w", err)
 	}
 
+	s.confirmOffsets(commitMessages)
 	s.logger.Info(
 		"Commit messages done",
 		log.String("pushed", sequencer.BuildMapPartitionToOffsetsRange(sequencerMessages)),

@@ -72,6 +72,7 @@ func (f *databaseDocumentKeyWatcher) Watch(ctx context.Context, changeEventPushe
 			)
 		}
 
+		docIDEvent.pendingKeysForMetrics.Start(f.metrics)
 		err := batcher.PushKeyChangeEvent(&keyChangeEvent{
 			keyEvent:   &docIDEvent,
 			size:       byteSize,

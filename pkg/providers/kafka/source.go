@@ -117,6 +117,8 @@ func (s *Source) run(parseQ parsequeue.WaitableQueue[[]kgo.Record]) error {
 
 		backoffTimer.Reset()
 		if len(m.Value) != 0 {
+			partition := abstract.Partition{Cluster: "", Topic: m.Topic, Partition: uint32(m.Partition)}
+			s.metrics.StartWaitingForPositionConfirmation(stats.OrderedPosition(partition, uint64(m.Offset)))
 			s.inflightThrottler.AddInflight(uint64(len(m.Value)))
 			s.logger.Debugf("read message: %v:%v:%v", m.Topic, m.Partition, m.Offset)
 			buffer = append(buffer, m)
@@ -230,6 +232,7 @@ func (s *Source) ack(data []kgo.Record, pushSt time.Time) error {
 	if err := s.reader.CommitMessages(s.ctx, recordsFromQueueMessages(commitMessages)...); err != nil {
 		return err
 	}
+	s.confirmOffsets(commitMessages)
 	s.logger.Info(
 		fmt.Sprintf("Commit messages done in %v", time.Since(pushSt)),
 		log.String("pushed", sequencer.BuildMapPartitionToOffsetsRange(recordsToQueueMessages(data))),
@@ -238,6 +241,15 @@ func (s *Source) ack(data []kgo.Record, pushSt time.Time) error {
 	s.metrics.PushTime.RecordDuration(time.Since(pushSt))
 
 	return nil
+}
+
+func (s *Source) confirmOffsets(commits []sequencer.QueueMessage) {
+	for _, commit := range commits {
+		if commit.Offset >= 0 {
+			partition := abstract.Partition{Cluster: "", Topic: commit.Topic, Partition: uint32(commit.Partition)}
+			s.metrics.ConfirmPosition(stats.OrderedPosition(partition, uint64(commit.Offset)))
+		}
+	}
 }
 
 func (s *Source) parseWithSynchronizeEvent(buffer []kgo.Record) ([]abstract.ChangeItem, error) {
@@ -437,6 +449,8 @@ func NewSource(transferID string, cfg *KafkaSource, logger log.Logger, sourceSta
 		kgo.OnPartitionsRevoked(func(ctx context.Context, c *kgo.Client, m map[string][]int32) {
 			source.pmx.Lock()
 			defer source.pmx.Unlock()
+			// Pending metrics intentionally ignore rebalances. Offsets committed
+			// by the new owner may remain pending here until this attempt ends.
 			source.partitionReleased = true
 		}),
 	)

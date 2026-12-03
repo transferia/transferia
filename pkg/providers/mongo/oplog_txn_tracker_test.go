@@ -2,9 +2,13 @@ package mongo
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/transferia/transferia/internal/logger"
+	"github.com/transferia/transferia/library/go/core/metrics/solomon"
+	mongo_metrics "github.com/transferia/transferia/pkg/providers/mongo/metrics"
+	"github.com/transferia/transferia/pkg/stats"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
@@ -42,6 +46,9 @@ func commitEntry(t *testing.T, ts primitive.Timestamp, lsidByte byte, txnNumber 
 
 func TestOplogTxnTracker_PreparedCommit(t *testing.T) {
 	tracker := newOplogTxnTracker(logger.Log)
+	registry := solomon.NewRegistry(nil)
+	tracker.metrics = stats.NewReplicationAttemptMetrics(registry).BuildSourceStats(registry).BuildRegisteredSourceStats()
+	defer tracker.metrics.Close()
 	prevTS := primitive.Timestamp{T: 90, I: 1}
 	prepareTS := primitive.Timestamp{T: 100, I: 1}
 	commitTS := primitive.Timestamp{T: 105, I: 3}
@@ -56,6 +63,13 @@ func TestOplogTxnTracker_PreparedCommit(t *testing.T) {
 	require.Empty(t, events)
 	require.Zero(t, size)
 
+	buffered := tracker.pending[oplogTxnKey{lsid: string(prepare.LSID), txnNumber: 5}].events
+	require.Len(t, buffered[0].pendingKeysForMetrics, 1)
+	require.Len(t, buffered[1].pendingKeysForMetrics, 1)
+	firstKeyForMetrics := buffered[0].pendingKeysForMetrics[0]
+	secondKeyForMetrics := buffered[1].pendingKeysForMetrics[0]
+	require.False(t, firstKeyForMetrics == secondKeyForMetrics)
+
 	hold, held := tracker.HoldTS(prepareTS)
 	require.True(t, held)
 	require.Equal(t, prevTS, hold)
@@ -63,6 +77,8 @@ func TestOplogTxnTracker_PreparedCommit(t *testing.T) {
 	events, size, err = tracker.Process(commitEntry(t, commitTS, 1, 5), prepareTS, 100)
 	require.NoError(t, err)
 	require.Len(t, events, 2)
+	require.Same(t, firstKeyForMetrics, events[0].pendingKeysForMetrics[0])
+	require.Same(t, secondKeyForMetrics, events[1].pendingKeysForMetrics[0])
 	require.Equal(t, 600, size)
 	require.Equal(t, OperationTypeInsert, events[0].OperationType)
 	require.Equal(t, OperationTypeDelete, events[1].OperationType)
@@ -303,4 +319,40 @@ func TestOplogTxnTracker_PlainEntriesPassThrough(t *testing.T) {
 
 	_, held := tracker.HoldTS(ts)
 	require.False(t, held)
+}
+
+func TestPendingDeliveryWithSharedClusterTime(t *testing.T) {
+	registry := solomon.NewRegistry(nil)
+	attemptMetrics := stats.NewReplicationAttemptMetrics(registry)
+	sourceMetrics := attemptMetrics.BuildSourceStats(registry).BuildRegisteredSourceStats()
+	defer sourceMetrics.Close()
+	stopMetrics := attemptMetrics.Start()
+	defer stopMetrics()
+
+	deliveryMetrics := mongo_metrics.NewDelivery[string](sourceMetrics)
+	position := primitive.Timestamp{T: 42, I: 1}
+	var firstMetrics, secondMetrics mongo_metrics.Pending
+	firstMetrics.Start(sourceMetrics)
+	secondMetrics.Start(sourceMetrics)
+	deliveryMetrics.Buffer("oplog", position, firstMetrics)
+	deliveryMetrics.Pushed()
+	deliveryMetrics.CheckpointSaved("oplog", position)
+
+	pendingAgeForMetrics := func() float64 {
+		snapshot, err := registry.Gather()
+		if err != nil {
+			return -1
+		}
+		for _, metric := range snapshot.List() {
+			if metric.Name() == "replication.oldest_pending_age_sec" {
+				return metric.Value().(float64)
+			}
+		}
+		return -1
+	}
+	require.Eventually(t, func() bool { return pendingAgeForMetrics() > 0 }, 3*time.Second, 20*time.Millisecond)
+
+	deliveryMetrics.Buffer("oplog", position, secondMetrics)
+	deliveryMetrics.Pushed()
+	require.Eventually(t, func() bool { return pendingAgeForMetrics() == 0 }, 3*time.Second, 20*time.Millisecond)
 }

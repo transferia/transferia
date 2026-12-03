@@ -15,6 +15,7 @@ import (
 	"github.com/transferia/transferia/pkg/abstract/model"
 	"github.com/transferia/transferia/pkg/errors/coded"
 	error_codes "github.com/transferia/transferia/pkg/errors/codes"
+	mongo_metrics "github.com/transferia/transferia/pkg/providers/mongo/metrics"
 	"github.com/transferia/transferia/pkg/providers/mongo/mongoerrors"
 	"github.com/transferia/transferia/pkg/stats"
 	"github.com/transferia/transferia/pkg/util"
@@ -102,6 +103,7 @@ func (s *mongoSource) Run(sink abstract.AsyncSink) error {
 			if event == nil {
 				return xerrors.Errorf("nil keyEvent in source change keyEvent pusher")
 			}
+			event.event.pendingKeysForMetrics.Start(s.metrics)
 			select {
 			case <-ctx.Done():
 				s.logger.Warn("context done in source change keyEvent pusher", log.Error(ctx.Err()))
@@ -242,17 +244,24 @@ func lastTSforJSON(lastTS map[ParallelizationUnit]primitive.Timestamp) map[strin
 }
 
 func (s *mongoSource) writeChanges() {
+	const checkpointInterval = 15 * time.Second
+
 	defer s.writeWg.Done()
 
 	inflight := make([]abstract.ChangeItem, 0)
+	deliveryMetrics := mongo_metrics.NewDelivery[ParallelizationUnit](s.metrics)
 	readyToFlush := true
 	flushTimer := time.NewTimer(0)
+	defer flushTimer.Stop()
 	<-flushTimer.C
 
 	lastAdvanceProgressTime := time.Now()
 	lastTS := map[ParallelizationUnit]primitive.Timestamp{}
 	advanceOplogProgress := func() {
-		if time.Since(lastAdvanceProgressTime) < 15*time.Second || len(lastTS) == 0 {
+		if len(inflight) != 0 || len(lastTS) == 0 {
+			return
+		}
+		if time.Since(lastAdvanceProgressTime) < checkpointInterval {
 			return
 		}
 		var lastEventTimestamp *primitive.Timestamp
@@ -269,6 +278,7 @@ func (s *mongoSource) writeChanges() {
 					log.String("parallelization_unit", pu.String()), log.Error(err))
 				return
 			}
+			deliveryMetrics.CheckpointSaved(pu, v)
 			s.logger.Info(fmt.Sprintf("update cluster time to: %v", lastEventTimestamp),
 				log.Any("last_ts", lastTSforJSON(lastTS)),
 				log.String("parallelization_unit", pu.String()),
@@ -286,6 +296,7 @@ func (s *mongoSource) writeChanges() {
 		s.metrics.PushTime.RecordDuration(time.Since(pushStart))
 
 		inflight = inflight[:0]
+		deliveryMetrics.Pushed()
 		readyToFlush = false
 		flushTimer.Reset(1 * time.Second)
 		advanceOplogProgress()
@@ -300,6 +311,10 @@ func (s *mongoSource) writeChanges() {
 			}
 			// reset timer when change keyEvent appears
 			s.readTimer.Reset(readTimeout)
+			if readyToFlush && len(lastTS) == 0 {
+				// Wake the idle writer even if the event adds nothing to inflight.
+				flushTimer.Reset(time.Until(lastAdvanceProgressTime.Add(checkpointInterval)))
+			}
 			lastTS[chgEvent.parallelizationUnit] = chgEvent.event.ClusterTime
 			s.metrics.Size.Add(int64(chgEvent.size))
 			s.metrics.Count.Inc()
@@ -320,9 +335,11 @@ func (s *mongoSource) writeChanges() {
 					s.logger.Warn("Cannot process change keyEvent", log.Error(err), log.Any("chgEvent", &chgEvent.event))
 				}
 				s.metrics.Unparsed.Inc()
+				deliveryMetrics.Processed(chgEvent.parallelizationUnit, chgEvent.event.ClusterTime, chgEvent.event.pendingKeysForMetrics)
 				continue
 			}
 			if chgItem.Kind == abstract.MongoNoop {
+				deliveryMetrics.Processed(chgEvent.parallelizationUnit, chgEvent.event.ClusterTime, chgEvent.event.pendingKeysForMetrics)
 				// noop is for refreshing ClusterTime
 				advanceOplogProgress()
 				continue
@@ -334,6 +351,7 @@ func (s *mongoSource) writeChanges() {
 			s.metrics.DelayTime.RecordDuration(time.Since(time.Unix(int64(chgEvent.event.ClusterTime.T), 0)))
 			s.metrics.DecodeTime.RecordDuration(chgEvent.decodeTime)
 			inflight = append(inflight, chgItem)
+			deliveryMetrics.Buffer(chgEvent.parallelizationUnit, chgEvent.event.ClusterTime, chgEvent.event.pendingKeysForMetrics)
 			if readyToFlush {
 				if err := flush(); err != nil {
 					go s.shutdown(err)
@@ -348,6 +366,11 @@ func (s *mongoSource) writeChanges() {
 				}
 			} else {
 				readyToFlush = true
+				advanceOplogProgress()
+				if len(lastTS) > 0 {
+					// A delivered batch may still be waiting for the checkpoint interval.
+					flushTimer.Reset(max(time.Second, time.Until(lastAdvanceProgressTime.Add(checkpointInterval))))
+				}
 			}
 		}
 	}

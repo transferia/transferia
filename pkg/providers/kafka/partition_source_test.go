@@ -4,13 +4,17 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/transferia/transferia/internal/logger"
+	"github.com/transferia/transferia/library/go/core/metrics/nop"
 	"github.com/transferia/transferia/library/go/core/metrics/solomon"
+	"github.com/transferia/transferia/pkg/abstract"
 	"github.com/transferia/transferia/pkg/stats"
+	"github.com/transferia/transferia/pkg/util/queues/sequencer"
 	sourcehelpers "github.com/transferia/transferia/tests/helpers/source"
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -170,4 +174,59 @@ func newClient(t *testing.T, sourceCfg *KafkaSource) *kgo.Client {
 	require.NoError(t, err)
 
 	return cl
+}
+
+var _ messageReader = (*pausedCommitReader)(nil)
+
+type pausedCommitReader struct {
+	mockKafkaReader
+	committing chan struct{}
+	resume     chan struct{}
+}
+
+func (r *pausedCommitReader) CommitMessages(_ context.Context, _ ...kgo.Record) error {
+	close(r.committing)
+	<-r.resume
+	return nil
+}
+
+func TestPendingAgeIncludesKafkaOffsetCommit(t *testing.T) {
+	registry := solomon.NewRegistry(nil)
+	attemptMetrics := stats.NewReplicationAttemptMetrics(registry)
+	stop := attemptMetrics.Start()
+	defer stop()
+	metrics := attemptMetrics.BuildSourceStats(nop.Registry{}).BuildRegisteredSourceStats()
+	defer metrics.Close()
+	reader := &pausedCommitReader{mockKafkaReader: mockKafkaReader{}, committing: make(chan struct{}), resume: make(chan struct{})}
+	source := &PartitionSource{
+		Source: &Source{
+			ctx:       context.Background(),
+			reader:    reader,
+			sequencer: sequencer.NewSequencer(),
+			logger:    logger.Log,
+			metrics:   metrics,
+		},
+		partitionDesc: PartitionDescription{Topic: "events", Partition: 7},
+	}
+	metrics.StartWaitingForPositionConfirmation(stats.OrderedPosition(abstract.Partition{Cluster: "", Topic: "events", Partition: 7}, uint64(42)))
+	require.NoError(t, source.sequencer.StartProcessing(offsetsToQueueMessages("events", 7, []uint64{42})))
+	done := make(chan error, 1)
+	go func() { done <- source.queueToS3Ack(abstract.QueueResult{Offsets: []uint64{42}}) }()
+	var resume sync.Once
+	release := func() { resume.Do(func() { close(reader.resume) }) }
+	defer release()
+	select {
+	case <-reader.committing:
+	case <-time.After(5 * time.Second):
+		t.Fatal("source did not reach offset commit")
+	}
+	age := func() float64 {
+		snapshot, err := registry.Gather()
+		require.NoError(t, err)
+		return snapshot.List()[0].Value().(float64)
+	}
+	require.Eventually(t, func() bool { return age() > 0 }, 5*time.Second, 10*time.Millisecond)
+	release()
+	require.NoError(t, <-done)
+	require.Eventually(t, func() bool { return age() == 0 }, 5*time.Second, 10*time.Millisecond)
 }
