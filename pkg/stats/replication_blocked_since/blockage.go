@@ -1,0 +1,93 @@
+package replication_blocked_since
+
+import (
+	"sync"
+	"time"
+
+	"github.com/transferia/transferia/library/go/core/metrics"
+)
+
+// ReplicationBlockage tracks consecutive failed attempts within one running worker.
+type ReplicationBlockage struct {
+	mu      sync.Mutex
+	values  metrics.GaugeVec
+	current metrics.Gauge
+	outcome string
+	code    string
+	since   int64
+	attempt uint64
+}
+
+func New(registry metrics.Registry) *ReplicationBlockage {
+	b := &ReplicationBlockage{
+		mu:      sync.Mutex{},
+		current: nil,
+		outcome: "",
+		code:    "",
+		since:   0,
+		attempt: 0,
+		values:  registry.GaugeVec("replication.blocked_since", []string{"outcome", "error_code"}),
+	}
+	b.set("clear", "none", 0)
+	return b
+}
+
+// The caller holds mu except during initial construction.
+func (b *ReplicationBlockage) set(outcome string, code string, value int64) {
+	if b.current == nil || b.outcome != outcome || b.code != code {
+		if b.current != nil {
+			b.current.Set(-1)
+		}
+		b.current = b.values.With(map[string]string{"outcome": outcome, "error_code": code})
+		b.outcome = outcome
+		b.code = code
+	}
+	b.current.Set(float64(value))
+}
+
+func (b *ReplicationBlockage) Failed(code string, fatal bool, now time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.attempt++
+	if b.since == 0 {
+		b.since = now.Unix()
+	}
+	outcome := "retry"
+	if fatal {
+		outcome = "terminal"
+	}
+	if code == "" {
+		code = "unspecified"
+	}
+	b.set(outcome, code, b.since)
+}
+
+// OnNextSuccessfulPush returns a recovery callback scoped to this attempt.
+// Late completions from an older attempt cannot clear a more recent failure.
+func (b *ReplicationBlockage) OnNextSuccessfulPush() func() {
+	if b == nil {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.since == 0 {
+		return nil
+	}
+	attempt := b.attempt
+	return sync.OnceFunc(func() {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if b.attempt == attempt {
+			b.since = 0
+			b.set("clear", "none", 0)
+		}
+	})
+}
+
+// Close releases the series of a worker hosted in a longer-lived process.
+func (b *ReplicationBlockage) Close() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.attempt++
+	b.values.Reset()
+}

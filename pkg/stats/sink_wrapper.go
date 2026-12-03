@@ -89,6 +89,9 @@ func (s *WrapperStats) Log(logger log.Logger, startTime time.Time, input []abstr
 			s.Lag.RecordDuration(time.Since(time.Unix(0, int64(row.CommitTime))))
 		}
 	}
+	if dataRowEvents > 0 {
+		s.attemptMetrics.RecordSuccessfulDataPush()
+	}
 	s.ChangeItemsPushed.Add(int64(len(input)))
 	s.RowEventsPushed.Add(dataRowEvents)
 	if !oldestRow.IsZero() {

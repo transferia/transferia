@@ -13,11 +13,13 @@ import (
 	"github.com/transferia/transferia/pkg/abstract"
 	"github.com/transferia/transferia/pkg/abstract/coordinator"
 	"github.com/transferia/transferia/pkg/abstract/model"
+	"github.com/transferia/transferia/pkg/config/env"
 	"github.com/transferia/transferia/pkg/dataplane/provideradapter"
 	"github.com/transferia/transferia/pkg/errors"
 	"github.com/transferia/transferia/pkg/metering"
 	"github.com/transferia/transferia/pkg/runtime/shared"
 	"github.com/transferia/transferia/pkg/stats"
+	blockagemetrics "github.com/transferia/transferia/pkg/stats/replication_blocked_since"
 	"go.ytsaurus.tech/library/go/core/log"
 )
 
@@ -105,11 +107,22 @@ func runReplication(ctx context.Context, cp coordinator.Coordinator, transfer *m
 	retryCount := int64(1)
 
 	replicationStats := stats.NewReplicationStats(registry)
+	var blockage *blockagemetrics.ReplicationBlockage
+	if env.In(env.EnvironmentInternal) {
+		runtimeType := abstract.GetRuntimeType(transfer.RuntimeForReplication(), abstract.LocalRuntimeType)
+		if runtimeType == abstract.LocalRuntimeType || runtimeType == "yt" {
+			blockage = blockagemetrics.New(registry.WithTags(map[string]string{"resource_id": transfer.ID}))
+			if runtimeType == abstract.LocalRuntimeType {
+				// The embedded worker shares its registry with subsequent runs of this transfer.
+				defer blockage.Close()
+			}
+		}
+	}
 
 	for {
 		replicationStats.StartUnix.Set(float64(time.Now().Unix()))
 
-		attemptErr, attemptAgain := replicationAttempt(ctx, cp, transfer, registry, lgr, replicationStats, retryCount)
+		attemptErr, attemptAgain := replicationAttempt(ctx, cp, transfer, registry, lgr, replicationStats, retryCount, blockage)
 		if !attemptAgain {
 			errors.LogFatalError(attemptErr, transfer.ID, transfer.FolderID, transfer.Dst.GetProviderType(), transfer.Src.GetProviderType())
 			return xerrors.Errorf("replication failed: %w", attemptErr)
@@ -131,7 +144,7 @@ func runReplication(ctx context.Context, cp coordinator.Coordinator, transfer *m
 	}
 }
 
-func replicationAttempt(ctx context.Context, cp coordinator.Coordinator, transfer *model.Transfer, registry core_metrics.Registry, lgr log.Logger, replicationStats *stats.ReplicationStats, retryCount int64) (err error, attemptAgain bool) {
+func replicationAttempt(ctx context.Context, cp coordinator.Coordinator, transfer *model.Transfer, registry core_metrics.Registry, lgr log.Logger, replicationStats *stats.ReplicationStats, retryCount int64, blockage *blockagemetrics.ReplicationBlockage) (err error, attemptAgain bool) {
 	replicationStats.Running.Set(float64(1))
 	defer func() {
 		replicationStats.Running.Set(float64(0))
@@ -146,7 +159,7 @@ func replicationAttempt(ctx context.Context, cp coordinator.Coordinator, transfe
 	iterCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func(errCh chan<- error) {
-		errCh <- iteration(iterCtx, cp, transfer, registry, lgr)
+		errCh <- iteration(iterCtx, cp, transfer, registry, lgr, blockage)
 		close(errCh)
 	}(replicationErrCh)
 waitingForReplicationErr:
@@ -168,9 +181,14 @@ waitingForReplicationErr:
 		}
 	}
 
+	fatal := abstract.IsFatal(attemptErr)
+	if blockage != nil && ctx.Err() == nil {
+		code := errors.ToTransferStatusMessage(attemptErr).Code.ID()
+		blockage.Failed(code, fatal, time.Now())
+	}
 	reportTransferHealth(ctx, cp, transfer.ID, retryCount, attemptErr)
 
-	if abstract.IsFatal(attemptErr) {
+	if fatal {
 		err := metering.Agent().Stop() // if already stopped, nothing will happen
 		if err != nil {
 			logger.Log.Warnf("could not stop metering: %v", err)
@@ -207,7 +225,7 @@ func reportTransferHealth(ctx context.Context, cp coordinator.Coordinator, trans
 }
 
 // Does not return unless an error occurs
-func iteration(ctx context.Context, cp coordinator.Coordinator, dataFlow *model.Transfer, registry core_metrics.Registry, lgr log.Logger) (err error) {
+func iteration(ctx context.Context, cp coordinator.Coordinator, dataFlow *model.Transfer, registry core_metrics.Registry, lgr log.Logger, blockage *blockagemetrics.ReplicationBlockage) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = xerrors.Errorf("Panic: %v", r)
@@ -215,6 +233,7 @@ func iteration(ctx context.Context, cp coordinator.Coordinator, dataFlow *model.
 		}
 	}()
 	worker := NewLocalWorker(cp, dataFlow, registry, lgr)
+	worker.blockage = blockage
 
 	defer func() {
 		if err := worker.Stop(); err != nil {

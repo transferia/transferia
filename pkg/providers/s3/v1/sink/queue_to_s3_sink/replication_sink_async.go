@@ -36,6 +36,7 @@ type AsyncSink struct {
 
 	offsetsToCommit []uint64
 	attemptMetrics  *stats.ReplicationAttemptMetrics
+	hasDataRows     bool
 
 	//concurrentState is a wrapper around all the asyncronous variables that are needed for reqular rotation to work
 	concurrentState *lifecycleState
@@ -242,6 +243,10 @@ func (s *AsyncSink) sendStatus(ctx context.Context, resCh chan<- abstract.AsyncP
 
 	select {
 	case resCh <- result:
+		if err == nil && s.hasDataRows {
+			s.attemptMetrics.RecordSuccessfulDataPush()
+		}
+		s.hasDataRows = false
 		s.offsetsToCommit = make([]uint64, 0)
 		return true
 	case <-ctx.Done():
@@ -253,6 +258,9 @@ func (s *AsyncSink) addOffsetsToCommit(items []abstract.ChangeItem) {
 	res := make([]uint64, len(items))
 	for i := range items {
 		res[i] = items[i].QueueMessageMeta.Offset
+		if s.attemptMetrics != nil && items[i].IsRowEvent() {
+			s.hasDataRows = true
+		}
 	}
 	s.offsetsToCommit = append(s.offsetsToCommit, res...)
 }
@@ -309,6 +317,7 @@ func NewReplicationAsyncSink(lgr log.Logger, cfg *s3_v1_model.S3Destination, mtr
 
 	sink := &AsyncSink{
 		attemptMetrics:  attemptMetrics,
+		hasDataRows:     false,
 		logger:          lgr,
 		metrics:         stats.NewSinkerStats(mtrcs),
 		cfg:             cfg,

@@ -12,6 +12,7 @@ import (
 	"github.com/transferia/transferia/pkg/config/env"
 	"github.com/transferia/transferia/pkg/runtime/local/replicationstrategy"
 	"github.com/transferia/transferia/pkg/stats"
+	blockagemetrics "github.com/transferia/transferia/pkg/stats/replication_blocked_since"
 	"github.com/transferia/transferia/pkg/util"
 	"github.com/transferia/transferia/pkg/worker/tasks"
 	"go.ytsaurus.tech/library/go/core/log"
@@ -35,6 +36,7 @@ type LocalWorker struct {
 	cancel context.CancelFunc
 
 	initialized bool
+	blockage    *blockagemetrics.ReplicationBlockage
 }
 
 func (w *LocalWorker) Error() error {
@@ -115,7 +117,12 @@ func (w *LocalWorker) initialize() error {
 
 	var attemptMetrics *stats.ReplicationAttemptMetrics
 	if env.In(env.EnvironmentInternal) {
-		attemptMetrics = stats.NewReplicationAttemptMetrics(w.registry.WithTags(map[string]string{"resource_id": w.transfer.ID}))
+		registryForMetrics := w.registry.WithTags(map[string]string{"resource_id": w.transfer.ID})
+		if w.blockage == nil {
+			attemptMetrics = stats.NewReplicationAttemptMetrics(registryForMetrics)
+		} else {
+			attemptMetrics = stats.NewReplicationAttemptMetricsWithRecovery(registryForMetrics, w.blockage.OnNextSuccessfulPush())
+		}
 	}
 	var err error
 	if needPartitionedStrategy(w.transfer) {
@@ -157,5 +164,6 @@ func NewLocalWorker(cp coordinator.Coordinator, transfer *model.Transfer, regist
 		ctx:         ctx,
 		cancel:      cancel,
 		initialized: false,
+		blockage:    nil,
 	}
 }

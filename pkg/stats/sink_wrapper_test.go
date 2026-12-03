@@ -12,6 +12,7 @@ import (
 	core_metrics "github.com/transferia/transferia/library/go/core/metrics"
 	"github.com/transferia/transferia/library/go/core/metrics/solomon"
 	"github.com/transferia/transferia/pkg/abstract"
+	blockagemetrics "github.com/transferia/transferia/pkg/stats/replication_blocked_since"
 )
 
 const (
@@ -218,4 +219,22 @@ func TestWrapperStatsConcurrentLagUpdates(t *testing.T) {
 			require.Equal(t, []float64{100}, values[maxReadLagMetric])
 		})
 	}
+}
+
+func TestRecoveryRequiresSuccessfulPushWithData(t *testing.T) {
+	registry := solomon.NewRegistry(nil)
+	blockage := blockagemetrics.New(registry)
+	blockage.Failed("test", false, time.Unix(100, 0))
+	stats := NewReplicationAttemptMetricsWithRecovery(registry, blockage.OnNextSuccessfulPush()).BuildSinkStats(registry)
+	blocked := registry.GaugeVec("replication.blocked_since", []string{"outcome", "error_code"}).
+		With(map[string]string{"outcome": "retry", "error_code": "test"})
+
+	start := time.Now()
+	data := []abstract.ChangeItem{{Kind: abstract.InsertKind, CommitTime: uint64(start.UnixNano())}}
+	stats.LogMaxReadLag(logger.Log, data)
+	stats.Log(logger.Log, start, nil, true)
+	stats.Log(logger.Log, start, []abstract.ChangeItem{abstract.MakeSynchronizeEvent()}, true)
+	require.Equal(t, float64(100), blocked.(*solomon.Gauge).Value())
+	stats.Log(logger.Log, start, data, true)
+	require.Equal(t, float64(-1), blocked.(*solomon.Gauge).Value())
 }
