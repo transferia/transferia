@@ -109,6 +109,9 @@ func ConnectContext(ctx context.Context, params *ConnectionParams, configAction 
 		if IsErrorCode(err, ErrCodeUnknownDatabase) {
 			return nil, coded.Errorf(error_codes.MySQLUnknownDatabase, "Can't ping server: %w", err)
 		}
+		if IsErrorCode(err, ErrCodeDBAccessDenied) {
+			return nil, coded.Errorf(error_codes.DatabaseAccessDenied, "Can't ping server: %w", err)
+		}
 		// MySQL error 1045 (28000): Access denied for user ...
 		if IsErrorCode(err, ErrCodeInvalidCredential) {
 			return nil, coded.Errorf(error_codes.InvalidCredential, "Can't ping server: %w", err)

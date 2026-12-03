@@ -5,6 +5,7 @@ import "github.com/transferia/transferia/pkg/errors/coded"
 var (
 
 	// generic
+	DatabaseAccessDenied     = coded.Register("generic", "database_access_denied")
 	Dial                     = coded.Register("generic", "dial_error")
 	GenericNoPKey            = coded.Register("generic", "no_primary_key")
 	InvalidCredential        = coded.Register("generic", "invalid_credentials")

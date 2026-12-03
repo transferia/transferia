@@ -46,6 +46,7 @@ const (
 	ErrCodeLockTimeout        = 1205
 	ErrCodeDeadlock           = 1213
 	ErrCodeUnknownDatabase    = 1049
+	ErrCodeDBAccessDenied     = 1044
 	ErrCodeInvalidCredential  = 1045
 )
 

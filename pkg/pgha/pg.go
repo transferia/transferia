@@ -264,8 +264,8 @@ func NewFromHosts(dbName, user, password string, hosts []string, port int, ssl b
 		if pgerrors.AnyErrHasCode(pingErrs, pgerrors.ErrcInvalidCatalogName) {
 			return nil, coded.Errorf(error_codes.PostgresDatabaseNotFound, "All hosts are unavailable: database does not exist: %w", joinedErr)
 		}
-		if pgerrors.AnyErrHasCode(pingErrs, pgerrors.ErrcInvalidPassword, pgerrors.ErrcInvalidAuthSpec) {
-			return nil, coded.Errorf(error_codes.InvalidCredential, "All hosts are unavailable due to authentication failure: %w", joinedErr)
+		if code := pgerrors.LoginErrorCode(pingErrs...); code != "" {
+			return nil, coded.Errorf(code, "Unable to connect to any host: %w", joinedErr)
 		}
 		return nil, coded.Errorf(error_codes.PostgresAllHostsUnavailable, "All hosts are unavailable: %w", joinedErr)
 	}

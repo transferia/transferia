@@ -528,8 +528,8 @@ func NewPgConnPoolConfig(ctx context.Context, poolConfig *pgxpool.Config) (*pgxp
 	defer cancel()
 	pgxConn, err := pgx.ConnectConfig(basicCtx, poolConfig.ConnConfig)
 	if err != nil {
-		if pgerrors.IsPgError(err, pgerrors.ErrcInvalidPassword) || pgerrors.IsPgError(err, pgerrors.ErrcInvalidAuthSpec) {
-			return nil, coded.Errorf(error_codes.InvalidCredential, "failed to connect to a PostgreSQL instance: %w", err)
+		if code := pgerrors.LoginErrorCode(err); code != "" {
+			return nil, coded.Errorf(code, "failed to connect to a PostgreSQL instance: %w", err)
 		}
 		var dnsErr *net.DNSError
 		if xerrors.As(err, &dnsErr) {

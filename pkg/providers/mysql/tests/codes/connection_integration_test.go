@@ -28,6 +28,31 @@ func TestConnect_InvalidCredential_ReturnsCodedError(t *testing.T) {
 	}
 }
 
+func TestConnect_DatabaseAccessDenied(t *testing.T) {
+	src := mysqlrecipe.RecipeMysqlSource()
+	params, err := provider_mysql.NewConnectionParams(src.ToStorageParams())
+	require.NoError(t, err)
+	admin, err := provider_mysql.Connect(params, nil)
+	require.NoError(t, err)
+	defer admin.Close()
+	_, err = admin.Exec("CREATE USER 'check_no_grants'@'%' IDENTIFIED BY 'test-password'")
+	require.NoError(t, err)
+	defer func() {
+		_, err := admin.Exec("DROP USER 'check_no_grants'@'%'")
+		require.NoError(t, err)
+	}()
+
+	params.User, params.Password = "check_no_grants", "test-password"
+	db, err := provider_mysql.Connect(params, nil)
+	require.Nil(t, db)
+	require.True(t, error_codes.DatabaseAccessDenied.Contains(err), "%v", err)
+
+	params.Password = "wrong-password"
+	db, err = provider_mysql.Connect(params, nil)
+	require.Nil(t, db)
+	require.True(t, error_codes.InvalidCredential.Contains(err), "%v", err)
+}
+
 func TestConnect_DialError_ReturnsCodedError(t *testing.T) {
 	src := mysqlrecipe.RecipeMysqlSource()
 	connParams, err := provider_mysql.NewConnectionParams(src.ToStorageParams())

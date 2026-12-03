@@ -37,3 +37,21 @@ func TestWrap(t *testing.T) {
 		}
 	})
 }
+
+func TestLoginErrorCode(t *testing.T) {
+	password := pgErr("28P01", "password authentication failed")
+	denied := &pgconn.PgError{Code: "42501", Severity: "FATAL", Message: "permission denied for database"}
+	blocked := pgErr("28000", "odyssey: user blocked: db user")
+	blockedWithID := pgErr("28000", "odyssey: c123abc: user blocked: db user")
+	for _, err := range []error{denied, blocked, blockedWithID} {
+		wrapped := xerrors.Errorf("connect: %w", err)
+		require.Equal(t, error_codes.DatabaseAccessDenied, LoginErrorCode(password, wrapped))
+		require.Equal(t, error_codes.DatabaseAccessDenied, LoginErrorCode(wrapped, password))
+		require.True(t, error_codes.DatabaseAccessDenied.Contains(Wrap(wrapped)))
+	}
+	require.Equal(t, error_codes.DatabaseAccessDenied, LoginErrorCode(pgErr("42501", "access denied at login")))
+	require.Equal(t, error_codes.InvalidCredential, LoginErrorCode(password))
+	require.Equal(t, error_codes.InvalidCredential, LoginErrorCode(pgErr("28000", "authorization failed")))
+	query := pgErr("42501", "permission denied for table")
+	require.Same(t, query, Wrap(query))
+}
