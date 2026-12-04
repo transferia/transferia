@@ -48,7 +48,7 @@ func (w *Worker) Run(sink abstract.AsyncSink) error {
 		w.logger.Error("postgres worker - run done (with error)", log.Error(err))
 	}
 	if err != nil {
-		if abstract.IsFatal(err) {
+		if abstract.IsFatal(err) && !xerrors.Is(err, errReplicationSlotRecovery) {
 			if err := w.slot.Suicide(); err != nil {
 				w.logger.Errorf("slotID.Suicide() returned error: %s", err.Error())
 			}

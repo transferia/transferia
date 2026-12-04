@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -305,7 +306,7 @@ func (p *replication) standbyStatus() {
 		}
 		if tracker, ok := p.slot.(*LsnTrackedSlot); ok && copiedMaxLsn > 0 {
 			var restartLsn string
-			if err := p.conn.QueryRow(ctx, SelectLsnForSlot, p.transferID).Scan(&restartLsn); err != nil {
+			if err := p.conn.QueryRow(ctx, SelectLsnForSlot, tracker.slotID).Scan(&restartLsn); err != nil {
 				logger.Log.Warn("Unable to get restart lsn", log.Error(err))
 			} else if err := tracker.Move(restartLsn); err != nil {
 				logger.Log.Warn("Unable to move lsn", log.Error(err))
@@ -578,7 +579,30 @@ func newReplicationPublisher(
 	defer rb.Do()
 	sourceCheckMetrics := stats.SourceChecks().RegisterSource()
 	rb.Add(sourceCheckMetrics.Close)
+
+	connPool, err := NewPgConnPool(connConfig, lgr)
+	if err != nil {
+		return nil, xerrors.Errorf("unable to create conn pool: %w", err)
+	}
+	rb.Add(connPool.Close)
+
 	replConn, err := startReplication(connConfig, version, source.SlotID, wal2jsonArgs, lgr, sourceCheckMetrics)
+	if trackedSlot, ok := slot.(*LsnTrackedSlot); ok && pgerrors.IsPgError(err, pgerrors.ErrcObjectNotInPrerequisiteState) {
+		// Check invalidation on the primary resolved for START_REPLICATION.
+		restored, restoreErr := trackedSlot.restoreRowsRemovedSlot(context.Background(), connPool)
+		if restoreErr != nil {
+			return nil, xerrors.Errorf("failed to recover replication slot %q: %w", source.SlotID, errors.Join(errReplicationSlotRecovery, restoreErr, err))
+		}
+		if restored {
+			replConn, err = startReplication(connConfig, version, source.SlotID, wal2jsonArgs, lgr, sourceCheckMetrics)
+			if err != nil {
+				return nil, xerrors.Errorf("failed to start replication after restoring slot %q: %w", source.SlotID, errors.Join(errReplicationSlotRecovery, err))
+			}
+			lgr.Info("Started replication after rows_removed slot recovery",
+				log.String("slot", source.SlotID), log.String("invalidation_reason", "rows_removed"),
+				log.String("pg_host", connConfig.Host))
+		}
+	}
 	if err != nil {
 		return nil, xerrors.Errorf("unable to start replication: %w", err)
 	}
@@ -587,11 +611,6 @@ func newReplicationPublisher(
 			lgr.Error("Cannot close replication connection", log.Error(err))
 		}
 	})
-	connPool, err := NewPgConnPool(connConfig, lgr)
-	if err != nil {
-		return nil, xerrors.Errorf("unable to create conn pool: %w", err)
-	}
-
 	rb.Cancel()
 	ctx, cancel := context.WithCancel(context.Background())
 	return &replication{

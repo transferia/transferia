@@ -17,6 +17,8 @@ import (
 
 var (
 	SelectLsnForSlot = `select restart_lsn from pg_replication_slots where slot_name = $1;`
+
+	errReplicationSlotRecovery = xerrors.NewSentinel("unable to recover invalidated replication slot")
 )
 
 func createFromLSNQuery(schema string) string {
@@ -74,6 +76,61 @@ select exists(
 		return true, nil
 	}
 	return exist, nil
+}
+
+func (l *LsnTrackedSlot) restoreRowsRemovedSlot(ctx context.Context, pool *pgxpool.Pool) (bool, error) {
+	query := `
+SELECT EXISTS (
+    SELECT 1 FROM pg_replication_slots s
+    WHERE slot_name = $1 AND database = current_database() AND plugin = 'wal2json'
+      AND row_to_json(s)->>'invalidation_reason' = 'rows_removed'
+)`
+	var invalidatedByRowsRemoved bool
+	if err := pool.QueryRow(ctx, query, l.slotID).Scan(&invalidatedByRowsRemoved); err != nil {
+		return false, xerrors.Errorf("failed to check invalidation reason for slot %q: %w", l.slotID, err)
+	}
+	if !invalidatedByRowsRemoved {
+		return false, nil
+	}
+	l.logger.Info("Detected replication slot invalidated by rows_removed",
+		log.String("slot", l.slotID), log.String("invalidation_reason", "rows_removed"))
+	state, err := l.tracker.GetLsn()
+	if err != nil && !xerrors.Is(err, ErrNoKey) {
+		return false, xerrors.Errorf("failed to read saved LSN for slot %q: %w", l.slotID, err)
+	}
+	if state == nil || state.SlotID != l.slotID || state.CommittedLsn == "" {
+		return false, xerrors.Errorf("replication slot %q has no saved restart_lsn", l.slotID)
+	}
+	l.logger.Info("Restoring replication slot invalidated by rows_removed",
+		log.String("slot", l.slotID), log.String("invalidation_reason", "rows_removed"),
+		log.String("restart_lsn", state.CommittedLsn))
+	err = backoff.Retry(func() error {
+		conn, err := MakeConnPoolFromSrc(l.src, l.logger)
+		if err != nil {
+			return xerrors.Errorf("could not connect to restore slot %q: %w", l.slotID, err)
+		}
+		defer conn.Close()
+
+		slot := NewNotTrackedSlot(conn, l.logger, l.src)
+		if err := slot.Suicide(); err != nil {
+			return xerrors.Errorf("could not drop invalidated slot %q: %w", l.slotID, err)
+		}
+		return doUnderTransaction(ctx, conn, func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, "SET LOCAL lock_timeout = '0'"); err != nil {
+				return xerrors.Errorf("failed to set lock_timeout: %w", err)
+			}
+			if _, err := tx.Exec(ctx, createFromLSNQuery(l.schema), l.slotID, state.CommittedLsn); err != nil {
+				return xerrors.Errorf("pg_tm_aux could not create slot %q at %s: %w", l.slotID, state.CommittedLsn, err)
+			}
+			return nil
+		}, l.logger)
+	}, backoff.WithMaxRetries(backoffutil.NewExponentialBackOff(), 10))
+	if err != nil {
+		return false, err
+	}
+	l.logger.Info("Restored replication slot from saved restart_lsn",
+		log.String("slot", l.slotID), log.String("restart_lsn", state.CommittedLsn))
+	return true, nil
 }
 
 func (l *LsnTrackedSlot) Create() error {
