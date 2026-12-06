@@ -1768,6 +1768,7 @@
   "pkg/providers/mongo/parallelization_unit_database.go":"transfer_manager/go/pkg/providers/mongo/parallelization_unit_database.go",
   "pkg/providers/mongo/parallelization_unit_oplog.go":"transfer_manager/go/pkg/providers/mongo/parallelization_unit_oplog.go",
   "pkg/providers/mongo/provider.go":"transfer_manager/go/pkg/providers/mongo/provider.go",
+  "pkg/providers/mongo/provider_test.go":"transfer_manager/go/pkg/providers/mongo/provider_test.go",
   "pkg/providers/mongo/sampleable_storage.go":"transfer_manager/go/pkg/providers/mongo/sampleable_storage.go",
   "pkg/providers/mongo/schema.go":"transfer_manager/go/pkg/providers/mongo/schema.go",
   "pkg/providers/mongo/schema_test.go":"transfer_manager/go/pkg/providers/mongo/schema_test.go",

@@ -73,6 +73,12 @@ func (p *Provider) Source(attemptMetrics *stats.ReplicationAttemptMetrics) (abst
 		src.IsHomo = p.transfer.DstType() == ProviderType
 	}
 	src.SlotID = p.transfer.ID
+	if src.ReplicationSource == MongoReplicationSourceUnspecified && p.transfer.SnapshotAndIncrement() &&
+		p.transfer.DstType() == ProviderType {
+		withPatches := *src
+		withPatches.ReplicationSource = MongoReplicationSourcePerDatabaseUpdateDocument
+		src = &withPatches
+	}
 	if src.ReplicationSource == MongoReplicationSourcePerDatabaseUpdateDocument {
 		documents, err := p.sourceDocuments()
 		if err != nil {
