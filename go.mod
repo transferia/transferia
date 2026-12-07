@@ -75,8 +75,8 @@ require (
 	github.com/valyala/fastjson v1.6.4
 	github.com/xitongsys/parquet-go v1.6.2
 	github.com/xitongsys/parquet-go-source v0.0.0-20220315005136-aec0fe3e777c
-	github.com/ydb-platform/ydb-go-genproto v0.0.0-20260810122915-65bfd5c4b705
-	github.com/ydb-platform/ydb-go-sdk/v3 v3.156.1
+	github.com/ydb-platform/ydb-go-genproto v0.0.0-20261203151458-31e18c080d07
+	github.com/ydb-platform/ydb-go-sdk/v3 v3.158.15
 	go.mongodb.org/mongo-driver v1.17.6
 	go.opentelemetry.io/contrib/bridges/otelzap v0.15.0
 	go.opentelemetry.io/otel v1.46.0
