@@ -197,8 +197,8 @@ func (s *Storage) checkTypes(columns abstract.TableColumns) error {
 	return stderrors.Join(typeErrs...)
 }
 
-func (s *Storage) TableSchema(ctx context.Context, table abstract.TableID) (*abstract.TableSchema, error) {
-	tableAllColumns, _, err := s.getTableSchema(table, s.IsHomo)
+func (s *Storage) TableSchema(ctx context.Context, table abstract.TableDescription) (*abstract.TableSchema, error) {
+	tableAllColumns, _, err := s.getTableSchema(table.ID(), s.IsHomo)
 	if err != nil {
 		return nil, xerrors.Errorf("unable to get table schema: %w", err)
 	}

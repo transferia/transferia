@@ -122,6 +122,7 @@ func TestSnapshotOperationClosesAfterUpload(test *testing.T) {
 				ownerClosedAfterLoad.Store(loadReturned.Load())
 				ownerCloses.Add(1)
 			}, &sinkCloses)
+			defer loader.Close()
 
 			err := loader.UploadTables(context.Background(), snapshotOperationTestTables(), false)
 			if failUpload {
@@ -154,10 +155,19 @@ func TestSnapshotOperationClosesAfterCancelledUploadReturns(test *testing.T) {
 		ownerCloses.Add(1)
 	}, &sinkCloses)
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	done := make(chan error, 1)
+	test.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+			loader.Close()
+		case <-time.After(5 * time.Second):
+			test.Error("cancelled upload did not finish during cleanup")
+		}
+	})
 	go func() {
 		done <- loader.UploadTables(ctx, snapshotOperationTestTables(), false)
+		close(done)
 	}()
 	select {
 	case <-loadStarted:
@@ -201,6 +211,7 @@ func TestSnapshotOperationClosesOnMainWorkerEarlyReturn(test *testing.T) {
 			loader := newSnapshotOperationTestLoader(mockstorage.NewMockStorage(), func() {
 				ownerCloses.Add(1)
 			}, &sinkCloses)
+			defer loader.Close()
 			loader.transfer.Runtime.(*abstract.LocalRuntime).ShardingUpload.JobCount = 2
 			workersFailure := stderrors.New("cannot create workers")
 			loader.cp = &snapshotOperationTestCoordinator{
@@ -231,6 +242,7 @@ func TestSecondaryWorkerDoesNotCloseSnapshotOperation(test *testing.T) {
 	loader := newSnapshotOperationTestLoader(mockstorage.NewMockStorage(), func() {
 		ownerCloses.Add(1)
 	}, &sinkCloses)
+	defer loader.Close()
 	runtime := loader.transfer.Runtime.(*abstract.LocalRuntime)
 	runtime.ShardingUpload.JobCount = 2
 	runtime.CurrentJob = 1

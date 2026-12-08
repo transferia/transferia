@@ -13,7 +13,7 @@ type FakeShardingStorage struct {
 	tables []abstract.TableDescription
 }
 
-func (f *FakeShardingStorage) TableSchema(_ context.Context, _ abstract.TableID) (*abstract.TableSchema, error) {
+func (f *FakeShardingStorage) TableSchema(_ context.Context, _ abstract.TableDescription) (*abstract.TableSchema, error) {
 	return nil, nil
 }
 

@@ -35,7 +35,7 @@ func (c *DataProvider) TableSchema(part abstract2.DataObjectPart) (*abstract.Tab
 	if err != nil {
 		return nil, xerrors.Errorf("unable to load part: %w", err)
 	}
-	return c.storage.TableSchema(context.Background(), desc.ID())
+	return c.storage.TableSchema(context.Background(), *desc)
 }
 
 func (c *DataProvider) BeginSnapshot() error {

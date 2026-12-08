@@ -50,7 +50,7 @@ func TestReplicaIdentityFullSchema(t *testing.T) {
 	})
 	for _, name := range tableNames {
 		t.Run(name, func(t *testing.T) {
-			schema, err := storage.TableSchema(context.Background(), abstract.TableID{Namespace: "public", Name: name})
+			schema, err := storage.TableSchema(context.Background(), abstract.TableDescription{Schema: "public", Name: name})
 			require.NoError(t, err)
 			checkFullIdentity(t, schema)
 		})

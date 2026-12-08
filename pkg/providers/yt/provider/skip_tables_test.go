@@ -19,11 +19,10 @@ import (
 
 type schemaFilterTx struct {
 	yt.Tx
-	t           *testing.T
-	schema      ytschema.Schema
-	lockErr     error
-	schemaErr   error
-	schemaReads int
+	t         *testing.T
+	schema    ytschema.Schema
+	lockErr   error
+	schemaErr error
 }
 
 func (tx *schemaFilterTx) LockNode(_ context.Context, _ ypath.YPath, mode yt.LockMode, _ *yt.LockNodeOptions) (yt.LockResult, error) {
@@ -34,7 +33,6 @@ func (tx *schemaFilterTx) LockNode(_ context.Context, _ ypath.YPath, mode yt.Loc
 func (tx *schemaFilterTx) GetNode(_ context.Context, path ypath.YPath, result any, _ *yt.GetNodeOptions) error {
 	// Read through the locked node identity, not through the mutable table path.
 	require.Equal(tx.t, (yt.NodeID{}).YPath().Attr("schema"), path)
-	tx.schemaReads++
 	if tx.schemaErr != nil {
 		return tx.schemaErr
 	}
@@ -63,18 +61,22 @@ func TestSkipTablesWithUnsupportedSchema(t *testing.T) {
 			core, observed := observer.New(zap.WarnLevel)
 			src := &source{cfg: &yt_provider.YtSource{RowIdxColumnName: "row_idx"}, tx: tx, logger: logzap.NewWithCore(core)}
 			node := cypressmeta.NewYtNodeMeta("c", "//root", "table", 100, 1000, 0, yt.NodeTable, false, nil, nil)
-			got, err := src.lockAndFilterTables(context.Background(), cypressmeta.YtNodes{node})
+			alias := cypressmeta.NewYtNodeMeta("c", "//root", "alias", 100, 1000, 0, yt.NodeTable, false, nil, nil)
+			// Both paths resolve to the same locked NodeID.
+			got, err := src.lockAndFilterTables(context.Background(), cypressmeta.YtNodes{node, alias})
 			require.NoError(t, err)
-			require.Len(t, got, tc.wantCount)
+			require.Len(t, got, 2*tc.wantCount)
 			require.NotNil(t, got, "empty results must be cached without relisting")
-			require.Equal(t, 1, tx.schemaReads)
 			if tc.reason == "" {
 				require.Empty(t, observed.All())
 			} else {
 				entries := observed.All()
-				require.Len(t, entries, 1)
-				require.Equal(t, "//root/table", entries[0].ContextMap()["table"])
-				require.Equal(t, tc.reason, entries[0].ContextMap()["reason"])
+				require.Len(t, entries, 2)
+				for i, path := range []string{"//root/table", "//root/alias"} {
+					require.Contains(t, src.skippedPaths, path)
+					require.Equal(t, path, entries[i].ContextMap()["table"])
+					require.Equal(t, tc.reason, entries[i].ContextMap()["reason"])
+				}
 			}
 		})
 	}

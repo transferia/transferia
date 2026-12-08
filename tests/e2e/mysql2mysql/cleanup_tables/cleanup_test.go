@@ -12,8 +12,8 @@ import (
 	"github.com/transferia/transferia/pkg/middlewares"
 	"github.com/transferia/transferia/pkg/providers/mysql/mysqlrecipe"
 	"github.com/transferia/transferia/pkg/sink_factory"
-	"github.com/transferia/transferia/pkg/worker/tasks"
 	cleanup_task "github.com/transferia/transferia/pkg/worker/tasks/cleanup"
+	"github.com/transferia/transferia/tests/helpers/delivery"
 	"github.com/transferia/transferia/tests/helpers/mysql"
 	"github.com/transferia/transferia/tests/helpers/network"
 	_ "github.com/transferia/transferia/tests/helpers/registration/mysql"
@@ -50,7 +50,7 @@ func TestGroup(t *testing.T) {
 func DropAll(t *testing.T) {
 	transfer := transferhelpers.MakeTransfer(transferhelpers.TransferID, &Source, &Target, abstract.TransferTypeSnapshotAndIncrement)
 
-	tables, err := tasks.ObtainAllSrcTables(transfer, testmetrics.EmptyRegistry())
+	tables, err := delivery.ObtainAllSrcTables(transfer, testmetrics.EmptyRegistry())
 	require.NoError(t, err)
 	logger.Log.Infof("got tables: %v", tables)
 
@@ -64,7 +64,7 @@ func DropAll(t *testing.T) {
 func DropFilter(t *testing.T) {
 	transfer := transferhelpers.MakeTransfer(transferhelpers.TransferID, &SourceWithBlackList, &Target, abstract.TransferTypeSnapshotAndIncrement)
 
-	tables, err := tasks.ObtainAllSrcTables(transfer, testmetrics.EmptyRegistry())
+	tables, err := delivery.ObtainAllSrcTables(transfer, testmetrics.EmptyRegistry())
 	require.NoError(t, err)
 	logger.Log.Infof("got tables: %v", tables)
 
@@ -80,7 +80,7 @@ func TruncateAll(t *testing.T) {
 	dstCopy.Cleanup = model.Truncate
 	transfer := transferhelpers.MakeTransfer(transferhelpers.TransferID, &Source, &dstCopy, abstract.TransferTypeSnapshotAndIncrement)
 
-	tables, err := tasks.ObtainAllSrcTables(transfer, testmetrics.EmptyRegistry())
+	tables, err := delivery.ObtainAllSrcTables(transfer, testmetrics.EmptyRegistry())
 	require.NoError(t, err)
 	logger.Log.Infof("got tables: %v", tables)
 

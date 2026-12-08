@@ -161,7 +161,9 @@ func TestLoaderCancelsSnapshotCommitAndKeepsPublicationJournal(test *testing.T) 
 	var releaseOnce sync.Once
 	releasePublish := func() { releaseOnce.Do(func() { close(release) }) }
 	storage := mockstorage.NewMockStorage()
-	storage.TableSchemaF = func(context.Context, abstract.TableID) (*abstract.TableSchema, error) { return snapshotTestSchema, nil }
+	storage.TableSchemaF = func(context.Context, abstract.TableDescription) (*abstract.TableSchema, error) {
+		return snapshotTestSchema, nil
+	}
 	source := new(model.MockSource)
 	source.StorageFactory = func() abstract.Storage { return storage }
 	destination := &model.MockDestination{SinkerFactory: func() abstract.Sinker { return &loaderCommitSink{Sink: sink} }, Cleanup: model.DisabledCleanup}
@@ -187,6 +189,7 @@ func TestLoaderCancelsSnapshotCommitAndKeepsPublicationJournal(test *testing.T) 
 		releasePublish()
 		select {
 		case <-finished:
+			loader.Close()
 		case <-time.After(10 * time.Second):
 			test.Error("loader did not stop after releasing the publication fixture")
 		}

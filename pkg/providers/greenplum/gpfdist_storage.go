@@ -49,7 +49,7 @@ func (s *GpfdistStorage) LoadTable(ctx context.Context, table abstract.TableDesc
 	if rowsCount == 0 {
 		return nil
 	}
-	schema, err := s.TableSchema(ctx, table.ID())
+	schema, err := s.TableSchema(ctx, table)
 	if err != nil {
 		return xerrors.Errorf("unable to retrive table schema: %w", err)
 	}
@@ -219,7 +219,7 @@ func (s *GpfdistStorage) Close() { s.storage.Close() }
 
 func (s *GpfdistStorage) Ping() error { return s.storage.Ping() }
 
-func (s *GpfdistStorage) TableSchema(ctx context.Context, table abstract.TableID) (*abstract.TableSchema, error) {
+func (s *GpfdistStorage) TableSchema(ctx context.Context, table abstract.TableDescription) (*abstract.TableSchema, error) {
 	return s.storage.TableSchema(ctx, table)
 }
 

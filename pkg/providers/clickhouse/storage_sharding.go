@@ -129,7 +129,7 @@ func (s *ShardStorage) TableSizeInBytes(table abstract.TableID) (uint64, error) 
 	return total, nil
 }
 
-func (s *ShardStorage) TableSchema(ctx context.Context, table abstract.TableID) (*abstract.TableSchema, error) {
+func (s *ShardStorage) TableSchema(ctx context.Context, table abstract.TableDescription) (*abstract.TableSchema, error) {
 	return s.defaultShard().TableSchema(ctx, table)
 }
 

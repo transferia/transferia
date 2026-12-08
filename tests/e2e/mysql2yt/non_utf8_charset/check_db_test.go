@@ -85,6 +85,7 @@ func TestNonUtf8Charset(t *testing.T) {
 	ytDestination := makeTarget()
 	transfer := transferhelpers.MakeTransfer(transferhelpers.TransferID, &source, ytDestination, abstract.TransferTypeSnapshotAndIncrement)
 	snapshotLoader := tasks.NewSnapshotLoader(coordinator.NewFakeClient(), &model.TransferOperation{}, transfer, testmetrics.EmptyRegistry())
+	defer snapshotLoader.Close()
 	err = snapshotLoader.LoadSnapshot(context.Background())
 	require.NoError(t, err)
 

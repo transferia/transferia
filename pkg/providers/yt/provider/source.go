@@ -47,13 +47,17 @@ type source struct {
 	columnFilter   map[yt.NodeID][]string
 	includeObjects []string
 
-	// mu guards tx, nodes, skippedPaths and partsMapping: LoadTable, ShardTable and
-	// TableList run concurrently on the same instance.
-	mu           sync.Mutex
-	nodes        cypressmeta.YtNodes // listing cache, valid for one snapshot
-	skippedPaths map[string]struct{} // skipped tables that existed in the snapshot
-	partsMapping map[string]int      // global shard budget: tableIDFor(node).Name -> shard count
-	txOwned      bool                // tx was started by this instance (main worker), not attached
+	// mu guards the transaction and all its cached metadata.
+	mu            sync.Mutex
+	nodes         cypressmeta.YtNodes           // listing cache, valid for one snapshot
+	lockedSchemas map[yt.NodeID]ytschema.Schema // raw schemas before applying projections
+	skippedPaths  map[string]struct{}           // skipped tables that existed in the snapshot
+	partsMapping  map[string]int                // global shard budget: tableIDFor(node).Name -> shard count
+	// The primary omits ColumnFilter from snapshot state when part payloads
+	// already carry the column projection. Whole-table assignments have no
+	// payload and still need the shared ColumnFilter on secondary workers.
+	partitioned bool
+	txOwned     bool // tx was started by this instance (main worker), not attached
 }
 
 // Compile-time assertions of the storage contracts this source satisfies.
@@ -114,65 +118,34 @@ func buildColumnFilter(client yt.Client, include []string) (map[yt.NodeID][]stri
 // --- abstract.Storage ---
 
 func (s *source) Close() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	// An attached TX (secondary worker) is never aborted here: the TX is
-	// owned by the main worker, which aborts it in EndSnapshot after all
-	// secondaries finish. The yt-go Tx interface has no Detach(): aborting
-	// any handle aborts the shared master TX, and cancelling the attach
-	// context triggers a background abort in the client pinger. So the only
-	// safe cleanup is dropping the reference — the auto-ping goroutine exits
-	// by itself when the main worker finishes the TX.
-	if !s.txOwned {
-		s.tx = nil
-		return
-	}
-	// Abort the snapshot TX if it was never ended via EndSnapshot (e.g.
-	// test_endpoint paths where Close runs in a defer).
-	if s.tx != nil {
-		if err := s.tx.Abort(); err != nil {
-			s.logger.Warn("Error aborting YT snapshot TX in Close", log.Error(err))
-		}
-		s.tx = nil
-		s.txOwned = false
-		s.nodes = nil
-		s.skippedPaths = nil
-		s.partsMapping = nil
-	}
+	_ = s.EndSnapshot(context.Background())
 }
 
 func (s *source) Ping() error {
 	return nil
 }
 
-func (s *source) TableSchema(ctx context.Context, tid abstract.TableID) (*abstract.TableSchema, error) {
-	node, err := s.resolveTable(ctx, tid)
+func (s *source) TableSchema(ctx context.Context, table abstract.TableDescription) (*abstract.TableSchema, error) {
+	part, err := assignedPart(table)
 	if err != nil {
-		return nil, xerrors.Errorf("unable to resolve table %s: %w", tid.Fqtn(), err)
+		return nil, xerrors.Errorf("unable to resolve schema for YT part: %w", err)
 	}
-	if node.NodeID != nil {
-		yttable, err := resolveYtTable(ctx, s.yt, s.txID, *node.NodeID, node.Name, s.columnsFor(*node.NodeID), s.cfg.GetRowIdxColumn())
+	if part != nil {
+		tbl, err := s.resolveLockedTable(ctx, part.TxID(), part.NodeID(), part.Name(), part.Columns())
 		if err != nil {
-			return nil, xerrors.Errorf("unable to load yt schema: %w", err)
+			return nil, xerrors.Errorf("unable to load assigned YT table schema: %w", err)
 		}
-		tbl, err := yttable.ToOldTable()
+		schema, err := tbl.ToOldTable()
 		if err != nil {
-			return nil, xerrors.Errorf("unable to convert table to old format: %w", err)
+			return nil, xerrors.Errorf("unable to convert assigned YT schema: %w", err)
 		}
-		return tbl, nil
+		return schema, nil
 	}
-	// NodeID is only set when a snapshot TX locked the table. Secondary
-	// workers receive the TX id through SetShardingContext but never call
-	// BeginSnapshot themselves, so they fall back to path-based lookup.
-	yttable, err := resolveYtTableByPath(ctx, s.yt, s.txID, ypath.Path(node.OriginalPath()), node.Name, nil, s.cfg.GetRowIdxColumn())
+	node, err := s.resolveTable(ctx, table.ID())
 	if err != nil {
-		return nil, xerrors.Errorf("unable to load yt schema by path: %w", err)
+		return nil, xerrors.Errorf("unable to resolve table %s: %w", table.Fqtn(), err)
 	}
-	tbl, err := yttable.ToOldTable()
-	if err != nil {
-		return nil, xerrors.Errorf("unable to convert table to old format: %w", err)
-	}
-	return tbl, nil
+	return s.loadTableSchema(ctx, node)
 }
 
 func (s *source) TableList(includeFilter abstract.IncludeTableList) (abstract.TableMap, error) {
@@ -322,18 +295,11 @@ func (s *source) filterByIncludes(ctx context.Context, nodes cypressmeta.YtNodes
 	return filtered, nil
 }
 
-// loadTableSchema loads a table's schema, either through the active snapshot TX
-// (when NodeID is populated from the tx-lock) or directly by path when no
-// snapshot is active (preflight TableList before BeginSnapshot). Both branches
-// go through the same enrichment pipeline (resolveYtTable / resolveYtTableByPath)
-// so that provider-configured virtual columns — namely row_idx — end up in the
-// schema seen by SnapshotLoader.schemaCache, which in turn feeds MakeInitTableLoad
-// and drives the target-side CREATE TABLE. Keeping this in sync with
-// snapshotSource.loadPart avoids "no such column" mismatches on INSERT.
+// loadTableSchema uses the same projection and virtual columns as the part reader.
 func (s *source) loadTableSchema(ctx context.Context, t *cypressmeta.YtNodeMeta) (*abstract.TableSchema, error) {
 	idxCol := s.cfg.GetRowIdxColumn()
 	if t.NodeID != nil {
-		yttable, err := resolveYtTable(ctx, s.yt, s.txID, *t.NodeID, t.Name, s.columnsFor(*t.NodeID), idxCol)
+		yttable, err := s.resolveLockedTable(ctx, s.txID, *t.NodeID, t.Name, s.columnsFor(*t.NodeID))
 		if err != nil {
 			return nil, xerrors.Errorf("failed to resolveYtTable: %w", err)
 		}
@@ -380,7 +346,7 @@ func (s *source) partitionColumns(ctx context.Context, node *cypressmeta.YtNodeM
 	s.mu.Lock()
 	txID := s.txID
 	s.mu.Unlock()
-	tbl, err := resolveYtTable(ctx, s.yt, txID, *node.NodeID, node.Name, includeCols, s.cfg.GetRowIdxColumn())
+	tbl, err := s.resolveLockedTable(ctx, txID, *node.NodeID, node.Name, includeCols)
 	if err != nil {
 		return nil, err
 	}
@@ -416,31 +382,49 @@ func uniqueTableIDs(nodes cypressmeta.YtNodes) (cypressmeta.YtNodes, error) {
 	return res, nil
 }
 
-// resolveYtTable is the single source of truth for how the YT source describes
-// a table: the raw YT schema fetched through the caller's snapshot TX plus
-// provider-configured virtual columns (currently just row_idx). Every schema
-// consumer inside this package — Storage.TableSchema, loadTableSchema (the
-// NodeID branch), and snapshotSource.loadPart — funnels through it so init-event
-// and data-row schemas cannot drift.
-func resolveYtTable(ctx context.Context, ytc yt.Client, txID yt.TxID,
-	nodeID yt.NodeID, name string, includeCols []string, idxCol string,
-) (yt_table.YtTable, error) {
-	tbl, err := yt_provider_schema.Load(ctx, ytc, txID, nodeID, name, includeCols)
-	if err != nil {
-		return nil, err
+// cachedTableSchema returns the raw schema cached by node ID for this snapshot.
+// Hold the lock during fetch to avoid duplicate schema requests on concurrent misses.
+// This can delay another part's setup; row streaming does not use this lock.
+func (s *source) cachedTableSchema(ctx context.Context, txID yt.TxID, nodeID yt.NodeID, name string) (ytschema.Schema, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return ytschema.Schema{}, xerrors.Errorf("unable to get table %s schema: %w", name, err)
 	}
-	if idxCol != "" {
+	if raw, ok := s.lockedSchemas[nodeID]; ok {
+		return raw, nil
+	}
+
+	var raw ytschema.Schema
+	if err := s.yt.GetNode(ctx, nodeID.YPath().Attr("schema"), &raw, &yt.GetNodeOptions{
+		TransactionOptions: &yt.TransactionOptions{TransactionID: txID},
+	}); err != nil {
+		return ytschema.Schema{}, xerrors.Errorf("unable to get table %s (%s) schema: %w", name, nodeID.String(), err)
+	}
+	if s.lockedSchemas == nil {
+		s.lockedSchemas = make(map[yt.NodeID]ytschema.Schema)
+	}
+	s.lockedSchemas[nodeID] = raw
+	return raw, nil
+}
+
+// resolveLockedTable applies each part's projection to the shared raw schema.
+func (s *source) resolveLockedTable(ctx context.Context, txID yt.TxID, nodeID yt.NodeID, name string, columns []string) (yt_table.YtTable, error) {
+	raw, err := s.cachedTableSchema(ctx, txID, nodeID, name)
+	if err != nil {
+		return nil, xerrors.Errorf("unable to resolve locked schema for table %s: %w", name, err)
+	}
+	tbl, err := yt_provider_schema.FromRawSchema(name, raw, columns)
+	if err != nil {
+		return nil, xerrors.Errorf("unable to apply schema projection for table %s: %w", name, err)
+	}
+	if idxCol := s.cfg.GetRowIdxColumn(); idxCol != "" {
 		yt_provider_schema.AddRowIdxColumn(tbl, idxCol)
 	}
 	return tbl, nil
 }
 
-// resolveYtTableByPath is the path-based twin of resolveYtTable, used when
-// no NodeID has been obtained — either in the preflight TableList branch
-// (where BeginSnapshot has not been called) or on secondary workers that
-// receive the TX id through SetShardingContext but never lock tables
-// themselves. The caller MUST supply the snapshot txID so the read sees the
-// same snapshot state as the main worker.
+// resolveYtTableByPath supports callers without a locked node.
 func resolveYtTableByPath(ctx context.Context, ytc yt.Client, txID yt.TxID, path ypath.Path,
 	name string, includeCols []string, idxCol string,
 ) (yt_table.YtTable, error) {
@@ -467,12 +451,16 @@ func (s *source) LoadTable(ctx context.Context, table abstract.TableDescription,
 	if err != nil {
 		return xerrors.Errorf("unable to build part for %s: %w", table.Fqtn(), err)
 	}
-	snap := NewSnapshotSource(s.cfg, s.yt, part, s.logger, s.metrics, s.columnsFor(part.NodeID()))
+	tbl, err := s.resolveLockedTable(ctx, part.TxID(), part.NodeID(), part.Name(), part.Columns())
+	if err != nil {
+		return xerrors.Errorf("error loading table schema: %w", err)
+	}
+	snap := NewSnapshotSource(s.cfg, s.yt, part, s.logger, s.metrics)
 	// Pass the full TableDescription so the batch's ChangeItem.{Schema, Table, PartID}
 	// mirror what MakeInitTableLoad in load_snapshot.go emits — the async CH sink
 	// keys its part map by TablePartID{TableID, PartID}, so a mismatch on any of
 	// those fields makes the pushed rows fail to correlate with the registered part.
-	return snap.loadPart(ctx, table, pusher)
+	return snap.loadPart(ctx, table, tbl, pusher)
 }
 
 func (s *source) ExactTableRowsCount(tid abstract.TableID) (uint64, error) {
@@ -528,6 +516,7 @@ func (s *source) ensureTx(ctx context.Context) error {
 	s.tx = tx
 	s.txID = tx.ID()
 	s.txOwned = true
+	s.partitioned = false
 	return nil
 }
 
@@ -537,17 +526,18 @@ func (s *source) EndSnapshot(ctx context.Context) error {
 	// may be already aborted or will be aborted by YT after the transfer ends.
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.tx == nil {
-		return nil
-	}
-	if s.txOwned {
+	// Aborting an attached handle would abort the primary's shared TX.
+	// Its pinger exits when the primary ends that transaction.
+	if s.tx != nil && s.txOwned {
 		if err := s.tx.Abort(); err != nil {
 			s.logger.Warn("Error aborting YT snapshot TX", log.Error(err))
 		}
-		s.txOwned = false
 	}
 	s.tx = nil
+	s.txOwned = false
 	s.nodes = nil
+	s.lockedSchemas = nil
+	s.columnFilter = nil
 	s.skippedPaths = nil
 	s.partsMapping = nil
 	return nil
@@ -557,8 +547,8 @@ func (s *source) EndSnapshot(ctx context.Context) error {
 
 // ShardTable takes a single table description (typically produced by
 // TableList) and expands it into YT SDK table partitions. Each returned
-// TableDescription carries a short row-range summary in Filter and the SDK
-// cookie in Payload.
+// TableDescription carries row ranges in Filter and a JSON snapshot
+// descriptor (locked node, transaction, projection and SDK cookie) in Payload.
 //
 // The global shard budget is computed once per snapshot across all tables,
 // so a single table's part count depends on the whole listing and the desired
@@ -603,8 +593,9 @@ func (s *source) ShardTable(ctx context.Context, table abstract.TableDescription
 	shards = s.partsMapping[table.Name]
 	s.mu.Unlock()
 	if shards == 0 {
-		return nil, abstract.NewNonShardableError(
-			xerrors.Errorf("table %s has no shards allocated", table.Name))
+		// ComputePartsMapping reserves a slot for every table. Returning a
+		// NonShardableError here would put a raw table in a descriptor queue.
+		return nil, xerrors.Errorf("missing shard allocation for YT table %s", table.Name)
 	}
 
 	s.mu.Lock()
@@ -617,10 +608,13 @@ func (s *source) ShardTable(ctx context.Context, table abstract.TableDescription
 	if err != nil {
 		return nil, xerrors.Errorf("unable to resolve partition columns for table %s: %w", table.Name, err)
 	}
-	parts, err := dataobjects.BuildPartsForTable(ctx, tx, txID, target, shards, s.cfg.GetDesiredPartSizeBytes(), columns)
+	parts, err := dataobjects.BuildPartsForTable(ctx, tx, txID, target, shards, s.cfg.GetDesiredPartSizeBytes(), columns, s.columnsFor(*target.NodeID))
 	if err != nil {
 		return nil, xerrors.Errorf("unable to build parts for table %s: %w", table.Name, err)
 	}
+	s.mu.Lock()
+	s.partitioned = true
+	s.mu.Unlock()
 	return parts, nil
 }
 
@@ -631,14 +625,17 @@ func (s *source) ShardTable(ctx context.Context, table abstract.TableDescription
 // and see the same column projections.
 type SnapshotState struct {
 	TxID         yt.TxID                `yson:"tx_id"`
-	ColumnFilter map[yt.NodeID][]string `yson:"column_filter"`
+	ColumnFilter map[yt.NodeID][]string `yson:"column_filter,omitempty"`
 }
 
 func (s *source) ShardingContext() ([]byte, error) {
 	s.mu.Lock()
 	state := &SnapshotState{
 		TxID:         s.txID,
-		ColumnFilter: s.columnFilter,
+		ColumnFilter: nil,
+	}
+	if !s.partitioned {
+		state.ColumnFilter = s.columnFilter
 	}
 	s.mu.Unlock()
 	ysonctx, err := yson.Marshal(state)
@@ -681,16 +678,14 @@ func (s *source) SetShardingContext(shardedState []byte) error {
 			s.logger.Warn("Error aborting locally-started snapshot TX in SetShardingContext", log.Error(err))
 		}
 		s.txOwned = false
-		// The listing cache and shard budget were populated through the
-		// aborted local TX; drop them so the next listTables rebuilds them
-		// through the attached snapshot TX.
-		s.nodes = nil
-		s.skippedPaths = nil
-		s.partsMapping = nil
 	}
 	s.tx = tx
 	s.txID = res.TxID
 	s.columnFilter = res.ColumnFilter
+	s.nodes = nil
+	s.lockedSchemas = nil
+	s.skippedPaths = nil
+	s.partsMapping = nil
 	return nil
 }
 
@@ -726,7 +721,7 @@ func (s *source) listTables(ctx context.Context) (cypressmeta.YtNodes, error) {
 	if s.nodes != nil {
 		return s.nodes, nil
 	}
-	tbls, err := cypressmeta.ListNodes(ctx, s.tx, s.cfg.GetCluster(), s.listPaths(), []yt.NodeType{yt.NodeTable}, false /* skipLinkFollowing */, s.logger)
+	tbls, err := cypressmeta.ListSnapshotTables(ctx, s.tx, s.cfg.GetCluster(), s.listPaths(), s.logger)
 	if err != nil {
 		return nil, xerrors.Errorf("error listing tables: %w", err)
 	}
@@ -741,9 +736,6 @@ func (s *source) listTables(ctx context.Context) (cypressmeta.YtNodes, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := dataobjects.CheckTableCountLimit(locked); err != nil {
-		return nil, xerrors.Errorf("table count check failed: %w", err)
-	}
 	s.nodes = locked
 	return s.nodes, nil
 }
@@ -755,18 +747,27 @@ func (s *source) listTables(ctx context.Context) (cypressmeta.YtNodes, error) {
 func (s *source) lockAndFilterTables(ctx context.Context, tables cypressmeta.YtNodes) (cypressmeta.YtNodes, error) {
 	locked := make(cypressmeta.YtNodes, 0, len(tables))
 	skippedPaths := make(map[string]struct{})
+	schemas := make(map[yt.NodeID]ytschema.Schema)
+	seenPaths := make(map[string]struct{}, len(tables))
 	for _, tbl := range tables {
+		path := tbl.OriginalPath()
+		if _, seen := seenPaths[path]; seen {
+			continue
+		}
+		seenPaths[path] = struct{}{}
 		lock, err := s.tx.LockNode(ctx, tbl.OriginalYPath(), yt.LockSnapshot, nil)
 		if err != nil {
 			return nil, xerrors.Errorf("unable to lock table %s: %w", tbl.OriginalYPath(), err)
 		}
 		nodeID := lock.NodeID
 		tbl.NodeID = &nodeID
-		var sch ytschema.Schema
-		// Listing fetched the schema before the lock; read it again from the
-		// locked node to use the snapshot schema.
-		if err := s.tx.GetNode(ctx, nodeID.YPath().Attr("schema"), &sch, nil); err != nil {
-			return nil, xerrors.Errorf("unable to get schema for table %s: %w", tbl.OriginalYPath(), err)
+		// Different paths can resolve to the same locked node.
+		sch, ok := schemas[nodeID]
+		if !ok {
+			if err := s.tx.GetNode(ctx, nodeID.YPath().Attr("schema"), &sch, nil); err != nil {
+				return nil, xerrors.Errorf("unable to get schema for table %s: %w", path, err)
+			}
+			schemas[nodeID] = sch
 		}
 		reason := ""
 		if len(sch.Columns) == 0 {
@@ -775,13 +776,17 @@ func (s *source) lockAndFilterTables(ctx context.Context, tables cypressmeta.YtN
 			reason = "non-strict schema"
 		}
 		if reason != "" {
-			s.logger.Warn("Skipping YT table with unsupported schema", log.String("table", tbl.OriginalPath()), log.String("reason", reason))
-			skippedPaths[tbl.OriginalPath()] = struct{}{}
+			s.logger.Warn("Skipping YT table with unsupported schema", log.String("table", path), log.String("reason", reason))
+			skippedPaths[path] = struct{}{}
 			continue
 		}
 		locked = append(locked, tbl)
 	}
+	if err := dataobjects.CheckTableCountLimit(locked); err != nil {
+		return nil, xerrors.Errorf("table count check failed: %w", err)
+	}
 	s.skippedPaths = skippedPaths
+	s.lockedSchemas = schemas
 	return locked, nil
 }
 
@@ -799,45 +804,55 @@ func (s *source) resolveTable(ctx context.Context, tid abstract.TableID) (*cypre
 	return nil, xerrors.Errorf("table %s not found in configured paths", tid.Fqtn())
 }
 
+// Primary table-level control events and whole-table assignments have no payload.
+func assignedPart(table abstract.TableDescription) (*dataobjects.Part, error) {
+	if len(table.GetPayload()) == 0 {
+		return nil, nil
+	}
+	return dataobjects.DecodeTablePart(table)
+}
+
 // tableDescriptionToPart materializes a *dataobjects.Part for LoadTable.
 //
-// When Payload contains a partition cookie, the row ranges are restored from
-// the short Filter value. When Payload is empty (for non-sharded callers), the
-// table is partitioned into a single SDK partition here so YT reads still go
-// through ReadTablePartition only.
+// Assigned descriptors restore the original locked node and opaque cookie.
+// Whole-table callers partition the locked table once so all reads use
+// ReadTablePartition.
 func (s *source) tableDescriptionToPart(ctx context.Context, table abstract.TableDescription) (*dataobjects.Part, error) {
-	s.mu.Lock()
-	tx, txID := s.tx, s.txID
-	s.mu.Unlock()
-	node, err := s.resolveTable(ctx, abstract.TableID{Namespace: table.Schema, Name: table.Name})
+	part, err := assignedPart(table)
+	if err != nil {
+		return nil, xerrors.Errorf("unable to decode assigned YT part: %w", err)
+	}
+	if part != nil {
+		return part, nil
+	}
+	node, err := s.resolveTable(ctx, table.ID())
 	if err != nil {
 		return nil, xerrors.Errorf("unable to resolve table for load: %w", err)
 	}
+	s.mu.Lock()
+	tx, txID := s.tx, s.txID
+	s.mu.Unlock()
 	if node.NodeID == nil {
 		return nil, xerrors.Errorf("table %s is not locked; LoadTable requires an active BeginSnapshot", table.Name)
 	}
+	projection := s.columnsFor(*node.NodeID)
 	if node.RowCount == 0 {
-		return dataobjects.NewPart(node.Name, *node.NodeID, nil, 0, nil, txID), nil
-	}
-	if len(table.GetPayload()) > 0 {
-		part, err := dataobjects.NewPartFromTableDescription(node.Name, *node.NodeID, table, txID)
-		if err != nil {
-			return nil, xerrors.Errorf("unable to build sdk partition part from table description: %w", err)
-		}
+		part := dataobjects.NewPart(node.Name, *node.NodeID, nil, 0, nil, txID)
+		part.SetColumns(projection)
 		return part, nil
 	}
 	columns, err := s.partitionColumns(ctx, node)
 	if err != nil {
 		return nil, xerrors.Errorf("unable to resolve partition columns for table %s: %w", table.Name, err)
 	}
-	parts, err := dataobjects.BuildPartsForTable(ctx, tx, txID, node, 1, s.cfg.GetDesiredPartSizeBytes(), columns)
+	parts, err := dataobjects.BuildPartsForTable(ctx, tx, txID, node, 1, s.cfg.GetDesiredPartSizeBytes(), columns, projection)
 	if err != nil {
 		return nil, xerrors.Errorf("unable to build single sdk partition for table %s: %w", table.Name, err)
 	}
 	if len(parts) != 1 {
 		return nil, xerrors.Errorf("expected a single sdk partition for table %s, got %d", table.Name, len(parts))
 	}
-	part, err := dataobjects.NewPartFromTableDescription(node.Name, *node.NodeID, parts[0], txID)
+	part, err = dataobjects.DecodeTablePart(parts[0])
 	if err != nil {
 		return nil, xerrors.Errorf("unable to build single sdk partition part from table description: %w", err)
 	}

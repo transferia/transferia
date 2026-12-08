@@ -100,6 +100,7 @@ func TestShardedUploadCoordinator(t *testing.T) {
 			},
 		}
 		snapshotLoader := tasks.NewSnapshotLoader(cp, task, transfer, solomon.NewRegistry(solomon.NewRegistryOpts()))
+		defer snapshotLoader.Close()
 		require.NoError(t, snapshotLoader.UploadTables(ctx, tables, false))
 	})
 	t.Run("sad shard uploader (one slave is dead)", func(t *testing.T) {
@@ -154,6 +155,7 @@ func TestShardedUploadCoordinator(t *testing.T) {
 			},
 		}
 		snapshotLoader := tasks.NewSnapshotLoader(cp, task, transfer, solomon.NewRegistry(solomon.NewRegistryOpts()))
+		defer snapshotLoader.Close()
 		require.Error(t, snapshotLoader.UploadTables(ctx, tables, false))
 	})
 }

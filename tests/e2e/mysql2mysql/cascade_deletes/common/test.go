@@ -16,6 +16,7 @@ import (
 	"github.com/transferia/transferia/pkg/providers/mysql/mysqlrecipe"
 	"github.com/transferia/transferia/pkg/runtime/local"
 	"github.com/transferia/transferia/pkg/worker/tasks"
+	"github.com/transferia/transferia/tests/helpers/delivery"
 	"github.com/transferia/transferia/tests/helpers/mysql"
 	"github.com/transferia/transferia/tests/helpers/storage"
 	"github.com/transferia/transferia/tests/helpers/storage/storagecomparison"
@@ -68,7 +69,7 @@ func Load(t *testing.T) {
 	localWorker.Start()
 	// defer localWorker.Stop() // Uncommenting makes test crash
 
-	tables, err := tasks.ObtainAllSrcTables(transfer, testmetrics.EmptyRegistry())
+	tables, err := delivery.ObtainAllSrcTables(transfer, testmetrics.EmptyRegistry())
 	require.NoError(t, err)
 	logger.Log.Infof("Tables on source: %v", tables)
 

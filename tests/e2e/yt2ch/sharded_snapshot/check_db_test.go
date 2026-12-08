@@ -2,6 +2,7 @@ package shardedsnapshot
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -25,12 +26,13 @@ import (
 )
 
 const (
-	bigTableName   = "big_table"
-	bigTableRows   = 60000 // > MinShardSize (50000): the big table must shard into >=2 parts
-	smallTableRows = 10
+	bigTableName    = "big_table"
+	bigTableRows    = 60000 // > MinShardSize (50000): the big table must shard into >=2 parts
+	smallTableRows  = 10
+	stringTableName = "small_1"
 )
 
-var smallTableNames = []string{"small_1", "small_2", "small_3"}
+var smallTableNames = []string{stringTableName, "small_2", "small_3"}
 
 var (
 	TransferType = abstract.TransferTypeSnapshotOnly
@@ -80,13 +82,20 @@ func writeTestTable(t *testing.T, name string, rows int) {
 			{Name: "value", ComplexType: ytschema.TypeInt64},
 		},
 	}
+	if name == stringTableName {
+		sch.Columns[1] = ytschema.Column{Name: "label", ComplexType: ytschema.TypeString}
+	}
 
 	ctx := context.Background()
 	path := ypath.NewRich(Source.Paths[0] + "/" + name).YPath()
 	wr, err := yt.WriteTable(ctx, ytc, path, yt.WithCreateOptions(yt.WithSchema(sch), yt.WithRecursive()))
 	require.NoError(t, err)
 	for i := 0; i < rows; i++ {
-		require.NoError(t, wr.Write(map[string]interface{}{"key": int64(i), "value": int64(i * 31 % 1000003)}))
+		row := map[string]interface{}{"key": int64(i), "value": int64(i * 31 % 1000003)}
+		if name == stringTableName {
+			row = map[string]interface{}{"key": int64(i), "label": fmt.Sprintf("label-%d", i)}
+		}
+		require.NoError(t, wr.Write(row))
 	}
 	require.NoError(t, wr.Commit())
 }
@@ -109,7 +118,11 @@ func checkTable(t *testing.T, chTarget abstract.Storage, name string, wantRows i
 				require.Truef(t, ok, "key column has unexpected type %T", m["key"])
 				require.Falsef(t, seenKeys[key], "duplicate key %d", key)
 				seenKeys[key] = true
-				require.EqualValues(t, int64(key*31%1000003), m["value"])
+				if name == stringTableName {
+					require.Equal(t, fmt.Sprintf("label-%d", key), m["label"])
+				} else {
+					require.EqualValues(t, int64(key*31%1000003), m["value"])
+				}
 				got++
 			default:
 				return xerrors.Errorf("unexpected ChangeItem kind %s", string(ci.Kind))
@@ -125,7 +138,8 @@ func checkTable(t *testing.T, chTarget abstract.Storage, name string, wantRows i
 // YT source with one shardable table and several small tables whose
 // whole-table parts (Filter="") may land on a secondary worker. This is the
 // regression scenario for the "table is not locked" failure on secondary
-// workers (TM-10166 abstract1 migration).
+// workers (TM-10166 abstract1 migration). One small table has a different
+// column name and type to catch schemas leaking between tables.
 func TestShardedSnapshot(t *testing.T) {
 	writeTestTable(t, bigTableName, bigTableRows)
 	for _, name := range smallTableNames {

@@ -247,7 +247,7 @@ func (s *Storage) LoadTable(ctx context.Context, tableDescr abstract.TableDescri
 	return nil
 }
 
-func (s *Storage) TableSchema(ctx context.Context, table abstract.TableID) (*abstract.TableSchema, error) {
+func (s *Storage) TableSchema(ctx context.Context, table abstract.TableDescription) (*abstract.TableSchema, error) {
 	return s.pgStorage.TableSchema(ctx, table)
 }
 

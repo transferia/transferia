@@ -2,6 +2,7 @@ package yt_client
 
 import (
 	"fmt"
+	"net/http"
 
 	"github.com/transferia/transferia/internal/logger"
 	"github.com/transferia/transferia/library/go/core/xerrors"
@@ -169,6 +170,20 @@ func NewYtClientWrapper(clientType ClientType, lgr log.Logger, ytConfig *yt.Conf
 		}
 		return ytRPCClient, nil
 	case HTTP:
+		if ytConfig.HTTPClient == nil {
+			httpClient, err := ythttp.BuildHTTPClient(ytConfig)
+			if err != nil {
+				return nil, xerrors.Errorf("cannot create YT HTTP transport: %w", err)
+			}
+			transport, ok := httpClient.Transport.(*http.Transport)
+			if !ok || transport == nil {
+				return nil, xerrors.Errorf("cannot configure YT HTTP read buffer: expected non-nil *http.Transport, got %T", httpClient.Transport)
+			}
+			// YT reports errors encountered during streaming in HTTP trailers.
+			// net/http limits trailers to this buffer, which defaults to 4 KiB.
+			transport.ReadBufferSize = 512 << 10
+			ytConfig.HTTPClient = httpClient
+		}
 		ytHTTPClient, err := ythttp.NewClient(ytConfig)
 		if err != nil {
 			return nil, xerrors.Errorf("cannot create YT HTTP client: %w", err)

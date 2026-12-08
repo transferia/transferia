@@ -107,7 +107,7 @@ func TestCheckIncludeDirectives_DataObjects_NoError(t *testing.T) {
 		{Name: "table1", Schema: "schema2"},
 	}
 	snapshotLoader := NewSnapshotLoader(&FakeControlplane{}, &model.TransferOperation{}, transfer, solomon.NewRegistry(nil))
-	err := snapshotLoader.CheckIncludeDirectives(tables, func() (abstract.Storage, error) { return mockstorage.NewMockStorage(), nil })
+	err := snapshotLoader.CheckIncludeDirectives(tables, mockstorage.NewMockStorage())
 	require.NoError(t, err)
 }
 
@@ -126,7 +126,7 @@ func TestCheckIncludeDirectives_DataObjects_Error(t *testing.T) {
 		{Name: "table1", Schema: "schema1"},
 	}
 	snapshotLoader := NewSnapshotLoader(&FakeControlplane{}, &model.TransferOperation{}, transfer, solomon.NewRegistry(nil))
-	err := snapshotLoader.CheckIncludeDirectives(tables, func() (abstract.Storage, error) { return mockstorage.NewMockStorage(), nil })
+	err := snapshotLoader.CheckIncludeDirectives(tables, mockstorage.NewMockStorage())
 	require.Error(t, err)
 	require.Equal(t, "some tables from include list are missing in the source database: [schema1.table2 schema2.*]", err.Error())
 }
@@ -146,7 +146,7 @@ func TestCheckIncludeDirectives_DataObjects_FqtnVariants(t *testing.T) {
 		{Name: "table1", Schema: "schema2"},
 	}
 	snapshotLoader := NewSnapshotLoader(&FakeControlplane{}, &model.TransferOperation{}, transfer, solomon.NewRegistry(nil))
-	err := snapshotLoader.CheckIncludeDirectives(tables, func() (abstract.Storage, error) { return mockstorage.NewMockStorage(), nil })
+	err := snapshotLoader.CheckIncludeDirectives(tables, mockstorage.NewMockStorage())
 	require.NoError(t, err)
 }
 
@@ -161,7 +161,7 @@ func TestCheckIncludeDirectives_Src_NoError(t *testing.T) {
 		{Name: "table1", Schema: "schema2"},
 	}
 	snapshotLoader := NewSnapshotLoader(&FakeControlplane{}, &model.TransferOperation{}, transfer, solomon.NewRegistry(nil))
-	err := snapshotLoader.CheckIncludeDirectives(tables, func() (abstract.Storage, error) { return mockstorage.NewMockStorage(), nil })
+	err := snapshotLoader.CheckIncludeDirectives(tables, mockstorage.NewMockStorage())
 	require.NoError(t, err)
 }
 
@@ -176,7 +176,7 @@ func TestCheckIncludeDirectives_Src_Error(t *testing.T) {
 		{Name: "table1", Schema: "schema1"},
 	}
 	snapshotLoader := NewSnapshotLoader(&FakeControlplane{}, &model.TransferOperation{}, transfer, solomon.NewRegistry(nil))
-	err := snapshotLoader.CheckIncludeDirectives(tables, func() (abstract.Storage, error) { return mockstorage.NewMockStorage(), nil })
+	err := snapshotLoader.CheckIncludeDirectives(tables, mockstorage.NewMockStorage())
 	require.Error(t, err)
 	require.Equal(t, "some tables from include list are missing in the source database: [schema1.table2 schema2.*]", err.Error())
 }
@@ -239,6 +239,7 @@ func TestMainWorkerRestart(t *testing.T) {
 	cp := coordinator.NewStatefulFakeClient()
 
 	snapshotLoader := NewSnapshotLoader(cp, task, transfer, solomon.NewRegistry(nil))
+	defer snapshotLoader.Close()
 	ctx := context.Background()
 
 	// first run
@@ -251,6 +252,7 @@ func TestMainWorkerRestart(t *testing.T) {
 	require.NoError(t, err)
 
 	// second run
+	snapshotLoader.Close()
 	err = snapshotLoader.UploadTables(ctx, tables, false)
 	require.Error(t, err)
 	require.True(t, strings.Contains(err.Error(), mainWorkerRestartedErrorText))
@@ -268,6 +270,7 @@ func TestMainWorkerSlotError(t *testing.T) {
 		}},
 	}
 	loader := NewSnapshotLoader(coordinator.NewStatefulFakeClient(), &model.TransferOperation{OperationID: "slot-error"}, transfer, solomon.NewRegistry(nil))
+	defer loader.Close()
 	slotFailure := stderrors.New("slot failed")
 	monitor := make(chan error, 1)
 	monitor <- slotFailure
@@ -308,6 +311,7 @@ func TestSingleWorkerUploadCancelled(t *testing.T) {
 		}},
 	}
 	loader := NewSnapshotLoader(coordinator.NewStatefulFakeClient(), &model.TransferOperation{OperationID: "cancelled"}, transfer, solomon.NewRegistry(nil))
+	defer loader.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() {
@@ -347,6 +351,34 @@ func newUploadTablesTestLoader(storage abstract.Storage, parallelism int) *Snaps
 		}},
 	}
 	return NewSnapshotLoader(&FakeControlplane{}, &model.TransferOperation{}, transfer, solomon.NewRegistry(nil))
+}
+
+func TestDoUploadTablesPreservesPartPayload(t *testing.T) {
+	parts := make([]*abstract.OperationTablePart, 2)
+	for i := range parts {
+		parts[i] = &abstract.OperationTablePart{
+			Schema: "schema", Name: "table", Offset: uint64(i), ETARows: 1,
+			Filter: "part filter", Payload: []byte("snapshot-1"),
+		}
+	}
+	expected := []abstract.TableDescription{*parts[0].ToTableDescription(), *parts[1].ToTableDescription()}
+	storage := mockstorage.NewMockStorage()
+	storage.TableSchemaF = func(_ context.Context, table abstract.TableDescription) (*abstract.TableSchema, error) {
+		require.Equal(t, *parts[table.Offset].ToTableDescription(), table)
+		return abstract.NewTableSchema(nil), nil
+	}
+	var loaded []abstract.TableDescription
+	storage.LoadTableF = func(_ context.Context, table abstract.TableDescription, _ abstract.Pusher) error {
+		loaded = append(loaded, table)
+		return nil
+	}
+	loader := newUploadTablesTestLoader(storage, 1)
+	memory := shared_memory.NewLocal("")
+	require.NoError(t, memory.Store(parts))
+	getter := &uploadTablePartGetter{memory: memory, next: memory.NextOperationTablePart}
+	err := loader.DoUploadTables(context.Background(), storage, getter)
+	require.NoError(t, err)
+	require.Equal(t, expected, loaded)
 }
 
 func TestDoUploadTablesParallelism(t *testing.T) {

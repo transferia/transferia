@@ -127,7 +127,7 @@ func TestSnapshot(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		schema, err := st.TableSchema(context.Background(), abstract.TableID{Name: tableName})
+		schema, err := st.TableSchema(context.Background(), abstract.TableDescription{Name: tableName})
 		require.NoError(t, err)
 		require.NotNil(t, schema)
 		colsByName := map[string]abstract.ColSchema{}

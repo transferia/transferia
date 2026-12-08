@@ -25,8 +25,8 @@ func (c *Counter) LoadTable(ctx context.Context, table abstract.TableDescription
 	return xerrors.New("Not implemented")
 }
 
-func (c *Counter) TableSchema(ctx context.Context, table abstract.TableID) (*abstract.TableSchema, error) {
-	return c.getSchema(table)
+func (c *Counter) TableSchema(ctx context.Context, table abstract.TableDescription) (*abstract.TableSchema, error) {
+	return c.getSchema(table.ID())
 }
 
 func (c *Counter) TableList(filter abstract.IncludeTableList) (abstract.TableMap, error) {

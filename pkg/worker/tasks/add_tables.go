@@ -52,6 +52,7 @@ func AddTables(ctx context.Context, cp coordinator.Coordinator, transfer model.T
 		return xerrors.Errorf("failed to transfer schema of the added tables: %w", err)
 	}
 	snapshotLoader := NewSnapshotLoader(cp, &task, &transfer, registry)
+	defer snapshotLoader.Close()
 	if err := snapshotLoader.LoadSnapshot(ctx); err != nil {
 		return xerrors.Errorf("failed to load data of the added tables (at snapshot): %w", err)
 	}

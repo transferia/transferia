@@ -217,8 +217,8 @@ func (s *Storage) TableList(includeTableFilter abstract.IncludeTableList) (abstr
 	return model.FilteredMap(tableMap, includeTableFilter), nil
 }
 
-func (s *Storage) TableSchema(ctx context.Context, tableID abstract.TableID) (*abstract.TableSchema, error) {
-	return tableSchema(ctx, s.db, s.config.Database, tableID)
+func (s *Storage) TableSchema(ctx context.Context, table abstract.TableDescription) (*abstract.TableSchema, error) {
+	return tableSchema(ctx, s.db, s.config.Database, table.ID())
 }
 
 func (s *Storage) LoadTable(ctx context.Context, tableDescr abstract.TableDescription, pusher abstract.Pusher) error {

@@ -98,7 +98,7 @@ func newTestTransformer() *testTransformer {
 
 type mockStorage struct{}
 
-func (m *mockStorage) TableSchema(ctx context.Context, table abstract.TableID) (*abstract.TableSchema, error) {
+func (m *mockStorage) TableSchema(ctx context.Context, table abstract.TableDescription) (*abstract.TableSchema, error) {
 	return nil, nil
 }
 
@@ -212,6 +212,7 @@ func TestEveryTableHasOwnSink(t *testing.T) {
 	waitTable1LoadStarted.Add(1)
 
 	snapshotLoader := NewSnapshotLoader(&FakeControlplane{}, &model.TransferOperation{}, transfer, solomon.NewRegistry(nil))
+	defer snapshotLoader.Close()
 	err = snapshotLoader.UploadTables(
 		context.Background(),
 		[]abstract.TableDescription{

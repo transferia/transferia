@@ -75,7 +75,7 @@ func WithoutPrimaryKey(t *testing.T) {
 
 	// Verify that the unique-index column (code) is marked as key in the transferred schema.
 	pgStorage := storagecomparison.GetSampleableStorageByModel(t, &Target)
-	schema, err := pgStorage.TableSchema(context.Background(), *abstract.NewTableID("dt_test", "no_pk"))
+	schema, err := pgStorage.TableSchema(context.Background(), abstract.TableDescription{Schema: "dt_test", Name: "no_pk"})
 	require.NoError(t, err)
 	var keyColumns []string
 	for _, col := range schema.Columns() {

@@ -4,10 +4,12 @@ import (
 	"context"
 
 	"github.com/transferia/transferia/library/go/core/xerrors"
+	"go.ytsaurus.tech/library/go/core/log"
 	ytschema "go.ytsaurus.tech/yt/go/schema"
 	"go.ytsaurus.tech/yt/go/skiff"
 	"go.ytsaurus.tech/yt/go/ypath"
 	"go.ytsaurus.tech/yt/go/yt"
+	"go.ytsaurus.tech/yt/go/yterrors"
 )
 
 type readerWrapper struct {
@@ -120,7 +122,23 @@ func (s *snapshotSource) readTablePartition(ctx context.Context, stopCh <-chan b
 	for i := uint64(0); i < s.part.RowCount(); i++ {
 		row, err := rd.Row()
 		if err != nil {
-			return xerrors.Errorf("error reading row %d of %d: %w", i, s.part.RowCount(), err)
+			if yterrors.ContainsErrorCode(err, yterrors.CodeChunkIsLost) {
+				// Keep the prefix already read when YT reports a lost chunk;
+				// the opaque partition cookie cannot be resumed past the lost chunk.
+				s.lgr.Warn("Skipping remaining YT table part after ChunkIsLost",
+					log.String("table", s.part.Name()),
+					log.String("node_id", s.part.NodeID().String()),
+					log.String("transaction_id", s.txID.String()),
+					log.Any("part_ranges", ranges),
+					log.UInt64("skipped_from_row", rd.currentIdx),
+					log.UInt64("total_rows", s.part.RowCount()),
+					log.UInt64("read_rows", i),
+					log.UInt64("skipped_rows", s.part.RowCount()-i),
+					log.Error(err),
+				)
+				return nil
+			}
+			return err
 		}
 		select {
 		case <-stopCh:

@@ -24,6 +24,18 @@ type TableDescription struct {
 	Offset  uint64 // offset (in rows) along the ordering key (not necessary primary key)
 }
 
+// TableDescriptionFromID describes a whole table without any part metadata.
+func TableDescriptionFromID(id TableID) TableDescription {
+	return TableDescription{
+		Schema:  id.Namespace,
+		Name:    id.Name,
+		Filter:  "",
+		payload: nil,
+		EtaRow:  0,
+		Offset:  0,
+	}
+}
+
 func (t TableDescription) GetPayload() []byte {
 	if t.payload == nil || len(*t.payload) == 0 {
 		return nil
@@ -309,7 +321,8 @@ type Storage interface {
 
 	Ping() error
 	LoadTable(ctx context.Context, table TableDescription, pusher Pusher) error
-	TableSchema(ctx context.Context, table TableID) (*TableSchema, error)
+	// TableSchema resolves the schema for a table or for the supplied snapshot part.
+	TableSchema(ctx context.Context, table TableDescription) (*TableSchema, error)
 	TableList(filter IncludeTableList) (TableMap, error)
 
 	ExactTableRowsCount(table TableID) (uint64, error)

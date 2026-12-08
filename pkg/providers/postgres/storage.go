@@ -66,6 +66,7 @@ type Storage struct {
 	ForbiddenTables          []string
 	Flavour                  DBFlavour
 	typeNameToOID            TypeNameToOIDMap
+	loadTypeMapping          func(context.Context) (TypeNameToOIDMap, error)
 	ShardedStateLSN          string
 	ShardedStateTS           time.Time
 	sExTime                  time.Time
@@ -114,7 +115,7 @@ func (s *Storage) SetShardingContext(shardedState []byte) error {
 		return abstract.NewFatalError(xerrors.New("pg config is missing from sharded state"))
 	}
 	logger.Log.Infof("Sharded state: LSN %v: snapshot_time: %v", s.ShardedStateLSN, s.ShardedStateTS)
-	return nil
+	return s.PrepareTypeMapping(context.Background())
 }
 
 func (s *Storage) Close() {
@@ -704,7 +705,7 @@ func readQueryParams(useBinarySerialization bool, nCols int) (params []interface
 	return params
 }
 
-func (s *Storage) TableSchema(ctx context.Context, table abstract.TableID) (*abstract.TableSchema, error) {
+func (s *Storage) TableSchema(ctx context.Context, table abstract.TableDescription) (*abstract.TableSchema, error) {
 	conn, err := s.Conn.Acquire(ctx)
 	if err != nil {
 		return nil, xerrors.Errorf("failed to acquire a connection from the pool: %w", err)
@@ -717,13 +718,7 @@ func (s *Storage) TableSchema(ctx context.Context, table abstract.TableID) (*abs
 	}
 	defer txRollbacks.Do()
 
-	schema, err := s.LoadSchemaForTable(ctx, tx.Conn(), abstract.TableDescription{
-		Name:   table.Name,
-		Schema: table.Namespace,
-		Filter: "",
-		EtaRow: 0,
-		Offset: 0,
-	})
+	schema, err := s.LoadSchemaForTable(ctx, tx.Conn(), table)
 	if err != nil {
 		return nil, xerrors.Errorf("failed to get schema for table %s: %w", table.Fqtn(), err)
 	}
@@ -1132,15 +1127,47 @@ func (s *Storage) RunSlotMonitor(ctx context.Context, serverSource interface{}, 
 	}
 }
 
+// PrepareTypeMapping loads destination OIDs before acquiring snapshot or read
+// connections. Snapshot callers prepare in BeginPGSnapshot or SetShardingContext;
+// direct-read callers must prepare once before starting their readers.
+// Failures are fatal: COPY must not proceed with the wrong destination OIDs.
+func (s *Storage) PrepareTypeMapping(ctx context.Context) error {
+	if s.loadTypeMapping == nil {
+		return nil
+	}
+	typeMapping, err := s.loadTypeMapping(ctx)
+	if err != nil {
+		return abstract.NewFatalError(err)
+	}
+	// Codecs belong to each pgx.Conn; replacing the map does not update them.
+	// AfterConnect runs only for new connections, so replace the discovery pool
+	// before acquiring snapshot or read connections. Close it first to avoid
+	// keeping two source pools alive at once.
+	poolConfig := s.Conn.Config()
+	poolConfig.AfterConnect = makeStorageInitDataTypes(s.Config.UseBinarySerialization, typeMapping)
+	s.Conn.Close()
+	conn, err := NewPgConnPoolConfig(ctx, poolConfig)
+	if err != nil {
+		return abstract.NewFatalError(xerrors.Errorf("failed to prepare PostgreSQL connections: %w", err))
+	}
+	s.Conn = conn
+	s.typeNameToOID = typeMapping
+	return nil
+}
+
 // Named BeginPGSnapshot to NOT match abstract.SnapshotableStorage
 func (s *Storage) BeginPGSnapshot(ctx context.Context) error {
+	// Pre-steps may have created destination types after discovery.
+	if err := s.PrepareTypeMapping(ctx); err != nil {
+		return err
+	}
 	rb := util.Rollbacks{}
 	defer rb.Do()
 
 	var err error
 	s.snapshotConnection, err = s.Conn.Acquire(ctx)
 	if err != nil {
-		return err
+		return xerrors.Errorf("failed to acquire PostgreSQL snapshot connection: %w", err)
 	}
 	rb.Add(func() {
 		s.snapshotConnection.Release()
@@ -1464,15 +1491,7 @@ func newStorage(ctx context.Context, config *PgStorageParams, opts ...StorageOpt
 		}
 	}
 
-	var dataTypesOptions []DataTypesOption
-	if config.UseBinarySerialization {
-		genericBinaryType := (*pgtype.GenericBinary)(nil)
-		dataTypesOptions = append(dataTypesOptions, &DefaultDataType{Value: genericBinaryType})
-	}
-	if typeNameToOID != nil {
-		dataTypesOptions = append(dataTypesOptions, typeNameToOID)
-	}
-	poolConfig.AfterConnect = MakeInitDataTypes(dataTypesOptions...)
+	poolConfig.AfterConnect = makeStorageInitDataTypes(config.UseBinarySerialization, typeNameToOID)
 
 	conn, err := NewPgConnPoolConfig(ctx, poolConfig)
 	if err != nil {
@@ -1494,6 +1513,7 @@ func newStorage(ctx context.Context, config *PgStorageParams, opts ...StorageOpt
 		ForbiddenTables:          pgSystemTableNames(),
 		Flavour:                  NewPostgreSQLFlavour(),
 		typeNameToOID:            typeNameToOID,
+		loadTypeMapping:          nil,
 		ShardedStateLSN:          "",
 		ShardedStateTS:           time.Time{},
 		sExTime:                  time.Time{},
@@ -1502,4 +1522,15 @@ func newStorage(ctx context.Context, config *PgStorageParams, opts ...StorageOpt
 		childToParentMap:         nil,
 	}
 	return storage, nil
+}
+
+func makeStorageInitDataTypes(useBinarySerialization bool, typeMapping TypeNameToOIDMap) AfterConnectFunction {
+	var options []DataTypesOption
+	if useBinarySerialization {
+		options = append(options, &DefaultDataType{Value: (*pgtype.GenericBinary)(nil)})
+	}
+	if typeMapping != nil {
+		options = append(options, typeMapping)
+	}
+	return MakeInitDataTypes(options...)
 }

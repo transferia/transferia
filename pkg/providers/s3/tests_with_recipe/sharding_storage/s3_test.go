@@ -89,6 +89,7 @@ func TestShardingTransfer(t *testing.T) {
 			},
 		}
 		snapshotLoader := tasks.NewSnapshotLoader(cp, task, transferMain, solomon.NewRegistry(nil))
+		defer snapshotLoader.Close()
 		ctx := context.Background()
 		err := snapshotLoader.UploadTables(ctx, []abstract.TableDescription{{Name: "test"}}, false)
 		require.NoError(t, err)
@@ -111,6 +112,7 @@ func TestShardingTransfer(t *testing.T) {
 			},
 		}
 		snapshotLoader := tasks.NewSnapshotLoader(cp, task, transferJob1, solomon.NewRegistry(nil))
+		defer snapshotLoader.Close()
 		ctx := context.Background()
 		err := snapshotLoader.UploadTables(ctx, []abstract.TableDescription{{Name: "test"}}, false)
 		require.NoError(t, err)
@@ -130,6 +132,7 @@ func TestShardingTransfer(t *testing.T) {
 			},
 		}
 		snapshotLoader := tasks.NewSnapshotLoader(cp, task, transferJob2, solomon.NewRegistry(nil))
+		defer snapshotLoader.Close()
 		ctx := context.Background()
 		err := snapshotLoader.UploadTables(ctx, []abstract.TableDescription{{Name: "test"}}, false)
 		require.NoError(t, err)

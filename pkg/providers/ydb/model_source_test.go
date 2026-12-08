@@ -178,6 +178,6 @@ func TestCheckIncludeDirectives_Src_YDBSpecific(t *testing.T) {
 		"/table2/full/path",
 	}}
 	snapshotLoader := tasks.NewSnapshotLoader(&coordinator.CoordinatorNoOp{}, &model.TransferOperation{}, transfer, solomon.NewRegistry(nil))
-	err := snapshotLoader.CheckIncludeDirectives(tables, func() (abstract.Storage, error) { return mockstorage.NewMockStorage(), nil })
+	err := snapshotLoader.CheckIncludeDirectives(tables, mockstorage.NewMockStorage())
 	require.NoError(t, err)
 }

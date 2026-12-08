@@ -17,6 +17,7 @@ import (
 	provider_mysql "github.com/transferia/transferia/pkg/providers/mysql"
 	"github.com/transferia/transferia/pkg/runtime/local"
 	"github.com/transferia/transferia/pkg/worker/tasks"
+	"github.com/transferia/transferia/tests/helpers/delivery"
 	"github.com/transferia/transferia/tests/helpers/network"
 	_ "github.com/transferia/transferia/tests/helpers/registration/mysql"
 	"github.com/transferia/transferia/tests/helpers/storage/storagecomparison"
@@ -73,9 +74,10 @@ func Existence(t *testing.T) {
 
 func Snapshot(t *testing.T) {
 	transfer := transferhelpers.MakeTransfer(transferhelpers.TransferID, &Source, &Target, TransferType)
-	tables, err := tasks.ObtainAllSrcTables(transfer, testmetrics.EmptyRegistry())
+	tables, err := delivery.ObtainAllSrcTables(transfer, testmetrics.EmptyRegistry())
 	require.NoError(t, err)
 	snapshotLoader := tasks.NewSnapshotLoader(coordinator.NewFakeClient(), &model.TransferOperation{}, transfer, testmetrics.EmptyRegistry())
+	defer snapshotLoader.Close()
 	err = snapshotLoader.UploadTables(context.TODO(), tables.ConvertToTableDescriptions(), true)
 	require.NoError(t, err)
 
@@ -104,7 +106,7 @@ func Load(t *testing.T) {
 	localWorker.Start()
 	defer localWorker.Stop() //nolint
 
-	tables, err := tasks.ObtainAllSrcTables(transfer, testmetrics.EmptyRegistry())
+	tables, err := delivery.ObtainAllSrcTables(transfer, testmetrics.EmptyRegistry())
 	require.NoError(t, err)
 	logger.Log.Infof("Tables on source: %v", tables)
 

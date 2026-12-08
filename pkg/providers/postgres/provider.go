@@ -411,27 +411,38 @@ func (p *Provider) Storage() (abstract.Storage, error) {
 	if err != nil {
 		return nil, xerrors.Errorf("error getting src storage params from transfer: %w", err)
 	}
-	opts := []StorageOpt{WithMetrics(p.registry)}
-	pgDst, ok := p.transfer.Dst.(*PgDestination)
-	if ok {
-		dstStorage, err := NewStorage(pgDst.ToStorageParams())
-		if err != nil {
-			return nil, errors.CategorizedErrorf(categories.Target, "failed to connect to the destination cluster to get type information: %w", err)
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		defer cancel()
-		typeMap, err := buildTypeMapping(ctx, dstStorage)
-		if err != nil {
-			return nil, errors.CategorizedErrorf(categories.Target, "failed to build destination database type mapping: %w", err)
-		}
-		opts = append(opts, WithTypeMapping(typeMap))
-	}
-	storage, err := NewStorage(src.ToStorageParams(p.transfer), opts...)
+	storage, err := NewStorage(src.ToStorageParams(p.transfer), WithMetrics(p.registry))
 	if err != nil {
 		return nil, xerrors.Errorf("failed to create a PostgreSQL storage: %w", err)
 	}
+	if pgDst, ok := p.transfer.Dst.(*PgDestination); ok {
+		// Source codecs need destination OIDs to encode arrays and composites for COPY.
+		// Defer the query: snapshot pre-steps may create destination types after
+		// this storage has already been opened for table discovery.
+		storage.loadTypeMapping = func(ctx context.Context) (TypeNameToOIDMap, error) {
+			ctx, cancel := context.WithTimeout(ctx, time.Minute)
+			defer cancel()
+			dstStorage, err := newStorage(ctx, pgDst.ToStorageParams())
+			if err != nil {
+				return nil, errors.CategorizedErrorf(categories.Target, "failed to connect to the destination cluster to get type information: %w", err)
+			}
+			defer dstStorage.Close()
+			typeMap, err := buildTypeMapping(ctx, dstStorage)
+			if err != nil {
+				return nil, errors.CategorizedErrorf(categories.Target, "failed to build destination database type mapping: %w", err)
+			}
+			return typeMap, nil
+		}
+	}
 	storage.IsHomo = src.IsHomo
 	if p.activationOperationID != "" && p.usesShardedDBLog() {
+		// DBLog has its own snapshot lifecycle and its planner retains this pool.
+		// Prepare codecs before creating the wrapper, as secondary parts inherit them.
+		if err := storage.PrepareTypeMapping(context.Background()); err != nil {
+			// The caller receives no storage on failure, so we must close it here.
+			storage.Close()
+			return nil, err
+		}
 		return newDBLogSnapshotStorage(storage, p, src), nil
 	}
 	return storage, nil

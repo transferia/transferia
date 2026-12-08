@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/transferia/transferia/internal/logger"
+	"github.com/transferia/transferia/pkg/abstract"
 	"github.com/transferia/transferia/pkg/providers/yt"
 	"github.com/transferia/transferia/pkg/providers/yt/cypressmeta"
 	"go.ytsaurus.tech/yt/go/guid"
@@ -103,32 +104,34 @@ func testNodeID() *ytgo.NodeID {
 func TestNewPartFromPartition(t *testing.T) {
 	nodeID := testNodeID()
 	partition := ytgo.TablePartition{
-		Cookie: []byte("cookie"),
+		Cookie: []byte{0, 1, 255, 42},
 		TableRanges: []ypath.Rich{
-			*ypath.NewRich("//tmp/t").AddRange(ypath.Interval(ypath.RowIndex(0), ypath.RowIndex(75001))),
-			*ypath.NewRich("//tmp/t").AddRange(ypath.Interval(ypath.RowIndex(75001), ypath.RowIndex(150000))),
+			*ypath.NewRich("//tmp/t").AddRange(ypath.Interval(ypath.RowIndex(7), ypath.RowIndex(75008))),
+			*ypath.NewRich("//tmp/t").AddRange(ypath.Interval(ypath.RowIndex(75008), ypath.RowIndex(150007))),
 		},
 		AggregateStatistics: ytgo.PartitionStatistics{
 			RowCount: 150000,
 		},
 	}
 
-	part, err := NewPartFromPartition("t", *nodeID, partition, ytgo.TxID{})
+	txID := ytgo.TxID(guid.New())
+	part, err := NewPartFromPartition("t", *nodeID, partition, txID)
 	require.NoError(t, err)
+	part.SetColumns([]string{"a", "b"})
 	tablePart, err := part.ToTablePart()
 	require.NoError(t, err)
-	require.Equal(t, "rows=[0:75001,75001:150000]", string(tablePart.Filter))
-	require.Equal(t, []byte("cookie"), tablePart.GetPayload())
+	require.Equal(t, "rows=[7:75008,75008:150007]", string(tablePart.Filter))
 	require.Equal(t, uint64(150000), tablePart.EtaRow)
-	require.Equal(t, uint64(0), tablePart.Offset)
+	require.Equal(t, uint64(7), tablePart.Offset)
 
-	ranges, err := FilterToRanges(tablePart.Filter)
+	// Exercise the queue conversion with binary cookie and projection.
+	transported := abstract.NewOperationTablePartFromDescription("operation", tablePart).ToTableDescription()
+	decoded, err := DecodeTablePart(*transported)
 	require.NoError(t, err)
-	require.Len(t, ranges, 2)
-	require.Equal(t, int64(0), *ranges[0].Lower.RowIndex)
-	require.Equal(t, int64(75001), *ranges[0].Upper.RowIndex)
-	require.Equal(t, int64(75001), *ranges[1].Lower.RowIndex)
-	require.Equal(t, int64(150000), *ranges[1].Upper.RowIndex)
+	require.Equal(t, part, decoded)
+	require.Equal(t, tablePart.GeneratePartID(), transported.GeneratePartID())
+	transported.SetPayload(nil)
+	require.Equal(t, tablePart.GeneratePartID(), transported.GeneratePartID(), "descriptor must not alter part identity")
 }
 
 // At the table-count limit there is exactly one budget slot per table, even
@@ -182,7 +185,7 @@ func TestBuildPartsForTableUsesComputedLimit(t *testing.T) {
 			require.Equal(t, tc.wantParts, mapping[0])
 
 			tx := &partitionOptionsTx{}
-			_, err = BuildPartsForTable(context.Background(), tx, ytgo.TxID{}, table, mapping[0], desiredSize, nil)
+			_, err = BuildPartsForTable(context.Background(), tx, ytgo.TxID{}, table, mapping[0], desiredSize, nil, nil)
 			require.NoError(t, err)
 			require.NotNil(t, tx.options)
 			require.NotNil(t, tx.options.MaxPartitionCount)

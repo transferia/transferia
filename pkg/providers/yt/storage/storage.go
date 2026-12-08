@@ -33,13 +33,13 @@ func (s *Storage) Ping() error {
 	return nil
 }
 
-func (s *Storage) TableSchema(ctx context.Context, table abstract.TableID) (*abstract.TableSchema, error) {
+func (s *Storage) TableSchema(ctx context.Context, table abstract.TableDescription) (*abstract.TableSchema, error) {
 	allTables, err := s.LoadSchema()
 	if err != nil {
 		return nil, xerrors.Errorf("unable to load schema: %w", err)
 	}
 
-	return allTables[table], nil
+	return allTables[table.ID()], nil
 }
 
 func (s *Storage) TableList(includeTableFilter abstract.IncludeTableList) (abstract.TableMap, error) {

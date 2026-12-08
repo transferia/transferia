@@ -97,7 +97,7 @@ func TestExtendedTemporalTypesSnapshot(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, tables, 1)
 			for tableID, tableInfo := range tables {
-				sch, err := src.TableSchema(ctx, tableID)
+				sch, err := src.TableSchema(ctx, abstract.TableDescriptionFromID(tableID))
 				require.NoError(t, err)
 				require.Equal(t, tableInfo.Schema.Columns(), sch.Columns())
 				require.Len(t, sch.Columns(), len(columns))

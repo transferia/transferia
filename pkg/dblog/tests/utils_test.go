@@ -92,7 +92,7 @@ func TestMakeSQLTuple(t *testing.T) {
 }
 
 func TestPKeysToStringArr(t *testing.T) {
-	arrColSchema, err := storage.TableSchema(context.TODO(), abstract.TableID{})
+	arrColSchema, err := storage.TableSchema(context.TODO(), abstract.TableDescription{})
 	require.NoError(t, err)
 
 	changeItemBuilder := changeitem.NewChangeItemsBuilder("public", "", arrColSchema)
@@ -122,7 +122,7 @@ func TestResolvePrimaryKeyColumns(t *testing.T) {
 }
 
 func TestResolveChunkMapFromArr(t *testing.T) {
-	arrColSchema, err := storage.TableSchema(context.TODO(), abstract.TableID{})
+	arrColSchema, err := storage.TableSchema(context.TODO(), abstract.TableDescription{})
 	require.NoError(t, err)
 
 	changeItemBuilder := changeitem.NewChangeItemsBuilder("public", "", arrColSchema)
@@ -244,7 +244,7 @@ func CreateMockStorage() *mockstorage.MockStorage {
 
 		return 1, nil
 	}
-	currStorage.TableSchemaF = func(ctx context.Context, table abstract.TableID) (*abstract.TableSchema, error) {
+	currStorage.TableSchemaF = func(ctx context.Context, table abstract.TableDescription) (*abstract.TableSchema, error) {
 		var arrColSchema *abstract.TableSchema
 
 		switch table.Name {

@@ -68,7 +68,7 @@ func (s *Storage) Ping() error {
 	return s.Client.Ping(context.Background(), nil)
 }
 
-func (s *Storage) TableSchema(ctx context.Context, table abstract.TableID) (*abstract.TableSchema, error) {
+func (s *Storage) TableSchema(ctx context.Context, table abstract.TableDescription) (*abstract.TableSchema, error) {
 	return DocumentSchema.Columns, nil
 }
 

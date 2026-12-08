@@ -38,6 +38,7 @@ func UpdateTransfer(ctx context.Context, cp coordinator.Coordinator, transfer mo
 		}
 		if !transfer.IncrementOnly() {
 			snapshotLoader := NewSnapshotLoader(cp, &task, &transfer, registry)
+			defer snapshotLoader.Close()
 			if err := snapshotLoader.UploadTables(ctx, tables, false); err != nil {
 				return xerrors.Errorf("failed to upload tables: %w", err)
 			}

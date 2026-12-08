@@ -92,6 +92,7 @@ func Load(t *testing.T) {
 	ctx := context.Background()
 
 	snapshotLoader := tasks.NewSnapshotLoader(coordinator.NewFakeClient(), &model.TransferOperation{}, transfer, testmetrics.EmptyRegistry())
+	defer snapshotLoader.Close()
 	err := snapshotLoader.LoadSnapshot(ctx)
 	require.NoError(t, err)
 

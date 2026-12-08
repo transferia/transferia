@@ -173,14 +173,15 @@ func (a *Storage) LoadTable(ctx context.Context, table abstract.TableDescription
 	return nil
 }
 
-func (a *Storage) TableSchema(ctx context.Context, table abstract.TableID) (*abstract.TableSchema, error) {
+func (a *Storage) TableSchema(ctx context.Context, table abstract.TableDescription) (*abstract.TableSchema, error) {
 	tables, err := a.TableList(nil)
 	if err != nil {
 		return nil, xerrors.Errorf("unable to list tables: %w", err)
 	}
-	tableInfo, ok := tables[table]
+	tableID := table.ID()
+	tableInfo, ok := tables[tableID]
 	if !ok {
-		return nil, xerrors.Errorf("table %s not found", table.String())
+		return nil, xerrors.Errorf("table %s not found", tableID.String())
 	}
 	return tableInfo.Schema, nil
 }

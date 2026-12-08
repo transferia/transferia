@@ -132,7 +132,7 @@ func ResolvePrimaryKeyColumns(
 	checkTypeCompatibility func(keyType string) TypeSupport,
 ) ([]string, error) {
 
-	schema, err := storage.TableSchema(ctx, tableID)
+	schema, err := storage.TableSchema(ctx, abstract.TableDescriptionFromID(tableID))
 	if err != nil {
 		return nil, xerrors.Errorf("unable to get table schema tableID: %s, err: %w", tableID, err)
 	}

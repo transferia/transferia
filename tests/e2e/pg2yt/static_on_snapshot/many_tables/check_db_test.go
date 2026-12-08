@@ -127,8 +127,8 @@ func checkStorages(t *testing.T, table string) {
 		storagecomparison.GetSampleableStorageByModel(t, Source),
 		storagecomparison.GetSampleableStorageByModel(t, Target.LegacyModel()), 60*time.Second))
 
-	tableID := abstract.TableID{Namespace: "", Name: table}
-	schema, err := storagecomparison.GetSampleableStorageByModel(t, Target.LegacyModel()).TableSchema(context.Background(), tableID)
+	desc := abstract.TableDescription{Name: table}
+	schema, err := storagecomparison.GetSampleableStorageByModel(t, Target.LegacyModel()).TableSchema(context.Background(), desc)
 	require.NoError(t, err)
 	require.Equal(t, 2, len(schema.ColumnNames()))
 }

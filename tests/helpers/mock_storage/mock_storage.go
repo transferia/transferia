@@ -7,7 +7,7 @@ import (
 )
 
 type MockStorage struct {
-	TableSchemaF            func(ctx context.Context, table abstract.TableID) (*abstract.TableSchema, error)
+	TableSchemaF            func(ctx context.Context, table abstract.TableDescription) (*abstract.TableSchema, error)
 	CloseF                  func()
 	PingF                   func() error
 	LoadTableF              func(ctx context.Context, table abstract.TableDescription, pusher abstract.Pusher) error
@@ -24,7 +24,7 @@ type MockStorage struct {
 	TableAccessibleF     func(table abstract.TableDescription) bool
 }
 
-func (s *MockStorage) TableSchema(ctx context.Context, table abstract.TableID) (*abstract.TableSchema, error) {
+func (s *MockStorage) TableSchema(ctx context.Context, table abstract.TableDescription) (*abstract.TableSchema, error) {
 	return s.TableSchemaF(ctx, table)
 }
 func (s *MockStorage) Close() {
@@ -69,7 +69,9 @@ func (s *MockStorage) TableAccessible(table abstract.TableDescription) bool {
 
 func NewMockStorage() *MockStorage {
 	return &MockStorage{
-		TableSchemaF:            func(ctx context.Context, table abstract.TableID) (*abstract.TableSchema, error) { return nil, nil },
+		TableSchemaF: func(ctx context.Context, table abstract.TableDescription) (*abstract.TableSchema, error) {
+			return nil, nil
+		},
 		CloseF:                  func() {},
 		PingF:                   func() error { return nil },
 		LoadTableF:              func(ctx context.Context, table abstract.TableDescription, pusher abstract.Pusher) error { return nil },

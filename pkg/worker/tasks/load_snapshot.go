@@ -54,6 +54,7 @@ type SnapshotLoader struct {
 	workerIndex       int
 
 	// Snapshot state
+	sourceStorage          abstract.Storage
 	slotKiller             abstract.SlotKiller
 	slotKillerErrorChannel <-chan error
 
@@ -64,6 +65,7 @@ type SnapshotLoader struct {
 	schemaLock  sync.Mutex
 }
 
+// NewSnapshotLoader creates a loader that the caller must Close after its work finishes.
 func NewSnapshotLoader(cp coordinator.Coordinator, operation *model.TransferOperation, transfer *model.Transfer, registry core_metrics.Registry) *SnapshotLoader {
 	return &SnapshotLoader{
 		cp:        cp,
@@ -76,6 +78,7 @@ func NewSnapshotLoader(cp coordinator.Coordinator, operation *model.TransferOper
 		parallelismParams: transfer.ParallelismParams(),
 		workerIndex:       transfer.CurrentJobIndex(),
 
+		sourceStorage:          nil,
 		slotKiller:             abstract.MakeStubSlotKiller(),
 		slotKillerErrorChannel: nil,
 
@@ -98,11 +101,34 @@ func (l *SnapshotLoader) newAsyncSink(options ...abstract.SinkOption) (abstract.
 	)
 }
 
+// Close releases the source storage owned by this loader after its consumers finish.
+func (l *SnapshotLoader) Close() {
+	if l.sourceStorage != nil {
+		l.sourceStorage.Close()
+		l.sourceStorage = nil
+	}
+}
+
+func (l *SnapshotLoader) getSourceStorage() (abstract.Storage, error) {
+	if l.sourceStorage == nil {
+		source, err := storage_factory.NewStorageForOperation(l.transfer, l.cp, l.registry, l.operation)
+		if err != nil {
+			return nil, err
+		}
+		l.sourceStorage = source
+	}
+	return l.sourceStorage, nil
+}
+
 func (l *SnapshotLoader) LoadSnapshot(ctx context.Context) error {
-	tables, err := obtainAllSrcTables(l.transfer, l.registry, l.operation)
+	tables, err := l.obtainSnapshotTables()
 	if err != nil {
 		return errors.CategorizedErrorf(categories.Source, tableListErrorText, err)
 	}
+	return l.loadSnapshot(ctx, tables)
+}
+
+func (l *SnapshotLoader) loadSnapshot(ctx context.Context, tables abstract.TableMap) error {
 	tableDescriptions := tables.ConvertToTableDescriptions()
 	l.schemaLock.Lock()
 	for tID, tInfo := range tables {
@@ -111,27 +137,20 @@ func (l *SnapshotLoader) LoadSnapshot(ctx context.Context) error {
 	l.schemaLock.Unlock()
 
 	logger.Log.Infof("storage resolved: %d tables in total", len(tables))
-	err = l.CheckIncludeDirectives(tableDescriptions, func() (abstract.Storage, error) {
-		return storage_factory.NewStorage(l.transfer, coordinator.NewFakeClient(), l.registry)
-	})
-	if err != nil {
+	if err := l.CheckIncludeDirectives(tableDescriptions, l.sourceStorage); err != nil {
 		return xerrors.Errorf("failed in accordance with configuration: %w", err)
 	}
-	if err = l.UploadTables(ctx, tableDescriptions, true); err != nil {
+	if err := l.UploadTables(ctx, tableDescriptions, true); err != nil {
 		return xerrors.Errorf("failed to upload tables: %w", err)
 	}
 	return nil
 }
 
-func (l *SnapshotLoader) CheckIncludeDirectives(tables []abstract.TableDescription, storageBuilder func() (abstract.Storage, error)) error {
-	unfulfilledIncludes := set.New[string]()
-
-	srcStorage, err := storageBuilder()
-	if err != nil {
-		return xerrors.Errorf("unable to create storage, err: %w", err)
+func (l *SnapshotLoader) CheckIncludeDirectives(tables []abstract.TableDescription, srcStorage abstract.Storage) error {
+	if srcStorage == nil {
+		return xerrors.Errorf("unable to check includes: %w", storage_factory.UnsupportedSourceErr)
 	}
-	defer srcStorage.Close()
-
+	unfulfilledIncludes := set.New[string]()
 	_, isFTL := srcStorage.(model.FilteredTableLister)
 
 	// FilteredTableLister sources validate include directives during listing
@@ -270,10 +289,9 @@ func (l *SnapshotLoader) updateIncrementalState(updateIncrementalState bool, nex
 
 func (l *SnapshotLoader) beginSnapshot(
 	ctx context.Context,
-	sourceStorage abstract.Storage,
 	tables []abstract.TableDescription,
 ) error {
-	switch specificStorage := sourceStorage.(type) {
+	switch specificStorage := l.sourceStorage.(type) {
 	case abstract.SnapshotableStorage:
 		err := specificStorage.BeginSnapshot(ctx, tables...)
 		if err != nil {
@@ -282,7 +300,9 @@ func (l *SnapshotLoader) beginSnapshot(
 	case *provider_postgres.Storage:
 		err := specificStorage.BeginPGSnapshot(ctx)
 		if err != nil {
-			// TODO: change to fatal?
+			if abstract.IsFatal(err) {
+				return err
+			}
 			logger.Log.Warn("unable to begin snapshot", log.Error(err))
 		} else {
 			logger.Log.Infof("begin postgres snapshot on lsn: %v", specificStorage.SnapshotLSN())
@@ -318,9 +338,8 @@ func (l *SnapshotLoader) beginSnapshot(
 
 func (l *SnapshotLoader) endSnapshot(
 	ctx context.Context,
-	sourceStorage abstract.Storage,
 ) error {
-	switch specificStorage := sourceStorage.(type) {
+	switch specificStorage := l.sourceStorage.(type) {
 	case abstract.SnapshotableStorage:
 		if err := specificStorage.EndSnapshot(ctx); err != nil {
 			logger.Log.Error("Failed to end snapshot", log.Error(err))
@@ -395,6 +414,9 @@ func (l *SnapshotLoader) UploadTables(ctx context.Context, tables []abstract.Tab
 	}
 
 	if l.transfer.IsSnapshotInSingleWorkerMode() || l.transfer.IsMain() {
+		if _, err := l.getSourceStorage(); err != nil {
+			return errors.CategorizedErrorf(categories.Source, resolveStorageErrorText, err)
+		}
 		if owner, ok := providers.Destination[providers.SnapshotOperationCloser](l.lgr, l.registry, l.cp, l.transfer, l.operation); ok {
 			// Service sinks close between control events. Shared snapshot resources
 			// must live until the operation's upload goroutines have finished.
@@ -426,19 +448,13 @@ func (l *SnapshotLoader) uploadSingleWorkerMode(ctx context.Context, tables []ab
 	ctx, cancelUpload := context.WithCancel(ctx)
 	defer cancelUpload()
 
-	sourceStorage, err := storage_factory.NewStorage(l.transfer, l.cp, l.registry)
-	if err != nil {
-		return errors.CategorizedErrorf(categories.Source, resolveStorageErrorText, err)
-	}
-	defer sourceStorage.Close()
-
 	if err := AddExtraTransformers(ctx, l.transfer, l.registry); err != nil {
 		return xerrors.Errorf("failed to set extra runtime transformations: %w", err)
 	}
 
-	l.endpointsPreSnapshotActions(sourceStorage)
+	l.endpointsPreSnapshotActions(l.sourceStorage)
 
-	tables, nextIncrementalState, err := l.startSnapshotIncremental(ctx, tables, updateIncrementalState, sourceStorage)
+	tables, nextIncrementalState, err := l.startSnapshotIncremental(ctx, tables, updateIncrementalState)
 	if err != nil {
 		return err
 	}
@@ -446,7 +462,7 @@ func (l *SnapshotLoader) uploadSingleWorkerMode(ctx context.Context, tables []ab
 	tppGetter, tppSetter, err := l.BuildTPP(
 		ctx,
 		logger.Log,
-		sourceStorage,
+		l.sourceStorage,
 		tables,
 		abstract.WorkerTypeSingleWorker,
 	)
@@ -456,16 +472,16 @@ func (l *SnapshotLoader) uploadSingleWorkerMode(ctx context.Context, tables []ab
 
 	metricsTracker := NewNotShardedSnapshotTableMetricsTracker(ctx, l.transfer, l.registry, tppSetter.AllPartsOrNil(), &l.progressUpdateMutex)
 
-	if err := l.sendTableControlEvent(ctx, sourceStorage, abstract.InitShardedTableLoad, tppSetter.Tables()); err != nil {
+	if err := l.sendTableControlEvent(ctx, l.sourceStorage, abstract.InitShardedTableLoad, tppSetter.Tables()); err != nil {
 		return errors.CategorizedErrorf(categories.Source, "unable to start loading tables: %w", err)
 	}
 
 	uploadGroup, uploadCtx := errgroup.WithContext(ctx)
 	uploadGroup.Go(func() error {
-		return l.DoUploadTables(uploadCtx, sourceStorage, tppGetter)
+		return l.DoUploadTables(uploadCtx, l.sourceStorage, tppGetter)
 	})
 	uploadGroup.Go(func() error {
-		return tppSetter.AsyncLoadPartsIfNeeded(uploadCtx, sourceStorage, tables, l.transfer.ID, l.operation.OperationID)
+		return tppSetter.AsyncLoadPartsIfNeeded(uploadCtx, l.sourceStorage, tables, l.transfer.ID, l.operation.OperationID)
 	})
 	var slotErr error
 	var group errgroup.Group
@@ -480,11 +496,11 @@ func (l *SnapshotLoader) uploadSingleWorkerMode(ctx context.Context, tables []ab
 		return errors.CategorizedErrorf(categories.Internal, "upload of %d tables failed: %w", len(tables), err)
 	}
 
-	if err := l.endSnapshot(ctx, sourceStorage); err != nil {
+	if err := l.endSnapshot(ctx); err != nil {
 		return errors.CategorizedErrorf(categories.Internal, "unable to end snapshot: %w", err)
 	}
 
-	if err := l.sendTableControlEvent(ctx, sourceStorage, abstract.DoneShardedTableLoad, tppSetter.Tables()); err != nil {
+	if err := l.sendTableControlEvent(ctx, l.sourceStorage, abstract.DoneShardedTableLoad, tppSetter.Tables()); err != nil {
 		return errors.CategorizedErrorf(categories.Target, "unable to finish tables loading: %w", err)
 	}
 
@@ -543,15 +559,9 @@ func (l *SnapshotLoader) uploadMain(ctx context.Context, inTables []abstract.Tab
 	ctx, cancelUpload := context.WithCancel(ctx)
 	defer cancelUpload()
 
-	sourceStorage, err := storage_factory.NewStorageForOperation(l.transfer, l.cp, l.registry, l.operation)
-	if err != nil {
-		return errors.CategorizedErrorf(categories.Source, resolveStorageErrorText, err)
-	}
-	defer sourceStorage.Close()
+	l.endpointsPreSnapshotActions(l.sourceStorage)
 
-	l.endpointsPreSnapshotActions(sourceStorage)
-
-	tables, nextIncrementalState, err := l.startSnapshotIncremental(ctx, inTables, updateIncrementalState, sourceStorage)
+	tables, nextIncrementalState, err := l.startSnapshotIncremental(ctx, inTables, updateIncrementalState)
 	if err != nil {
 		return errors.CategorizedErrorf(categories.Internal, "unable to start snapshot incremental, err: %w", err)
 	}
@@ -559,7 +569,7 @@ func (l *SnapshotLoader) uploadMain(ctx context.Context, inTables []abstract.Tab
 	_, tppSetter, err := l.BuildTPP(
 		ctx,
 		logger.Log,
-		sourceStorage,
+		l.sourceStorage,
 		tables,
 		abstract.WorkerTypeMain,
 	)
@@ -567,18 +577,18 @@ func (l *SnapshotLoader) uploadMain(ctx context.Context, inTables []abstract.Tab
 		return xerrors.Errorf("failed to create table part provider, err: %w", err)
 	}
 
-	err = l.enrichShardedState(ctx, sourceStorage, tppSetter)
+	err = l.enrichShardedState(ctx, l.sourceStorage, tppSetter)
 	if err != nil {
 		return errors.CategorizedErrorf(categories.Internal, "unable to set sharded state: %w", err)
 	}
 
 	metricsTracker := NewShardedSnapshotTableMetricsTracker(ctx, l.transfer, l.registry, l.operation.OperationID, l.cp)
 
-	if err := l.sendTableControlEvent(ctx, sourceStorage, abstract.InitShardedTableLoad, tppSetter.Tables()); err != nil {
+	if err := l.sendTableControlEvent(ctx, l.sourceStorage, abstract.InitShardedTableLoad, tppSetter.Tables()); err != nil {
 		return errors.CategorizedErrorf(categories.Target, "unable to start loading tables: %w", err)
 	}
 
-	if mainReader, ok := sourceStorage.(abstract.MainSnapshotReader); ok {
+	if mainReader, ok := l.sourceStorage.(abstract.MainSnapshotReader); ok {
 		if err := mainReader.StartMainRead(ctx, cancelUpload, tppSetter.AllPartsOrNil(), l.newAsyncSink); err != nil {
 			return errors.CategorizedErrorf(categories.Source, "unable to start main snapshot read: %w", err)
 		}
@@ -590,10 +600,10 @@ func (l *SnapshotLoader) uploadMain(ctx context.Context, inTables []abstract.Tab
 
 	uploadGroup, uploadCtx := errgroup.WithContext(ctx)
 	uploadGroup.Go(func() error {
-		return l.WaitWorkersCompleted(uploadCtx, sourceStorage, runtime.SnapshotWorkersNum())
+		return l.WaitWorkersCompleted(uploadCtx, l.sourceStorage, runtime.SnapshotWorkersNum())
 	})
 	uploadGroup.Go(func() error {
-		return tppSetter.AsyncLoadPartsIfNeeded(uploadCtx, sourceStorage, tables, l.transfer.ID, l.operation.OperationID)
+		return tppSetter.AsyncLoadPartsIfNeeded(uploadCtx, l.sourceStorage, tables, l.transfer.ID, l.operation.OperationID)
 	})
 	var slotErr error
 	var group errgroup.Group
@@ -608,11 +618,11 @@ func (l *SnapshotLoader) uploadMain(ctx context.Context, inTables []abstract.Tab
 		return errors.CategorizedErrorf(categories.Internal, "failed to upload %d tables: %w", len(tables), err)
 	}
 
-	if err := l.endSnapshot(ctx, sourceStorage); err != nil {
+	if err := l.endSnapshot(ctx); err != nil {
 		return errors.CategorizedErrorf(categories.Internal, "unable to end snapshot: %w", err)
 	}
 
-	if err := l.sendTableControlEvent(ctx, sourceStorage, abstract.DoneShardedTableLoad, tppSetter.Tables()); err != nil {
+	if err := l.sendTableControlEvent(ctx, l.sourceStorage, abstract.DoneShardedTableLoad, tppSetter.Tables()); err != nil {
 		return errors.CategorizedErrorf(categories.Target, "unable to finish tables loading: %w", err)
 	}
 
@@ -659,15 +669,13 @@ func (l *SnapshotLoader) uploadSecondary(ctx context.Context) error {
 		return xerrors.Errorf("failed to set extra runtime transformations: %w", err)
 	}
 
-	sourceStorage, err := storage_factory.NewStorageForOperation(l.transfer, l.cp, l.registry, l.operation)
-	if err != nil {
+	if _, err := l.getSourceStorage(); err != nil {
 		return errors.CategorizedErrorf(categories.Source, resolveStorageErrorText, err)
 	}
-	defer sourceStorage.Close()
 
-	l.endpointsPreSnapshotActions(sourceStorage)
+	l.endpointsPreSnapshotActions(l.sourceStorage)
 
-	if err := l.SetShardedStateToSource(sourceStorage, shardedState); err != nil {
+	if err := l.SetShardedStateToSource(l.sourceStorage, shardedState); err != nil {
 		return errors.CategorizedErrorf(categories.Internal, "can't set sharded state to storage: %w", err)
 	}
 
@@ -676,7 +684,7 @@ func (l *SnapshotLoader) uploadSecondary(ctx context.Context) error {
 	tppGetter, _, err := l.BuildTPP(
 		ctx,
 		logger.Log,
-		sourceStorage,
+		l.sourceStorage,
 		nil, // nil - bcs 'tables' needed only for setter
 		abstract.WorkerTypeSecondary,
 	)
@@ -684,7 +692,7 @@ func (l *SnapshotLoader) uploadSecondary(ctx context.Context) error {
 		return xerrors.Errorf("failed to create table part provider, err: %w", err)
 	}
 
-	if err := l.DoUploadTables(ctx, sourceStorage, tppGetter); err != nil {
+	if err := l.DoUploadTables(ctx, l.sourceStorage, tppGetter); err != nil {
 		return xerrors.Errorf("upload of tables failed on worker '%v': %w", l.workerIndex, err)
 	}
 
@@ -718,9 +726,8 @@ func (l *SnapshotLoader) startSnapshotIncremental(
 	ctx context.Context,
 	inTables []abstract.TableDescription,
 	isUpdateIncrementalState bool,
-	inSourceStorage abstract.Storage,
 ) ([]abstract.TableDescription, []abstract.IncrementalState, error) {
-	tables, nextIncrementalState, err := l.buildNextIncrementalStateEntities(ctx, inSourceStorage, inTables, isUpdateIncrementalState)
+	tables, nextIncrementalState, err := l.buildNextIncrementalStateEntities(ctx, l.sourceStorage, inTables, isUpdateIncrementalState)
 	if err != nil {
 		return nil, nil, errors.CategorizedErrorf(categories.Internal, "unable to prepare incremental state: %w", err)
 	}
@@ -761,7 +768,7 @@ func (l *SnapshotLoader) startSnapshotIncremental(
 	// Record with id=Z+1 will be lost forever
 
 	logger.Log.Info("Will begin snapshot now")
-	if err := l.beginSnapshot(ctx, inSourceStorage, tables); err != nil {
+	if err := l.beginSnapshot(ctx, tables); err != nil {
 		return nil, nil, errors.CategorizedErrorf(categories.Internal, "unable to begin snapshot: %w", err)
 	}
 	return tables, nextIncrementalState, nil
@@ -791,20 +798,18 @@ func (l *SnapshotLoader) waitForSlot(ctx context.Context, cancelUpload context.C
 	}
 }
 
-func (l *SnapshotLoader) tableSchema(ctx context.Context, table abstract.TableID, storage abstract.Storage) (*abstract.TableSchema, error) {
+func (l *SnapshotLoader) tableSchema(ctx context.Context, table abstract.TableDescription, storage abstract.Storage) (*abstract.TableSchema, error) {
 	l.schemaLock.Lock()
 	defer l.schemaLock.Unlock()
-	schema, ok := l.schemaCache[table]
-	if ok {
+	id := table.ID()
+	if schema, ok := l.schemaCache[id]; ok {
 		return schema, nil
 	}
-
 	schema, err := storage.TableSchema(ctx, table)
 	if err != nil {
-		return nil, err
+		return nil, xerrors.Errorf("unable to resolve schema for %s: %w", table.Fqtn(), err)
 	}
-
-	l.schemaCache[table] = schema
+	l.schemaCache[id] = schema
 	return schema, nil
 }
 
@@ -826,7 +831,9 @@ func (l *SnapshotLoader) sendTableControlEvent(
 
 	for _, table := range tables {
 		fqtn := table.Fqtn()
-		schema, err := l.tableSchema(ctx, table.ID(), sourceStorage)
+		// These events describe the whole table. Tables() may supply its first part,
+		// whose payload belongs only to the assigned worker and snapshot.
+		schema, err := l.tableSchema(ctx, abstract.TableDescriptionFromID(table.ID()), sourceStorage)
 		if err != nil {
 			return xerrors.Errorf("unable to get schema for table %s: %w", fqtn, err)
 		}
@@ -999,7 +1006,8 @@ func (l *SnapshotLoader) uploadTablePart(
 	state := newAsynchronousSnapshotState(currSink)
 	pusher := state.SnapshotPusher()
 	timestampTz := util.GetTimestampFromContextOrNow(ctx)
-	schema, err := l.tableSchema(ctx, *part.ToTableID(), source)
+	table := *part.ToTableDescription()
+	schema, err := l.tableSchema(ctx, table, source)
 	if err != nil {
 		return xerrors.Errorf("unable to load schema of table %s: %w", part.String(), err)
 	}
@@ -1013,12 +1021,12 @@ func (l *SnapshotLoader) uploadTablePart(
 		logPosition = *pos
 	}
 
-	initTableLoad := abstract.MakeInitTableLoad(logPosition, *part.ToTableDescription(), timestampTz, schema)
+	initTableLoad := abstract.MakeInitTableLoad(logPosition, table, timestampTz, schema)
 	if err := l.sendTablePartControlEvent(partLogger, initTableLoad, pusher, part); err != nil {
 		return errors.CategorizedErrorf(categories.Target, "unable to start loading table: %w", err)
 	}
 
-	if err := source.LoadTable(ctx, *part.ToTableDescription(), pusher); err != nil {
+	if err := source.LoadTable(ctx, table, pusher); err != nil {
 		partLogger.Error(
 			fmt.Sprintf("Failed to load table '%v' on worker %v", part, l.workerIndex),
 			log.Error(err),
@@ -1026,7 +1034,7 @@ func (l *SnapshotLoader) uploadTablePart(
 		return errors.CategorizedErrorf(categories.Source, "failed to load table '%s': %w", part, err)
 	}
 
-	doneTableLoad := abstract.MakeDoneTableLoad(logPosition, *part.ToTableDescription(), timestampTz, schema)
+	doneTableLoad := abstract.MakeDoneTableLoad(logPosition, table, timestampTz, schema)
 	if err := l.sendTablePartControlEvent(partLogger, doneTableLoad, pusher, part); err != nil {
 		return errors.CategorizedErrorf(categories.Target, "unable to finish table loading: %w", err)
 	}

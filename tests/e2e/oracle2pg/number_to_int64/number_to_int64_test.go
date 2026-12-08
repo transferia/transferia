@@ -73,7 +73,7 @@ func DefaultMapping(t *testing.T) {
 	storagecomparison.CheckRowsCount(t, &Target, "dt_test", "nums", 3)
 
 	pgStorage := storagecomparison.GetSampleableStorageByModel(t, &Target)
-	schema, err := pgStorage.TableSchema(context.Background(), *abstract.NewTableID("dt_test", "nums"))
+	schema, err := pgStorage.TableSchema(context.Background(), abstract.TableDescription{Schema: "dt_test", Name: "nums"})
 	require.NoError(t, err)
 	for _, col := range schema.Columns() {
 		if col.ColumnName == "cnt" {
@@ -96,7 +96,7 @@ func ConvertToInt64(t *testing.T) {
 	storagecomparison.CheckRowsCount(t, &Target, "dt_test", "nums", 3)
 
 	pgStorage := storagecomparison.GetSampleableStorageByModel(t, &Target)
-	schema, err := pgStorage.TableSchema(context.Background(), *abstract.NewTableID("dt_test", "nums"))
+	schema, err := pgStorage.TableSchema(context.Background(), abstract.TableDescription{Schema: "dt_test", Name: "nums"})
 	require.NoError(t, err)
 	for _, col := range schema.Columns() {
 		if col.ColumnName == "cnt" {

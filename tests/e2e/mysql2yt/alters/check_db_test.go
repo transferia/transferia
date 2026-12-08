@@ -141,6 +141,7 @@ values (1, 13, 'Reverse Engineering'),
 	require.NoError(t, err)
 
 	snapshotLoader := tasks.NewSnapshotLoader(coordinator.NewFakeClient(), &model.TransferOperation{}, transfer, testmetrics.EmptyRegistry())
+	defer snapshotLoader.Close()
 	err = snapshotLoader.LoadSnapshot(ctx)
 	require.NoError(t, err)
 

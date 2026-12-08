@@ -72,7 +72,7 @@ func ColumnDefaults(t *testing.T) {
 
 	// Phase 1: verify abstract schema carries default properties.
 	pgStorage := storagecomparison.GetSampleableStorageByModel(t, &Target)
-	schema, err := pgStorage.TableSchema(context.Background(), *abstract.NewTableID("dt_test", "defaults_test"))
+	schema, err := pgStorage.TableSchema(context.Background(), abstract.TableDescription{Schema: "dt_test", Name: "defaults_test"})
 	require.NoError(t, err)
 
 	defaultProps := map[string]string{}

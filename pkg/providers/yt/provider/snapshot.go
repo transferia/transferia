@@ -53,32 +53,21 @@ type snapshotSource struct {
 	skiffFmt    *skiff.Format
 	tableSchema *ytschema.Schema
 
-	columns []string
-
 	// synchronizeFlushBytes is the byte budget between Synchronize flushes;
 	// overridable in tests.
 	synchronizeFlushBytes int
 }
 
 // loadPart drives the whole snapshot pipeline for the assigned part:
-// resolve schema -> read SDK partition -> accumulate rows into batches ->
+// read SDK partition -> accumulate rows into batches ->
 // synchronously flush every full batch through pusher. The TableDescription
 // is supplied by the caller (source.LoadTable) so ChangeItem.{Schema, Table,
 // PartID} stay identical to what MakeInitTableLoad emits — otherwise the async
 // CH sink cannot correlate data rows with the registered part (its part map
 // is keyed by TablePartID{TableID, PartID}).
-func (s *snapshotSource) loadPart(ctx context.Context, table abstract.TableDescription, pusher abstract.Pusher) error {
+func (s *snapshotSource) loadPart(ctx context.Context, table abstract.TableDescription, tbl yt_table.YtTable, pusher abstract.Pusher) error {
 	s.lgr.Debug("Starting snapshot source")
-	// Single source-of-truth for the table schema seen at data-row time. The
-	// same helper is called by source.TableSchema and source.loadTableSchema
-	// on the init-event side, so ChangeItem.TableSchema attached to rows here
-	// cannot drift from the schema the sink received at CREATE TABLE time.
 	idxColName := s.cfg.GetRowIdxColumn()
-	tbl, err := resolveYtTable(ctx, s.yt, s.txID, s.part.NodeID(), s.part.Name(), s.columns, idxColName)
-	if err != nil {
-		return xerrors.Errorf("error loading table schema: %w", err)
-	}
-
 	ytSchema := ytSchemaForSkiff(tbl, idxColName)
 	s.tableSchema = &ytSchema
 	s.skiffFmt = buildSkiffFormat(tbl, idxColName)
@@ -191,7 +180,7 @@ func (s *snapshotSource) startReading(ctx context.Context) chan error {
 }
 
 func NewSnapshotSource(cfg provider_yt.YtSourceModel, ytc yt.Client, part *dataobjects.Part,
-	lgr log.Logger, metrics *stats.SourceStats, columns []string) *snapshotSource {
+	lgr log.Logger, metrics *stats.SourceStats) *snapshotSource {
 	return &snapshotSource{
 		cfg:         cfg,
 		yt:          ytc,
@@ -207,7 +196,6 @@ func NewSnapshotSource(cfg provider_yt.YtSourceModel, ytc yt.Client, part *datao
 		decoder:     nil,
 		skiffFmt:    nil,
 		tableSchema: nil,
-		columns:     columns,
 
 		synchronizeFlushBytes: synchronizeFlushBytes,
 	}

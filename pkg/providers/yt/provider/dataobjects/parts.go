@@ -49,7 +49,7 @@ func ComputeParts(
 		if t.NodeID != nil {
 			tableColumns = columns[*t.NodeID]
 		}
-		parts, err := BuildPartsForTable(ctx, tx, txID, t, partsMapping[i], cfg.GetDesiredPartSizeBytes(), tableColumns)
+		parts, err := BuildPartsForTable(ctx, tx, txID, t, partsMapping[i], cfg.GetDesiredPartSizeBytes(), tableColumns, tableColumns)
 		if err != nil {
 			return nil, xerrors.Errorf("unable to build parts for table '%v': %w", t.OriginalYPath(), err)
 		}
@@ -69,6 +69,7 @@ func BuildPartsForTable(
 	shardCount int,
 	desiredPartSizeBytes int64,
 	columns []string,
+	originalColumns []string,
 ) ([]abstract.TableDescription, error) {
 	if tx == nil {
 		return nil, xerrors.New("yt transaction is required to partition table")
@@ -112,6 +113,7 @@ func BuildPartsForTable(
 		if err != nil {
 			return nil, xerrors.Errorf("unable to build table part from sdk partition: %w", err)
 		}
+		part.columns = append([]string(nil), originalColumns...)
 		tablePart, err := part.ToTablePart()
 		if err != nil {
 			return nil, xerrors.Errorf("unable to convert table part: %w", err)

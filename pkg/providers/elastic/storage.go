@@ -69,7 +69,7 @@ func (s *Storage) ExactTableRowsCount(table abstract.TableID) (uint64, error) {
 	return counted.Count, nil
 }
 
-func (s *Storage) TableSchema(_ context.Context, table abstract.TableID) (*abstract.TableSchema, error) {
+func (s *Storage) TableSchema(_ context.Context, table abstract.TableDescription) (*abstract.TableSchema, error) {
 	schema, err := s.getSchema(table.Name)
 	if err != nil {
 		return nil, xerrors.Errorf("unable to get schema: %s: %w", table.Name, err)

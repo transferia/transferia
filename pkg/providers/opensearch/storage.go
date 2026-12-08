@@ -38,7 +38,7 @@ func (s *Storage) TableExists(table abstract.TableID) (bool, error) {
 	return s.elasticStorage.TableExists(table)
 }
 
-func (s *Storage) TableSchema(ctx context.Context, table abstract.TableID) (*abstract.TableSchema, error) {
+func (s *Storage) TableSchema(ctx context.Context, table abstract.TableDescription) (*abstract.TableSchema, error) {
 	return s.elasticStorage.TableSchema(ctx, table)
 }
 

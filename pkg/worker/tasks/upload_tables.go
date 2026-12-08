@@ -9,7 +9,6 @@ import (
 	"github.com/transferia/transferia/pkg/abstract"
 	"github.com/transferia/transferia/pkg/abstract/coordinator"
 	"github.com/transferia/transferia/pkg/abstract/model"
-	"github.com/transferia/transferia/pkg/storage_factory"
 	"github.com/transferia/transferia/pkg/util"
 	"go.ytsaurus.tech/library/go/core/log"
 )
@@ -18,31 +17,20 @@ type UploadSpec struct {
 	Tables []abstract.TableDescription
 }
 
-func missingTables(transfer *model.Transfer, registry core_metrics.Registry, requested []abstract.TableDescription) (result []string, err error) {
-	presentTables, err := ObtainAllSrcTables(transfer, registry)
-	if err != nil {
-		return nil, xerrors.Errorf(tableListErrorText, err)
-	}
-
-	for _, rTD := range requested {
-		if _, present := presentTables[rTD.ID()]; !present {
-			result = append(result, rTD.String())
+func missingTables(present abstract.TableMap, requested []abstract.TableDescription) []string {
+	var missing []string
+	for _, table := range requested {
+		if _, ok := present[table.ID()]; !ok {
+			missing = append(missing, table.String())
 		}
 	}
-
-	return result, nil
+	return missing
 }
 
-func inaccessibleTables(transfer *model.Transfer, registry core_metrics.Registry, requested []abstract.TableDescription) ([]string, error) {
-	srcStorage, err := storage_factory.NewStorage(transfer, coordinator.NewFakeClient(), registry)
-	if err != nil {
-		return nil, xerrors.Errorf(resolveStorageErrorText, err)
-	}
-	defer srcStorage.Close()
-
+func inaccessibleTables(requested []abstract.TableDescription, srcStorage abstract.Storage) []string {
 	accessCheckable, ok := srcStorage.(abstract.AccessCheckable)
 	if !ok {
-		return nil, nil
+		return nil
 	}
 
 	result := make([]string, 0)
@@ -52,7 +40,7 @@ func inaccessibleTables(transfer *model.Transfer, registry core_metrics.Registry
 		}
 	}
 
-	return result, nil
+	return result
 }
 
 func Upload(ctx context.Context, cp coordinator.Coordinator, transfer model.Transfer, task *model.TransferOperation, spec UploadSpec, registry core_metrics.Registry) error {
@@ -63,6 +51,7 @@ func Upload(ctx context.Context, cp coordinator.Coordinator, transfer model.Tran
 	defer rollbacks.Do()
 
 	snapshotLoader := NewSnapshotLoader(cp, task, &transfer, registry)
+	defer snapshotLoader.Close()
 	if !transfer.IsMain() {
 		if err := snapshotLoader.UploadTables(ctx, nil, false); err != nil {
 			return xerrors.Errorf("Snapshot loading failed: %w", err)
@@ -89,15 +78,15 @@ func Upload(ctx context.Context, cp coordinator.Coordinator, transfer model.Tran
 			return xerrors.Errorf("upload (v2) failed: %w", err)
 		}
 	} else {
-		if missing, err := missingTables(&transfer, registry, spec.Tables); err != nil {
+		present, err := snapshotLoader.obtainSnapshotTables()
+		if err != nil {
 			return xerrors.Errorf("Failed to check tables' presence in source (%v): %w", transfer.ID, err)
-		} else if len(missing) > 0 {
+		}
+		if missing := missingTables(present, spec.Tables); len(missing) > 0 {
 			return xerrors.Errorf("Missing tables in source (%v): %v", transfer.SrcType(), missing)
 		}
 
-		if inaccessible, err := inaccessibleTables(&transfer, registry, spec.Tables); err != nil {
-			return xerrors.Errorf("Failed to check tables' accessibility in source (%v): %w", transfer.ID, err)
-		} else if len(inaccessible) > 0 {
+		if inaccessible := inaccessibleTables(spec.Tables, snapshotLoader.sourceStorage); len(inaccessible) > 0 {
 			return xerrors.Errorf("Inaccessible tables (for which data transfer is lacking read privilege) in source (%v): %v", transfer.SrcType(), inaccessible)
 		}
 

@@ -92,6 +92,7 @@ FROM generate_series(101, 200) AS t(id);
 		dstModel.Cleanup = model.DisabledCleanup
 		tables := []abstract.TableDescription{{Name: "test_table", Schema: "public", Filter: "id >= 101 AND id <= 200"}}
 		snapshotLoader := tasks.NewSnapshotLoader(coordinator.NewStatefulFakeClient(), &model.TransferOperation{}, transfer, testmetrics.EmptyRegistry())
+		defer snapshotLoader.Close()
 		require.NoError(t, snapshotLoader.UploadTables(ctx, tables, true))
 		table, err := ytEnv.YT.ReadTable(ctx, tablePath, nil)
 		require.NoError(t, err)

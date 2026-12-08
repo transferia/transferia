@@ -14,6 +14,7 @@ import (
 	provider_postgres "github.com/transferia/transferia/pkg/providers/postgres"
 	"github.com/transferia/transferia/pkg/providers/postgres/pgrecipe"
 	"github.com/transferia/transferia/pkg/worker/tasks"
+	"github.com/transferia/transferia/tests/helpers/delivery"
 	"github.com/transferia/transferia/tests/helpers/network"
 	_ "github.com/transferia/transferia/tests/helpers/registration/postgres"
 	"github.com/transferia/transferia/tests/helpers/testmetrics"
@@ -86,7 +87,7 @@ func TestGroup(t *testing.T) {
 
 func DropAll(t *testing.T) {
 	transfer := transferhelpers.MakeTransfer(transferhelpers.TransferID, &srcAll, &dstAllR, abstract.TransferTypeSnapshotAndIncrement)
-	tables, err := tasks.ObtainAllSrcTables(transfer, testmetrics.EmptyRegistry())
+	tables, err := delivery.ObtainAllSrcTables(transfer, testmetrics.EmptyRegistry())
 	require.NoError(t, err)
 	logger.Log.Infof("got tables: %v", tables)
 
@@ -121,7 +122,7 @@ func DropAll(t *testing.T) {
 
 func DropFilter(t *testing.T) {
 	transfer := transferhelpers.MakeTransfer(transferhelpers.TransferID, &srcFilter, &dstFilterR, abstract.TransferTypeSnapshotAndIncrement)
-	tables, err := tasks.ObtainAllSrcTables(transfer, testmetrics.EmptyRegistry())
+	tables, err := delivery.ObtainAllSrcTables(transfer, testmetrics.EmptyRegistry())
 	require.NoError(t, err)
 	logger.Log.Infof("got tables: %v", tables)
 
@@ -157,7 +158,7 @@ func DropFilter(t *testing.T) {
 
 func DropAllSnapshotOnly(t *testing.T) {
 	transfer := transferhelpers.MakeTransfer(transferhelpers.TransferID, &srcAll, &dstAllSR, abstract.TransferTypeSnapshotOnly)
-	tables, err := tasks.ObtainAllSrcTables(transfer, testmetrics.EmptyRegistry())
+	tables, err := delivery.ObtainAllSrcTables(transfer, testmetrics.EmptyRegistry())
 	require.NoError(t, err)
 	logger.Log.Infof("got tables: %v", tables)
 
@@ -192,7 +193,7 @@ func DropAllSnapshotOnly(t *testing.T) {
 
 func DropNoViewAll(t *testing.T) {
 	transfer := transferhelpers.MakeTransfer(transferhelpers.TransferID, &srcNoViewAll, &dstNoViewAllR, abstract.TransferTypeSnapshotAndIncrement)
-	tables, err := tasks.ObtainAllSrcTables(transfer, testmetrics.EmptyRegistry())
+	tables, err := delivery.ObtainAllSrcTables(transfer, testmetrics.EmptyRegistry())
 	require.NoError(t, err)
 	logger.Log.Infof("got tables: %v", tables)
 
@@ -229,7 +230,7 @@ func DropNoViewAll(t *testing.T) {
 
 func DropNoViewFilter(t *testing.T) {
 	transfer := transferhelpers.MakeTransfer(transferhelpers.TransferID, &srcNoViewFilter, &dstNoViewFilterR, abstract.TransferTypeSnapshotAndIncrement)
-	tables, err := tasks.ObtainAllSrcTables(transfer, testmetrics.EmptyRegistry())
+	tables, err := delivery.ObtainAllSrcTables(transfer, testmetrics.EmptyRegistry())
 	require.NoError(t, err)
 	logger.Log.Infof("got tables: %v", tables)
 

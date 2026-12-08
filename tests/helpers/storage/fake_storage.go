@@ -16,7 +16,7 @@ func (f *FakeStorage) LoadTable(_ context.Context, _ abstract.TableDescription, 
 	_ = pusher(f.changeItems)
 	return nil
 }
-func (f *FakeStorage) TableSchema(_ context.Context, _ abstract.TableID) (*abstract.TableSchema, error) {
+func (f *FakeStorage) TableSchema(_ context.Context, _ abstract.TableDescription) (*abstract.TableSchema, error) {
 	return nil, nil
 }
 func (f *FakeStorage) TableList(_ abstract.IncludeTableList) (abstract.TableMap, error) {

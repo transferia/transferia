@@ -125,11 +125,11 @@ func (s *OracleStorage) TableList(filter abstract.IncludeTableList) (abstract.Ta
 	return out, nil
 }
 
-func (s *OracleStorage) TableSchema(ctx context.Context, table abstract.TableID) (*abstract.TableSchema, error) {
+func (s *OracleStorage) TableSchema(ctx context.Context, table abstract.TableDescription) (*abstract.TableSchema, error) {
 	if err := s.ensureInit(); err != nil {
 		return nil, xerrors.Errorf("init: %w", err)
 	}
-	ot, err := s.oracleTableByID(table)
+	ot, err := s.oracleTableByID(table.ID())
 	if err != nil {
 		return nil, xerrors.Errorf("find table: %w", err)
 	}

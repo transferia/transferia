@@ -210,8 +210,8 @@ func (s *Storage) getSnapshotQueryable(ctx context.Context) (Queryable, *util.Ro
 	}
 }
 
-func (s *Storage) TableSchema(ctx context.Context, table abstract.TableID) (*abstract.TableSchema, error) {
-	return s.fqtnSchema[table], nil
+func (s *Storage) TableSchema(ctx context.Context, table abstract.TableDescription) (*abstract.TableSchema, error) {
+	return s.fqtnSchema[table.ID()], nil
 }
 
 func (s *Storage) Position(ctx context.Context) (*abstract.LogPosition, error) {

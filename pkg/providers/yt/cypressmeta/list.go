@@ -2,6 +2,7 @@ package cypressmeta
 
 import (
 	"context"
+	"slices"
 
 	"github.com/dustin/go-humanize"
 	"github.com/transferia/transferia/library/go/core/xerrors"
@@ -14,12 +15,24 @@ import (
 
 // TODO: look at go.ytsaurus.tech/yt/go/ytwalk, maybe replace/use
 
-var getAttrList = []string{"type", "path", "row_count", "data_weight", "content_revision", "dynamic", "schema", "pivot_keys"}
-var linkResolveAttrList = []string{"type", "path", "row_count", "data_weight", "content_revision", "dynamic", "schema", "pivot_keys", "target_path"}
+var snapshotAttributes = []string{"type", "path", "row_count", "data_weight", "content_revision", "dynamic"}
+var copyAttributes = append(slices.Clone(snapshotAttributes), "schema", "pivot_keys")
 var dirLikeNodeTypes = set.New(yt.NodeMap, yt.NodePortalEntrance, yt.NodePortalExit)
 
-// ListNodes recursively lists nodes of given types under the given paths
+// ListNodes recursively lists nodes of the given types, including the schema
+// and pivot keys needed to copy them.
 func ListNodes(ctx context.Context, y yt.CypressClient, cluster string, paths []string, types []yt.NodeType, skipLinkFollowing bool, logger log.Logger) (YtNodes, error) {
+	return listNodes(ctx, y, cluster, paths, types, skipLinkFollowing, copyAttributes, logger)
+}
+
+// ListSnapshotTables discovers tables before locking; their snapshot schema
+// is read separately from the locked node.
+func ListSnapshotTables(ctx context.Context, y yt.CypressClient, cluster string, paths []string, logger log.Logger) (YtNodes, error) {
+	return listNodes(ctx, y, cluster, paths, []yt.NodeType{yt.NodeTable}, false, snapshotAttributes, logger)
+}
+
+func listNodes(ctx context.Context, y yt.CypressClient, cluster string, paths []string, types []yt.NodeType, skipLinkFollowing bool, attributes []string, logger log.Logger) (YtNodes, error) {
+	linkAttributes := append(slices.Clone(attributes), "target_path")
 	logger.Debug("Getting list of nodes")
 	var result YtNodes
 
@@ -42,7 +55,7 @@ func ListNodes(ctx context.Context, y yt.CypressClient, cluster string, paths []
 			Schema          interface{} `yson:"schema,attr"`
 			PivotKeys       interface{} `yson:"pivot_keys,attr"`
 		}
-		opts := yt.ListNodeOptions{Attributes: getAttrList}
+		opts := yt.ListNodeOptions{Attributes: attributes}
 		if err := y.ListNode(ctx, ypath.NewRich(dirPath), &outNodes, &opts); err != nil {
 			return xerrors.Errorf("cannot list node %s: %v", dirPath, err)
 		}
@@ -69,7 +82,7 @@ func ListNodes(ctx context.Context, y yt.CypressClient, cluster string, paths []
 					Schema          interface{} `yson:"schema,attr"`
 					PivotKeys       interface{} `yson:"pivot_keys,attr"`
 				}
-				resolveOpts := yt.GetNodeOptions{Attributes: linkResolveAttrList}
+				resolveOpts := yt.GetNodeOptions{Attributes: linkAttributes}
 				if err := y.GetNode(ctx, ypath.NewRich(linkPath), &resolved, &resolveOpts); err != nil {
 					if yterrors.ContainsResolveError(err) {
 						logger.Warnf("Skipping broken link %s: %v", linkPath, err)
@@ -113,7 +126,7 @@ func ListNodes(ctx context.Context, y yt.CypressClient, cluster string, paths []
 			Schema          interface{} `yson:"schema,attr"`
 			PivotKeys       interface{} `yson:"pivot_keys,attr"`
 		}
-		opts := yt.GetNodeOptions{Attributes: getAttrList}
+		opts := yt.GetNodeOptions{Attributes: attributes}
 		if err := y.GetNode(ctx, yp, &attrs, &opts); err != nil {
 			return nil, xerrors.Errorf("cannot get yt node %s: %w", p, err)
 		}

@@ -124,7 +124,7 @@ func (s *Storage) Ping() error {
 	return storage.Ping()
 }
 
-func (s *Storage) TableSchema(ctx context.Context, table abstract.TableID) (*abstract.TableSchema, error) {
+func (s *Storage) TableSchema(ctx context.Context, table abstract.TableDescription) (*abstract.TableSchema, error) {
 	storage, err := s.PGStorage(ctx, Coordinator())
 	if err != nil {
 		return nil, xerrors.Errorf("failed to connect to Greenplum %s: %w", Coordinator().String(), err)
@@ -509,7 +509,12 @@ func (s *Storage) WorkersCount() int {
 }
 
 func (s *Storage) SetWorkersCount(count int) {
+	s.postgreses.mutex.Lock()
+	defer s.postgreses.mutex.Unlock()
 	s.workersCount = count
+	for _, pg := range s.postgreses.storages {
+		pg.Flavour = s.newFlavor(s, pg)
+	}
 }
 
 func GreenplumAPIHAPairFromGpHAP(hap *GpHAP) *GreenplumHAPair {

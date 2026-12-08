@@ -80,7 +80,7 @@ func (s *Storage) LoadTable(ctx context.Context, table abstract.TableDescription
 	return nil
 }
 
-func (s *Storage) TableSchema(ctx context.Context, table abstract.TableID) (*abstract.TableSchema, error) {
+func (s *Storage) TableSchema(ctx context.Context, table abstract.TableDescription) (*abstract.TableSchema, error) {
 	if s.SampleType == userActivitiesSampleType {
 		return userActivitiesColumnSchema, nil
 	}

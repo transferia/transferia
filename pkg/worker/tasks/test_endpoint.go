@@ -115,19 +115,24 @@ func (s *sampleCollector) Push(items []abstract.ChangeItem) error {
 
 func SniffSnapshotData(ctx context.Context, tr *abstract.TestResult, transfer *model.Transfer) *abstract.TestResult {
 	metrics := solomon.NewRegistry(solomon.NewRegistryOpts())
-	tables, err := ObtainAllSrcTables(transfer, metrics)
+	sourceStorage, err := storage_factory.NewStorage(transfer, coordinator.NewFakeClient(), metrics)
+	if err != nil {
+		return tr.NotOk(ConfigCheckType, errors.CategorizedErrorf(categories.Source, resolveStorageErrorText, err))
+	}
+	defer sourceStorage.Close()
+	tables, err := ListSourceTables(sourceStorage, transfer)
 	if err != nil {
 		return tr.NotOk(LoadTablesCheckType, errors.CategorizedErrorf(categories.Source, "unable to load table list: %w", err))
 	}
 	tr.Ok(LoadTablesCheckType)
 
-	sourceStorage, err := storage_factory.NewStorage(transfer, coordinator.NewFakeClient(), metrics)
-	if err != nil {
-		return tr.NotOk(ConfigCheckType, errors.CategorizedErrorf(categories.Source, resolveStorageErrorText, err))
+	if pgStorage, ok := sourceStorage.(*provider_postgres.Storage); ok {
+		if err := pgStorage.PrepareTypeMapping(ctx); err != nil {
+			return tr.NotOk(ConfigCheckType, xerrors.Errorf("unable to prepare PostgreSQL type mapping: %w", err))
+		}
 	}
 	tr.Ok(ConfigCheckType)
 	tr.Preview = map[abstract.TableID][]abstract.ChangeItem{}
-	defer sourceStorage.Close()
 	var errs []error
 	previewSchemas := abstract.TableMap{}
 	for table := range tables {
@@ -175,7 +180,7 @@ func SniffSnapshotData(ctx context.Context, tr *abstract.TestResult, transfer *m
 		}
 		for tid, items := range collector.res {
 			if len(items) == 0 {
-				schema, err := sourceStorage.TableSchema(ctx, tid)
+				schema, err := sourceStorage.TableSchema(ctx, abstract.TableDescriptionFromID(tid))
 				if err != nil {
 					return tr.NotOk(LoadSampleCheckType, xerrors.Errorf("unable to load: %s schema: %w", tid.Fqtn(), err))
 				}

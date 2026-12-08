@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"strings"
 	"testing"
 	"time"
 
@@ -52,7 +53,7 @@ func writeTable(t *testing.T, ctx context.Context, client yt.Client, tablePath y
 	require.Len(t, actualSchema.Columns, len(schema.Columns))
 }
 
-func readBucket(t *testing.T, ctx context.Context, target *s3_model.S3Destination, skippedTableNames []string) map[string]int64 {
+func newS3Client(t *testing.T, target *s3_model.S3Destination) *aws_s3.S3 {
 	t.Helper()
 	sess, err := session.NewSession(&aws.Config{
 		Endpoint:         aws.String(target.Endpoint),
@@ -61,17 +62,30 @@ func readBucket(t *testing.T, ctx context.Context, target *s3_model.S3Destinatio
 		Credentials:      credentials.NewStaticCredentials(target.AccessKey, target.Secret, ""),
 	})
 	require.NoError(t, err)
-	client := aws_s3.New(sess)
+	return aws_s3.New(sess)
+}
+
+func readBucket(t *testing.T, ctx context.Context, target *s3_model.S3Destination, skippedTableNames []string, preservedObjects map[string]string, deletedKeys []string) map[string]int64 {
+	t.Helper()
+	client := newS3Client(t, target)
 	rows := make(map[string]int64)
-	err = client.ListObjectsPagesWithContext(ctx, &aws_s3.ListObjectsInput{Bucket: aws.String(target.Bucket)}, func(page *aws_s3.ListObjectsOutput, lastPage bool) bool {
+	seenPreserved := make(map[string]string)
+	err := client.ListObjectsPagesWithContext(ctx, &aws_s3.ListObjectsInput{Bucket: aws.String(target.Bucket)}, func(page *aws_s3.ListObjectsOutput, lastPage bool) bool {
 		for _, object := range page.Contents {
-			for _, skipped := range skippedTableNames {
-				require.NotContains(t, *object.Key, skipped, "skipped tables must not produce S3 objects")
-			}
+			require.NotContains(t, deletedKeys, *object.Key, "DROP must remove old objects of transferred tables")
 			result, err := client.GetObjectWithContext(ctx, &aws_s3.GetObjectInput{Bucket: aws.String(target.Bucket), Key: object.Key})
 			require.NoError(t, err)
 			func() {
 				defer func() { require.NoError(t, result.Body.Close()) }()
+				if _, preserved := preservedObjects[*object.Key]; preserved {
+					body, err := io.ReadAll(result.Body)
+					require.NoError(t, err)
+					seenPreserved[*object.Key] = string(body)
+					return
+				}
+				for _, skipped := range skippedTableNames {
+					require.NotContains(t, *object.Key, skipped, "skipped tables must not produce new S3 objects")
+				}
 				decoder := json.NewDecoder(result.Body)
 				decoder.DisallowUnknownFields()
 				for {
@@ -93,6 +107,7 @@ func readBucket(t *testing.T, ctx context.Context, target *s3_model.S3Destinatio
 		return true
 	})
 	require.NoError(t, err)
+	require.Equal(t, preservedObjects, seenPreserved, "DROP must preserve every existing object of skipped tables byte for byte")
 	return rows
 }
 
@@ -147,9 +162,33 @@ func TestSkipTablesWithUnsupportedSchema(t *testing.T) {
 		DesiredPartSizeBytes: 128 * 1024,
 	}
 	target := s3recipe.PrepareS3(t, "tm-10763-skip", model.ParsingFormatJSON, s3_model.NoEncoding)
+	target.Cleanup = model.Drop
+	s3Client := newS3Client(t, target)
+	preservedObjects := make(map[string]string)
+	var deletedKeys []string
+	// Match the destination's layout and filename format for every table, so
+	// preservation depends on the YT schema filter rather than an unrelated key.
+	previousExportPrefix := time.Date(2024, time.January, 2, 0, 0, 0, 0, time.UTC).Format(target.Layout)
+	for _, table := range append([]string{"big", "small"}, skippedTableNames...) {
+		for part := 0; part < 2; part++ {
+			key := path.Join(previousExportPrefix, table, fmt.Sprintf("part-1-deadbeef.%05d.json", part))
+			body := fmt.Sprintf("{\"previous_export\":%q,\"part\":%d}\n", table, part)
+			_, err := s3Client.PutObjectWithContext(ctx, &aws_s3.PutObjectInput{
+				Bucket: aws.String(target.Bucket),
+				Key:    aws.String(key),
+				Body:   strings.NewReader(body),
+			})
+			require.NoError(t, err)
+			if table == "big" || table == "small" {
+				deletedKeys = append(deletedKeys, key)
+			} else {
+				preservedObjects[key] = body
+			}
+		}
+	}
 	transfer := transferhelpers.WithLocalRuntime(
 		transferhelpers.MakeTransfer(transferhelpers.GenerateTransferID(t.Name()), source, target, abstract.TransferTypeSnapshotOnly),
-		2, 1,
+		2, 2,
 	)
 	cp := coordinator.NewStatefulFakeClient()
 	worker, err := delivery.ActivateShardedWithCP(ctx, cp, nil, transfer, testmetrics.EmptyRegistry())
@@ -167,7 +206,7 @@ func TestSkipTablesWithUnsupportedSchema(t *testing.T) {
 		}
 	}
 	require.Greater(t, bigParts, 1, "the fixture must exercise partitioned reads")
-	rows := readBucket(t, ctx, target, skippedTableNames)
+	rows := readBucket(t, ctx, target, skippedTableNames, preservedObjects, deletedKeys)
 	require.Len(t, rows, bigRows+2)
 	for i := 0; i < bigRows; i++ {
 		key := fmt.Sprintf("big:%d", i)

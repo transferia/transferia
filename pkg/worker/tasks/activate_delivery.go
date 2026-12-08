@@ -33,6 +33,7 @@ func ActivateDelivery(ctx context.Context, task *model.TransferOperation, cp coo
 	}
 
 	snapshotLoader := NewSnapshotLoader(cp, operation, &transfer, registry)
+	defer snapshotLoader.Close()
 
 	if !transfer.IsMain() {
 		rollbacks.Cancel()
@@ -96,7 +97,7 @@ func ActivateDelivery(ctx context.Context, task *model.TransferOperation, cp coo
 		return nil
 	}
 
-	tables, err := obtainAllSrcTables(&transfer, registry, operation)
+	tables, err := snapshotLoader.obtainSnapshotTables()
 	if !xerrors.Is(err, storage_factory.UnsupportedSourceErr) {
 		if err != nil {
 			return errors.CategorizedErrorf(categories.Source, "Cannot retrieve table information from the source database: %w", err)
@@ -146,9 +147,7 @@ func ActivateDelivery(ctx context.Context, task *model.TransferOperation, cp coo
 				return snapshotLoader.UploadTables(ctx, tables.ConvertToTableDescriptions(), true)
 			},
 			CheckIncludes: func(tables abstract.TableMap) error {
-				return snapshotLoader.CheckIncludeDirectives(tables.ConvertToTableDescriptions(), func() (abstract.Storage, error) {
-					return storage_factory.NewStorageForOperation(snapshotLoader.transfer, coordinator.NewFakeClient(), registry, snapshotLoader.operation)
-				})
+				return snapshotLoader.CheckIncludeDirectives(tables.ConvertToTableDescriptions(), snapshotLoader.sourceStorage)
 			},
 			Rollbacks: &rollbacks,
 		}); err != nil {
@@ -165,17 +164,22 @@ func ActivateDelivery(ctx context.Context, task *model.TransferOperation, cp coo
 	return nil
 }
 
-// ObtainAllSrcTables uses a temporary Storage for transfer source to obtain a list of tables
-func ObtainAllSrcTables(transfer *model.Transfer, registry core_metrics.Registry) (abstract.TableMap, error) {
-	return obtainAllSrcTables(transfer, registry, nil)
-}
-
-func obtainAllSrcTables(transfer *model.Transfer, registry core_metrics.Registry, operation *model.TransferOperation) (abstract.TableMap, error) {
-	srcStorage, err := storage_factory.NewStorageForOperation(transfer, coordinator.NewFakeClient(), registry, operation)
+// obtainSnapshotTables keeps the source open for listing and snapshot upload.
+// The caller releases it through Close after all consumers finish.
+func (l *SnapshotLoader) obtainSnapshotTables() (abstract.TableMap, error) {
+	source, err := l.getSourceStorage()
 	if err != nil {
 		return nil, xerrors.Errorf(resolveStorageErrorText, err)
 	}
-	defer srcStorage.Close()
+	tables, err := ListSourceTables(source, l.transfer)
+	if err != nil {
+		return nil, xerrors.Errorf("unable to discover tables in the primary snapshot: %w", err)
+	}
+	return tables, nil
+}
+
+// ListSourceTables lists and filters source tables without closing the supplied storage.
+func ListSourceTables(srcStorage abstract.Storage, transfer *model.Transfer) (abstract.TableMap, error) {
 	result, err := model.FilteredTableList(srcStorage, transfer)
 	if err != nil {
 		return nil, xerrors.Errorf("failed to list and filter tables in source: %w", err)

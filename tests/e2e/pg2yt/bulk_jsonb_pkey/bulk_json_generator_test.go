@@ -263,6 +263,7 @@ func testFactoryPumpDatabaseToYt(ytDest yt_provider.YtDestinationModel, table st
 
 		logger.Log.Info("Load snapshot", log.String("table", table), log.Any("tablePath", tablePath))
 		snapshotLoader := tasks.NewSnapshotLoader(coordinator.NewFakeClient(), &model.TransferOperation{}, transfer, testmetrics.EmptyRegistry())
+		defer snapshotLoader.Close()
 		err = snapshotLoader.LoadSnapshot(ctx)
 		require.NoError(t, err)
 

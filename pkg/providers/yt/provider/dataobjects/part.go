@@ -1,6 +1,7 @@
 package dataobjects
 
 import (
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -18,6 +19,7 @@ type Part struct {
 	rowCount uint64
 	txID     yt.TxID
 	cookie   []byte
+	columns  []string
 }
 
 func (p *Part) Name() string {
@@ -29,15 +31,7 @@ func (p *Part) FullName() string {
 }
 
 func (p *Part) ToOldTableDescription() (*abstract.TableDescription, error) {
-	tableDescription := &abstract.TableDescription{
-		Name:   p.Name(),
-		Schema: "",
-		Filter: rangesToFilter(p.ranges),
-		EtaRow: p.rowCount,
-		Offset: p.LowerBound(),
-	}
-	tableDescription.SetPayload(append([]byte(nil), p.cookie...))
-	return tableDescription, nil
+	return p.ToTablePart()
 }
 
 func (p *Part) LowerBound() uint64 {
@@ -82,7 +76,30 @@ func (p *Part) Cookie() []byte {
 	return append([]byte(nil), p.cookie...)
 }
 
+func (p *Part) SetColumns(columns []string) {
+	p.columns = append([]string(nil), columns...)
+}
+
+func (p *Part) Columns() []string {
+	return append([]string(nil), p.columns...)
+}
+
 func (p *Part) ToTablePart() (*abstract.TableDescription, error) {
+	if p.nodeID == (yt.NodeID{}) || p.txID == (yt.TxID{}) {
+		return nil, xerrors.New("YT part requires nonempty node and snapshot transaction ids")
+	}
+	if len(p.cookie) == 0 {
+		return nil, xerrors.New("YT part requires a partition cookie")
+	}
+	payload, err := json.Marshal(partDescriptor{
+		NodeID:  p.nodeID,
+		TxID:    p.txID,
+		Columns: p.columns,
+		Cookie:  p.cookie,
+	})
+	if err != nil {
+		return nil, xerrors.Errorf("unable to encode YT part descriptor: %w", err)
+	}
 	tableDescription := &abstract.TableDescription{
 		Name:   p.Name(),
 		Schema: "",
@@ -90,7 +107,7 @@ func (p *Part) ToTablePart() (*abstract.TableDescription, error) {
 		EtaRow: p.rowCount,
 		Offset: p.LowerBound(),
 	}
-	tableDescription.SetPayload(append([]byte(nil), p.cookie...))
+	tableDescription.SetPayload(payload)
 	return tableDescription, nil
 }
 
@@ -102,15 +119,8 @@ func NewPart(name string, nodeID yt.NodeID, ranges []ypath.Range, rowCount uint6
 		rowCount: rowCount,
 		txID:     txID,
 		cookie:   append([]byte(nil), cookie...),
+		columns:  nil,
 	}
-}
-
-func NewPartFromTableDescription(name string, nodeID yt.NodeID, table abstract.TableDescription, txID yt.TxID) (*Part, error) {
-	ranges, err := FilterToRanges(table.Filter)
-	if err != nil {
-		return nil, xerrors.Errorf("unable to parse table part ranges from filter %q: %w", table.Filter, err)
-	}
-	return NewPart(name, nodeID, ranges, table.EtaRow, table.GetPayload(), txID), nil
 }
 
 func NewPartFromPartition(name string, nodeID yt.NodeID, partition yt.TablePartition, txID yt.TxID) (*Part, error) {

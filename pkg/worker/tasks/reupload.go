@@ -7,7 +7,6 @@ import (
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/pkg/abstract/coordinator"
 	"github.com/transferia/transferia/pkg/abstract/model"
-	"github.com/transferia/transferia/pkg/storage_factory"
 )
 
 func checkReuploadAllowed(src model.Source) error {
@@ -19,6 +18,7 @@ func checkReuploadAllowed(src model.Source) error {
 
 func Reupload(ctx context.Context, cp coordinator.Coordinator, transfer model.Transfer, task model.TransferOperation, registry core_metrics.Registry) error {
 	snapshotLoader := NewSnapshotLoader(cp, &task, &transfer, registry)
+	defer snapshotLoader.Close()
 	if !transfer.IsMain() {
 		if err := snapshotLoader.UploadTables(ctx, nil, false); err != nil {
 			return xerrors.Errorf("Snapshot loading failed: %w", err)
@@ -49,19 +49,16 @@ func Reupload(ctx context.Context, cp coordinator.Coordinator, transfer model.Tr
 			return xerrors.Errorf("upload (v2) failed: %w", err)
 		}
 	} else {
+		tables, err := snapshotLoader.obtainSnapshotTables()
+		if err != nil {
+			return xerrors.Errorf(tableListErrorText, err)
+		}
 		if transfer.Dst.CleanupMode() != model.DisabledCleanup {
-			tables, err := ObtainAllSrcTables(&transfer, registry)
-			if err != nil {
-				if !xerrors.Is(err, storage_factory.UnsupportedSourceErr) {
-					return xerrors.Errorf(tableListErrorText, err)
-				}
-			}
-
 			if err := snapshotLoader.CleanupSinker(tables); err != nil {
 				return xerrors.Errorf("cleanup failed: %w", err)
 			}
 		}
-		if err := snapshotLoader.LoadSnapshot(ctx); err != nil {
+		if err := snapshotLoader.loadSnapshot(ctx, tables); err != nil {
 			return xerrors.Errorf("Failed to execute LoadSnapshot: %w", err)
 		}
 	}
