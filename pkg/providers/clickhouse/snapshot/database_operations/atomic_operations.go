@@ -97,8 +97,11 @@ func (d *atomicOperations) buildShardCandidatesOnce(ctx context.Context, tableSt
 	if err := d.tableCommands.executeOwnedTableCommand(ctx, assemblyTable, assemblyDDL); err != nil {
 		return xerrors.Errorf("buildShardCandidatesOnce: %w", err)
 	}
-	if err := d.tableCommands.stopPrivateTableMerges(ctx, assemblyTable); err != nil {
-		return xerrors.Errorf("stop assembly merges: %w", err)
+	pauseMerges := privateTablesNeedMergePause(assemblyEngine)
+	if pauseMerges {
+		if err := d.tableCommands.stopPrivateTableMerges(ctx, assemblyTable); err != nil {
+			return xerrors.Errorf("stop assembly merges: %w", err)
+		}
 	}
 	var expectedShardRowCount uint64
 	if d.cleanupPolicy == model.DisabledCleanup {
@@ -208,11 +211,13 @@ func (d *atomicOperations) buildShardCandidatesOnce(ctx context.Context, tableSt
 		} else {
 			return xerrors.New("candidate table already exists with an unexpected UUID")
 		}
-		if err := d.tableCommands.stopPrivateTableMerges(ctx, candidateTable); err != nil {
-			if !d.tableCommands.checkpointFailed() && d.canSkipHost(ctx, nodeState.HostName, err) {
-				continue
+		if pauseMerges {
+			if err := d.tableCommands.stopPrivateTableMerges(ctx, candidateTable); err != nil {
+				if !d.tableCommands.checkpointFailed() && d.canSkipHost(ctx, nodeState.HostName, err) {
+					continue
+				}
+				return xerrors.Errorf("stop candidate merges: %w", err)
 			}
-			return xerrors.Errorf("stop candidate merges: %w", err)
 		}
 		*candidates = append(*candidates, ch_eo_common.NewCandidate(nodeState.HostName, shardIndex, *candidateTable, expectedShardRowCount))
 		if nodeState.HostName == assemblyHostName {
@@ -239,7 +244,7 @@ func (d *atomicOperations) buildShardCandidatesOnce(ctx context.Context, tableSt
 	verifiedCandidates := make([]ch_eo_common.NodeState, 0, len(*candidates))
 	for _, nodeState := range *candidates {
 		if tableState.UseReplicatedTableEngine {
-			if err := d.tableCommands.executeCommandOverHTTP(ctx, nodeState.HostName, "SYSTEM SYNC REPLICA "+d.tableCommands.tablesClient.QualifiedTableName(nodeState.CandidateTable.TableName), nil); err != nil {
+			if err := d.tablesClient.SyncReplicaData(ctx, nodeState.HostName, nodeState.CandidateTable.TableName); err != nil {
 				if d.canSkipHost(ctx, nodeState.HostName, err) {
 					continue
 				}
@@ -257,6 +262,10 @@ func (d *atomicOperations) buildShardCandidatesOnce(ctx context.Context, tableSt
 	}
 	if len(verifiedCandidates) == 0 {
 		return xerrors.Errorf("no verified candidate on shard %d", shardIndex)
+	}
+	if !pauseMerges {
+		*candidates = verifiedCandidates
+		return nil
 	}
 	var releasedCandidates []ch_eo_common.NodeState
 	for _, nodeState := range verifiedCandidates {

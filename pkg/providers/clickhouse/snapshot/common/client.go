@@ -44,11 +44,63 @@ func NewClient(dstConfig *clickhouse_model.ChDestination, logger log.Logger, nod
 }
 
 const (
+	syntaxErrorCode     = 62
 	unknownSettingCode  = 115
 	timeoutExceededCode = 159
 	sessionNotFoundCode = 372
 	sessionLockedCode   = 373
 )
+
+// SyncReplicaData waits for delivery of parts. A private candidate can have a
+// queued MERGE_PARTS that we deliberately keep paused until its count is verified.
+func (s *Client) SyncReplicaData(ctx context.Context, hostName string, tableName string) error {
+	statement := "SYSTEM SYNC REPLICA " + s.QualifiedTableName(tableName) + " LIGHTWEIGHT"
+	err := s.ExecuteCommandOverHTTP(ctx, hostName, statement, nil)
+	if err == nil {
+		return nil
+	}
+	var exception *clickhouse_go.Exception
+	if !xerrors.As(err, &exception) || exception.Code != syntaxErrorCode {
+		return xerrors.Errorf("synchronize data on %s/%s: %w", hostName, tableName, err)
+	}
+	// Older ClickHouse versions do not parse LIGHTWEIGHT.
+	return s.syncReplicaDataLegacy(ctx, hostName, tableName)
+}
+
+func (s *Client) syncReplicaDataLegacy(ctx context.Context, hostName string, tableName string) error {
+	statement := "SYSTEM SYNC REPLICA " + s.QualifiedTableName(tableName)
+	err := s.RetrySafeQuery(ctx, hostName, func() error {
+		return s.executeCommandOverHTTPOnce(ctx, hostName, statement, url.Values{"receive_timeout": {"2"}})
+	})
+	if err == nil {
+		return nil
+	}
+	// ClickHouse pulls the Keeper log into this replica's queue before it
+	// starts this timed wait. Only this specific timeout establishes that fence.
+	if !replicaQueueWaitTimedOut(err, "SYNC REPLICA ") {
+		return xerrors.Errorf("synchronize replica %s/%s: %w", hostName, tableName, err)
+	}
+	for {
+		var pending uint64
+		// These are the data-changing entries waited on by ClickHouse LIGHTWEIGHT.
+		err := s.ReadRow(ctx, hostName, "SELECT count() FROM system.replication_queue WHERE database = ? AND table = ? AND type IN ('GET_PART', 'ATTACH_PART', 'DROP_RANGE', 'REPLACE_RANGE', 'DROP_PART')", []any{s.dstConfig.Database, tableName}, &pending)
+		if err != nil {
+			return xerrors.Errorf("read replication queue on %s/%s: %w", hostName, tableName, err)
+		}
+		if pending == 0 {
+			return nil
+		}
+		if err := WaitOrCancel(ctx, time.Second); err != nil {
+			return xerrors.Errorf("wait for %d replication entries on %s/%s: %w", pending, hostName, tableName, err)
+		}
+	}
+}
+
+func replicaQueueWaitTimedOut(err error, command string) bool {
+	var exception *clickhouse_go.Exception
+	return xerrors.As(err, &exception) && exception.Code == timeoutExceededCode &&
+		strings.Contains(exception.Message, command) && strings.Contains(exception.Message, "command timed out")
+}
 
 func (s *Client) ExecuteCommandOverHTTP(ctx context.Context, hostName string, sqlStatement string, httpParams url.Values) error {
 	if httpParams.Get("query_id") == "" {

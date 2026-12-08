@@ -51,6 +51,43 @@ func newNativeMergeIntegrationWorker(test *testing.T, source *Sink) *Sink {
 	return worker
 }
 
+func TestIntegrationReplicaDataWithQueuedMerge(test *testing.T) {
+	if os.Getenv("DT_SNAPSHOT_REPLICATED_DATABASE_TEST") != "1" {
+		test.Skip("requires ClickHouse Keeper")
+	}
+	sink := newIntegrationSink(test, model.DisabledCleanup, true)
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	node := sink.tablesClient.NodesByShard()[0][0]
+	table := sink.tablesClient.QualifiedTableName("t")
+	for _, query := range []string{
+		"CREATE TABLE " + table + " (id UInt64, version UInt64) ENGINE = ReplicatedReplacingMergeTree('/snapshot_test/" + sink.dstConfig.Database + "', 'r1', version) ORDER BY id",
+		"SYSTEM STOP MERGES " + table,
+		"INSERT INTO " + table + " VALUES (1,1)",
+		"INSERT INTO " + table + " VALUES (1,2)",
+		"OPTIMIZE TABLE " + table + " FINAL SETTINGS replication_alter_partitions_sync=0",
+	} {
+		_, err := node.DB.ExecContext(ctx, query)
+		require.NoError(test, err)
+	}
+	require.Eventually(test, func() bool {
+		var pending uint64
+		err := node.DB.QueryRowContext(ctx, "SELECT count() FROM system.replication_queue WHERE database = ? AND table = 't' AND type = 'MERGE_PARTS'", sink.dstConfig.Database).Scan(&pending)
+		return err == nil && pending > 0
+	}, 5*time.Second, 50*time.Millisecond)
+
+	fullSyncCtx := clickhouse_go.Context(ctx, clickhouse_go.WithSettings(clickhouse_go.Settings{"receive_timeout": 1}))
+	_, err := node.DB.ExecContext(fullSyncCtx, "SYSTEM SYNC REPLICA "+table)
+	var timeout *clickhouse_go.Exception
+	require.ErrorAs(test, err, &timeout)
+	require.EqualValues(test, 159, timeout.Code)
+	require.Contains(test, timeout.Message, "command timed out")
+	require.NoError(test, sink.tablesClient.SyncReplicaData(ctx, node.Host.Name, "t"))
+	rows, err := sink.tablesClient.CountPhysicalRows(ctx, node.Host.Name, "t")
+	require.NoError(test, err)
+	require.EqualValues(test, 2, rows, "both physical versions must survive verification")
+}
+
 func TestIntegrationPublicationResumesAfterEngineMerge(test *testing.T) {
 	for _, testCase := range []struct {
 		name            string

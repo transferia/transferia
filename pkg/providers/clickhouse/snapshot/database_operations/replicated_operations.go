@@ -54,8 +54,11 @@ func (d *replicatedOperations) buildSharedCandidateTableOnce(ctx context.Context
 	if err := d.tableCommands.executeOwnedTableCommand(ctx, assemblyTable, assemblyDDL); err != nil {
 		return nil, xerrors.Errorf("create shared assembly: %w", err)
 	}
-	if _, err := d.stopPrivateTableMerges(ctx, assemblyTable); err != nil {
-		return nil, xerrors.Errorf("stop shared assembly merges: %w", err)
+	pauseMerges := privateTablesNeedMergePause(assemblyEngine)
+	if pauseMerges {
+		if _, err := d.stopPrivateTableMerges(ctx, assemblyTable); err != nil {
+			return nil, xerrors.Errorf("stop shared assembly merges: %w", err)
+		}
 	}
 	expectedRowCountsByShard := make([]uint64, len(d.tableCommands.tablesClient.NodesByShard()))
 	if d.cleanupPolicy == model.DisabledCleanup && tableState.NodeStates[0].PreviousTableUUID != "" {
@@ -146,9 +149,12 @@ func (d *replicatedOperations) buildSharedCandidateTableOnce(ctx context.Context
 	if err := d.tableCommands.executeOwnedTableCommand(ctx, candidateTable, candidateDDL); err != nil {
 		return nil, xerrors.Errorf("create shared candidate: %w", err)
 	}
-	candidateMergeHosts, err := d.stopPrivateTableMerges(ctx, candidateTable)
-	if err != nil {
-		return nil, xerrors.Errorf("stop shared candidate merges: %w", err)
+	var candidateMergeHosts []string
+	if pauseMerges {
+		candidateMergeHosts, err = d.stopPrivateTableMerges(ctx, candidateTable)
+		if err != nil {
+			return nil, xerrors.Errorf("stop shared candidate merges: %w", err)
+		}
 	}
 	if tableState.UseReplicatedTableEngine {
 		if err := d.tableCommands.validateTableReplicaTopology(ctx, candidateTable.TableName); err != nil {

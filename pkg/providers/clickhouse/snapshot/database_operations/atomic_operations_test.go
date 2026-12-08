@@ -44,6 +44,8 @@ type shardBuildServer struct {
 	tables      map[string]shardBuildTable
 	creates     []string
 	attaches    []string
+	mergeSQL    []string
+	syncSQL     []string
 	failure     error
 	unavailable bool
 	failures    int
@@ -58,6 +60,7 @@ func newShardBuildServer() *shardBuildServer {
 		tables:      make(map[string]shardBuildTable),
 		creates:     nil,
 		attaches:    nil,
+		mergeSQL:    nil,
 		failure:     nil,
 		unavailable: false,
 		failures:    0,
@@ -99,10 +102,20 @@ func (s *shardBuildServer) QueryStream(ctx context.Context, _ log.Logger, _ *con
 		s.creates = append(s.creates, match[1])
 		s.mu.Unlock()
 	}
-	if strings.HasPrefix(statement, "ALTER TABLE ") {
+	if strings.HasPrefix(statement, "SYSTEM STOP MERGES ") || strings.HasPrefix(statement, "SYSTEM START MERGES ") {
+		s.mu.Lock()
+		s.mergeSQL = append(s.mergeSQL, statement)
+		s.mu.Unlock()
+	}
+	if strings.HasPrefix(statement, "SYSTEM SYNC REPLICA ") {
+		s.mu.Lock()
+		s.syncSQL = append(s.syncSQL, statement)
+		s.mu.Unlock()
+	}
+	if strings.HasPrefix(statement, "ALTER TABLE ") || strings.HasPrefix(statement, "INSERT INTO ") {
 		names := shardBuildNames.FindAllStringSubmatch(statement, -1)
 		if len(names) != 2 {
-			return nil, xerrors.Errorf("unexpected ALTER: %s", statement)
+			return nil, xerrors.Errorf("unexpected copy: %s", statement)
 		}
 		s.mu.Lock()
 		dst := s.tables[names[0][1]]
@@ -195,19 +208,27 @@ func (c shardBuildConn) QueryContext(_ context.Context, statement string, args [
 		return newShardBuildRows(c.server.tables[name].rows), nil
 	case strings.Contains(statement, "SELECT DISTINCT partition_id"):
 		return newShardBuildRows("all"), nil
+	case strings.HasPrefix(statement, "SELECT total_replicas, zookeeper_path, replica_name FROM system.replicas"):
+		return &shardBuildRows{
+			columns: []string{"total_replicas", "zookeeper_path", "replica_name"},
+			values:  []sql_driver.Value{int64(1), "/tables/shard0", "replica0"},
+		}, nil
 	default:
 		return nil, xerrors.Errorf("unexpected read: %s", statement)
 	}
 }
 
-type shardBuildRows struct{ values []sql_driver.Value }
+type shardBuildRows struct {
+	columns []string
+	values  []sql_driver.Value
+}
 
 func newShardBuildRows(values ...sql_driver.Value) *shardBuildRows {
-	return &shardBuildRows{values: values}
+	return &shardBuildRows{columns: []string{"value"}, values: values}
 }
 
 func (r *shardBuildRows) Columns() []string {
-	return []string{"value"}
+	return r.columns
 }
 func (r *shardBuildRows) Close() error {
 	return nil

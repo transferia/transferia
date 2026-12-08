@@ -7,6 +7,12 @@ import (
 	ch_eo_common "github.com/transferia/transferia/pkg/providers/clickhouse/snapshot/common"
 )
 
+// MakeEngineNonReplicated normalizes both plain MergeTree variants to MergeTree().
+// Their merges preserve row counts and may need to run for SYSTEM SYNC REPLICA to finish.
+func privateTablesNeedMergePause(assemblyEngine string) bool {
+	return assemblyEngine != "MergeTree()"
+}
+
 // No rows have been copied into this private table yet. Its merge lock protects
 // the physical row-count check, which must finish before publication is decided.
 // A server restart loses the lock; an unverified generation must then be rebuilt.

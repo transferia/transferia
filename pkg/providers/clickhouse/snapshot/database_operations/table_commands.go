@@ -360,7 +360,7 @@ func (s *tableCommands) checkTableUUIDAndRowCountsOnce(ctx context.Context, tabl
 					}
 
 					if syncTableReplicas {
-						if err := s.executeCommandOverHTTP(ctx, node.Host.Name, "SYSTEM SYNC REPLICA "+s.tablesClient.QualifiedTableName(table.TableName), nil); err != nil {
+						if err := s.tablesClient.SyncReplicaData(ctx, node.Host.Name, table.TableName); err != nil {
 							return xerrors.Errorf("synchronize shared table: %w", err)
 						}
 					}

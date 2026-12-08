@@ -397,6 +397,38 @@ func TestStagingSessionCreationNeverRetriesSameID(test *testing.T) {
 	require.Equal(test, 1, calls)
 }
 
+func TestLegacyReplicaDataWaitsForOutstandingDelivery(test *testing.T) {
+	fixture, database := newReadRetryClientFixture(test)
+	calls := 0
+	configureTestNodes(fixture, func(nodes [][]Node) [][]Node {
+		nodes[0][0].HTTP = newSessionHTTPClient(func(params url.Values) error {
+			calls++
+			if calls == 1 {
+				return &clickhouse_go.Exception{Code: 62, Message: "Syntax error at LIGHTWEIGHT"}
+			}
+			require.Equal(test, "2", params.Get("receive_timeout"))
+			return &clickhouse_go.Exception{Code: 159, Message: "SYNC REPLICA test.t: command timed out! See the 'receive_timeout' setting"}
+		})
+		return nodes
+	})
+	for _, pending := range []int{1, 0} {
+		database.ExpectQuery("FROM system.replication_queue .*type IN .*GET_PART.*REPLACE_RANGE.*DROP_PART").WithArgs("test", "t").
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(pending))
+	}
+	require.NoError(test, fixture.tablesClient.SyncReplicaData(context.Background(), "unused", "t"))
+	require.Equal(test, 2, calls)
+}
+
+func TestReplicaDataRejectsUnconfirmedLogPull(test *testing.T) {
+	fixture, _ := newReadRetryClientFixture(test)
+	failure := &clickhouse_go.Exception{Code: 159, Message: "Maximum execution time exceeded"}
+	configureTestNodes(fixture, func(nodes [][]Node) [][]Node {
+		nodes[0][0].HTTP = newSessionHTTPClient(func(url.Values) error { return failure })
+		return nodes
+	})
+	require.ErrorIs(test, fixture.tablesClient.syncReplicaDataLegacy(context.Background(), "unused", "t"), failure)
+}
+
 func TestReplicaSynchronizationRetriesTransportErrors(test *testing.T) {
 	for _, statement := range []string{"SYSTEM SYNC REPLICA `test`.`events`", "SYSTEM SYNC DATABASE REPLICA `test`"} {
 		test.Run(statement, func(test *testing.T) {

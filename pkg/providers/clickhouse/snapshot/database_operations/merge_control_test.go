@@ -2,6 +2,7 @@ package database_operations
 
 import (
 	"context"
+	"database/sql"
 	"io"
 	"net/url"
 	"strings"
@@ -86,6 +87,71 @@ func (s *mergeBuildHTTP) QueryStream(ctx context.Context, logger log.Logger, hos
 	return result, nil
 }
 
+func TestPrivateTablesPauseMergesByEngine(test *testing.T) {
+	for _, databaseEngine := range []string{"Atomic", "Replicated"} {
+		for _, testCase := range []struct {
+			engine       string
+			pausesMerges bool
+		}{
+			{"MergeTree", false},
+			{"ReplicatedMergeTree('/path', 'replica')", false},
+			{"ReplacingMergeTree(version)", true},
+			{"ReplicatedReplacingMergeTree('/path', 'replica', version)", true},
+			{"VersionedCollapsingMergeTree(sign, version)", true},
+			{"ReplicatedVersionedCollapsingMergeTree('/path', 'replica', sign, version)", true},
+		} {
+			engineName, _, _ := strings.Cut(testCase.engine, "(")
+			test.Run(databaseEngine+"/"+engineName, func(test *testing.T) {
+				fixture := newDatabaseFixture(test)
+				server := newShardBuildServer()
+				db := sql.OpenDB(newShardBuildConnector(server))
+				test.Cleanup(func() { require.NoError(test, db.Close()) })
+				configureTestNodes(fixture, func(nodes [][]ch_eo_common.Node) [][]ch_eo_common.Node {
+					nodes[0][0].DB, nodes[0][0].HTTP = db, server
+					return nodes
+				})
+				ctx := context.Background()
+				table := fixture.table
+				ddl := "CREATE TABLE t (id UInt64, sign Int8, version UInt64) ENGINE = " + testCase.engine + " ORDER BY id"
+				table.UseDefinition(ddl, strings.HasPrefix(engineName, "Replicated"))
+				host := fixture.tablesClient.NodesByShard()[0][0].Host.Name
+				table.AddReplica(host, 0, "")
+				require.NoError(test, table.RegisterStaging(ctx, "__build_", nil))
+				if databaseEngine == "Replicated" {
+					fixture.databaseOperations = newReplicated(
+						fixture.logger, fixture.transferID, fixture.dstConfig.Database, fixture.dstConfig.Cleanup,
+						fixture.tablesClient, table.Snapshot(), testCheckpoint(table),
+					)
+				}
+				part := ch_eo_common.NewReadyPart()
+				ready := ch_eo_common.NewOwnedTable(host, "part_ready", "ready-uuid")
+				part.AddShard(*ready, 2)
+				server.tables[ready.TableName] = newShardBuildTable(ready.ExpectedTableUUID, 2)
+
+				require.NoError(test, fixture.buildCandidateTable(ctx, table, []ch_eo_common.ReadyPart{*part}))
+				require.Len(test, server.creates, 2)
+				candidate := table.Replicas()[0].CandidateTable
+				require.Equal(test, server.creates[1], candidate.TableName)
+				require.EqualValues(test, 2, server.tables[candidate.TableName].rows)
+				if strings.HasPrefix(engineName, "Replicated") {
+					require.Contains(test, server.syncSQL, "SYSTEM SYNC REPLICA "+fixture.tablesClient.QualifiedTableName(candidate.TableName)+" LIGHTWEIGHT")
+				}
+				if testCase.pausesMerges {
+					assemblyName := fixture.tablesClient.QualifiedTableName(server.creates[0])
+					candidateName := fixture.tablesClient.QualifiedTableName(candidate.TableName)
+					require.Equal(test, []string{
+						"SYSTEM STOP MERGES " + assemblyName,
+						"SYSTEM STOP MERGES " + candidateName,
+						"SYSTEM START MERGES " + candidateName,
+					}, server.mergeSQL)
+				} else {
+					require.Empty(test, server.mergeSQL)
+				}
+			})
+		}
+	}
+}
+
 func TestPrivateCandidateBuildStopsMergesBeforeCopy(test *testing.T) {
 	for _, testCase := range []struct {
 		name     string
@@ -139,6 +205,7 @@ func TestPrivateCandidateBuildStopsMergesBeforeCopy(test *testing.T) {
 
 func TestCandidateReleaseFailureDoesNotRecordVerifiedGeneration(test *testing.T) {
 	fixture, table, parts, servers := newShardBuildTest(test)
+	table.UseDefinition("CREATE TABLE t (id UInt64) ENGINE=ReplacingMergeTree() ORDER BY id", false)
 	clients := make([]*mergeBuildHTTP, len(servers))
 	configureTestNodes(fixture, func(nodes [][]ch_eo_common.Node) [][]ch_eo_common.Node {
 		for shardIndex, server := range servers {
