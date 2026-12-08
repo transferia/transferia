@@ -76,3 +76,41 @@ func TestFixEngine(t *testing.T) {
 		})
 	})
 }
+
+func TestFixEngineSummingMergeTree(t *testing.T) {
+	const columns = "(clicks, impressions, cost, bid, impressions_in_top)"
+	const suffix = " PARTITION BY date ORDER BY (advertiser_id, sales_campaign_id, partner_id, ssku)"
+	const local = "SummingMergeTree(" + columns + ")"
+	const implicit = "ReplicatedSummingMergeTree(" + columns + ")"
+	const explicit = "ReplicatedSummingMergeTree('/old/path', '{replica}', " + columns + ")"
+	const targetPath = "'/clickhouse/tables/{shard}/db.table_cdc'"
+	const target = "ReplicatedSummingMergeTree(" + targetPath + ", '{replica}', " + columns + ")"
+
+	for _, tc := range []struct {
+		name, source, want       string
+		replicated, replicatedDB bool
+	}{
+		{"explicit to local", explicit, local, false, false},
+		{"implicit to local", implicit, local, false, false},
+		{"replace path", explicit, target, true, false},
+		{"omit path in replicated database", explicit, implicit, true, true},
+		{"local to replicated", local, target, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := FixEngine(tc.source+suffix, tc.replicated, tc.replicatedDB, "db", "table", targetPath)
+			require.NoError(t, err)
+			require.Equal(t, tc.want+suffix, got)
+		})
+	}
+}
+
+func TestFixEngineReplacingWithImplicitReplicationParams(t *testing.T) {
+	const source = "ReplicatedReplacingMergeTree(ver, is_deleted) ORDER BY id"
+	got, err := FixEngine(source, false, false, "db", "table", "")
+	require.NoError(t, err)
+	require.Equal(t, "ReplacingMergeTree(ver, is_deleted) ORDER BY id", got)
+
+	got, err = FixEngine(source, true, true, "db", "table", "")
+	require.NoError(t, err)
+	require.Equal(t, source, got)
+}

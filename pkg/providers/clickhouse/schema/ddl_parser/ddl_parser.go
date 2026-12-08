@@ -1,6 +1,7 @@
 package ddl_parser
 
 import (
+	"github.com/antlr4-go/antlr/v4"
 	"github.com/transferia/transferia/pkg/providers/clickhouse/schema/ddl_parser/clickhouse_lexer"
 	"github.com/transferia/transferia/pkg/util/token_regexp"
 	"github.com/transferia/transferia/pkg/util/token_regexp/op"
@@ -71,24 +72,46 @@ func ExtractEngine(engineSQL string) (string, string, []string, bool) {
 
 	resultEngineStr := capturingGroups.GroupToText(engineSQL, 0)
 
-	paramTokens := clickhouse_lexer.StringToTokens(resultEngineStr)
-	paramTokensStrArr := make([]string, 0, len(paramTokens))
-	for _, token := range paramTokens {
-		paramTokensStrArr = append(paramTokensStrArr, token.GetText())
+	engineTokens := clickhouse_lexer.StringToTokens(resultEngineStr)
+	engineName := engineTokens[0].GetText()
+	params := make([]string, 0)
+	if len(engineTokens) >= 3 {
+		// engineTokens[1] and the last token are the brackets around the parameters
+		params = splitTopLevelParams(resultEngineStr, engineTokens[2:len(engineTokens)-1])
 	}
-	engineName := paramTokensStrArr[0]
-	paramTokensStrArr = paramTokensStrArr[1:]
-	result := make([]string, 0, len(paramTokensStrArr))
-	if len(paramTokensStrArr) >= 2 {
-		paramTokensStrArr = paramTokensStrArr[1 : len(paramTokensStrArr)-1]
-		for i := 0; i < len(paramTokensStrArr); i++ {
-			if i%2 == 0 {
-				result = append(result, paramTokensStrArr[i])
-			}
+
+	return resultEngineStr, engineName, params, true
+}
+
+// splitTopLevelParams splits parameter tokens by commas outside of nested brackets,
+// so a parameter like a tuple of columns `(a, b)` stays whole, and returns the original text of each parameter.
+func splitTopLevelParams(engineStr string, tokens []antlr.Token) []string {
+	engineRunes := []rune(engineStr) // token positions are rune indexes
+	params := make([]string, 0)
+	appendParam := func(from, to int) {
+		if from <= to {
+			params = append(params, string(engineRunes[tokens[from].GetStart():tokens[to].GetStop()+1]))
 		}
 	}
 
-	return resultEngineStr, engineName, result, true
+	depth := 0
+	paramStart := 0
+	for i, token := range tokens {
+		switch token.GetText() {
+		case "(", "[":
+			depth++
+		case ")", "]":
+			depth--
+		case ",":
+			if depth == 0 {
+				appendParam(paramStart, i-1)
+				paramStart = i + 1
+			}
+		}
+	}
+	appendParam(paramStart, len(tokens)-1)
+
+	return params
 }
 
 //---

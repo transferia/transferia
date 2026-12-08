@@ -17,8 +17,8 @@ import (
 func FixEngine(inEngineStr string, isDstReplicated, isReplicatedDatabase bool, db, table, zkPath string) (string, error) {
 	srcEngineObject := newAnyEngine(inEngineStr) // engine, may contain or may not contain params, with 'ORDER BY', 'SETTINGS'
 
-	if srcEngineObject.IsReplicated() && isDstReplicated && len(srcEngineObject.Params()) < 2 {
-		return inEngineStr, nil // Already no arguments, nothing to replace or remove.
+	if srcEngineObject.IsReplicated() && isDstReplicated && !srcEngineObject.hasReplicationParams() {
+		return inEngineStr, nil
 	}
 
 	if srcEngineObject.IsReplicated() {

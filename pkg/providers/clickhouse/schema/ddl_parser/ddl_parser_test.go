@@ -56,4 +56,24 @@ func TestExtractEngine(t *testing.T) {
 		require.Equal(t, []string{"'/clickhouse/tables/{shard}/db/test_distr'", "'{replica}'"}, params)
 		require.Equal(t, true, found)
 	})
+
+	t.Run("several single-token parameters", func(t *testing.T) {
+		engineStr, engineName, params, found := ExtractEngine(
+			"ReplicatedReplacingMergeTree('/clickhouse/tables/{shard}/db/table', '{replica}', ver, is_deleted) ORDER BY id",
+		)
+		require.Equal(t, "ReplicatedReplacingMergeTree('/clickhouse/tables/{shard}/db/table', '{replica}', ver, is_deleted)", engineStr)
+		require.Equal(t, "ReplicatedReplacingMergeTree", engineName)
+		require.Equal(t, []string{"'/clickhouse/tables/{shard}/db/table'", "'{replica}'", "ver", "is_deleted"}, params)
+		require.Equal(t, true, found)
+	})
+
+	t.Run("tuple parameter is kept whole", func(t *testing.T) {
+		engineStr, engineName, params, found := ExtractEngine(
+			"ReplicatedSummingMergeTree('/clickhouse/tables/{shard}/db/table', '{replica}', (clicks, impressions, cost)) PARTITION BY date ORDER BY id",
+		)
+		require.Equal(t, "ReplicatedSummingMergeTree('/clickhouse/tables/{shard}/db/table', '{replica}', (clicks, impressions, cost))", engineStr)
+		require.Equal(t, "ReplicatedSummingMergeTree", engineName)
+		require.Equal(t, []string{"'/clickhouse/tables/{shard}/db/table'", "'{replica}'", "(clicks, impressions, cost)"}, params)
+		require.Equal(t, true, found)
+	})
 }

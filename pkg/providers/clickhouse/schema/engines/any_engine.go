@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	parser "github.com/transferia/transferia/pkg/providers/clickhouse/schema/ddl_parser"
+	"github.com/transferia/transferia/pkg/providers/clickhouse/schema/ddl_parser/clickhouse_lexer"
 )
 
 // It can be as replicated as not-replicated
@@ -27,11 +28,24 @@ func (e *anyEngine) RawStringEnginePart() string {
 func (e *anyEngine) EngineType() engineType {
 	return e.engineType
 }
-func (e *anyEngine) Params() []string {
-	return e.params
-}
 func (e *anyEngine) IsReplicated() bool {
 	return e.isReplicated
+}
+
+// The Keeper path and replica name can be explicit or come from server defaults.
+// The (a, b) tuple specifies the columns to sum in both forms.
+//
+//	ENGINE = ReplicatedSummingMergeTree('/clickhouse/tables/{shard}/t', '{replica}', (a, b))
+//	ENGINE = ReplicatedSummingMergeTree((a, b))
+//
+// https://clickhouse.com/docs/reference/engines/table-engines/mergetree-family/replication#creating-replicated-tables
+func (e *anyEngine) hasReplicationParams() bool {
+	return len(e.params) >= 2 && isStringLiteral(e.params[0]) && isStringLiteral(e.params[1])
+}
+
+func isStringLiteral(param string) bool {
+	tokens := clickhouse_lexer.StringToTokens(param)
+	return len(tokens) == 1 && tokens[0].GetTokenType() == clickhouse_lexer.ClickHouseLexerSTRING_LITERAL
 }
 
 func (e *anyEngine) String() string {
@@ -48,7 +62,9 @@ func (e *anyEngine) UpdateToNotReplicatedEngine() {
 		e.params = nil
 	} else {
 		e.engineType = engineType(strings.Replace(string(e.EngineType()), "Replicated", "", 1))
-		e.params = e.params[2:]
+		if e.hasReplicationParams() {
+			e.params = e.params[2:]
+		}
 	}
 	e.isReplicated = false
 	e.rawStringEnginePart = ""

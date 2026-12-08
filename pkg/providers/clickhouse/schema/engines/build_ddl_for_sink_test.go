@@ -80,3 +80,11 @@ func TestBuildDDLForHomoSink(t *testing.T) {
 		require.Equal(t, "CREATE TABLE IF NOT EXISTS logs.test7  ON CLUSTER `my_cluster_name` (`id` String, `counter` Int32) ENGINE = ReplicatedMergeTree() ORDER BY id SETTINGS index_granularity = 8192", out)
 	})
 }
+
+func TestBuildDDLForHomoSinkSummingWithImplicitReplicationParams(t *testing.T) {
+	const ddl = "CREATE TABLE IF NOT EXISTS db.t (id UInt64, a UInt64, b UInt64) ENGINE = "
+	got, err := BuildDDLForHomoSink(ddl+"ReplicatedSummingMergeTree((a, b)) ORDER BY id",
+		false, false, "", "", nil, abstract.TableID{Namespace: "db", Name: "t"})
+	require.NoError(t, err)
+	require.Equal(t, ddl+"SummingMergeTree((a, b)) ORDER BY id", got)
+}
