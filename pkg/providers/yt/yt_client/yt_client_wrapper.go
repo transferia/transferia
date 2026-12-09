@@ -19,6 +19,24 @@ const (
 	RPC  ClientType = "rpc"
 )
 
+type HTTPOption func(*yt.Config) error
+
+func WithReadBufferSize(size int) HTTPOption {
+	return func(cfg *yt.Config) error {
+		client, err := ythttp.BuildHTTPClient(cfg)
+		if err != nil {
+			return xerrors.Errorf("cannot create YT HTTP transport: %w", err)
+		}
+		transport, ok := client.Transport.(*http.Transport)
+		if !ok || transport == nil {
+			return xerrors.Errorf("unexpected YT HTTP transport: %T", client.Transport)
+		}
+		transport.ReadBufferSize = size
+		cfg.HTTPClient = client
+		return nil
+	}
+}
+
 type verboseErrLogger struct {
 	internalLogger log.Logger
 }
@@ -151,7 +169,9 @@ func (y *verboseErrLogger) Logger() log.Logger {
 //	if err != nil {
 //		return nil, xerrors.Errorf("unable to initialize yt client: %w", err)
 //	}
-func NewYtClientWrapper(clientType ClientType, lgr log.Logger, ytConfig *yt.Config) (yt.Client, error) {
+func NewYtClientWrapper(
+	clientType ClientType, lgr log.Logger, ytConfig *yt.Config, opts ...HTTPOption,
+) (yt.Client, error) {
 	if ytConfig != nil {
 		if lgr != nil {
 			if ytConfig.Logger == nil {
@@ -171,18 +191,11 @@ func NewYtClientWrapper(clientType ClientType, lgr log.Logger, ytConfig *yt.Conf
 		return ytRPCClient, nil
 	case HTTP:
 		if ytConfig.HTTPClient == nil {
-			httpClient, err := ythttp.BuildHTTPClient(ytConfig)
-			if err != nil {
-				return nil, xerrors.Errorf("cannot create YT HTTP transport: %w", err)
+			for _, opt := range opts {
+				if err := opt(ytConfig); err != nil {
+					return nil, xerrors.Errorf("cannot configure YT HTTP client: %w", err)
+				}
 			}
-			transport, ok := httpClient.Transport.(*http.Transport)
-			if !ok || transport == nil {
-				return nil, xerrors.Errorf("cannot configure YT HTTP read buffer: expected non-nil *http.Transport, got %T", httpClient.Transport)
-			}
-			// YT reports errors encountered during streaming in HTTP trailers.
-			// net/http limits trailers to this buffer, which defaults to 4 KiB.
-			transport.ReadBufferSize = 512 << 10
-			ytConfig.HTTPClient = httpClient
 		}
 		ytHTTPClient, err := ythttp.NewClient(ytConfig)
 		if err != nil {

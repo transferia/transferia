@@ -21,7 +21,7 @@ type ConnParams interface {
 	ProxyRole() string
 }
 
-func FromConnParams(cfg ConnParams, lgr log.Logger) (yt.Client, error) {
+func FromConnParams(cfg ConnParams, lgr log.Logger, opts ...HTTPOption) (yt.Client, error) {
 	ytConfig := yt.Config{
 		Proxy:                    cfg.Proxy(),
 		AllowRequestsFromJob:     true,
@@ -63,5 +63,5 @@ func FromConnParams(cfg ConnParams, lgr log.Logger) (yt.Client, error) {
 		ytConfig.CompressionCodec = cfg.CompressionCodec()
 	}
 
-	return NewYtClientWrapper(HTTP, lgr, &ytConfig)
+	return NewYtClientWrapper(HTTP, lgr, &ytConfig, opts...)
 }

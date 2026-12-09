@@ -75,7 +75,8 @@ var _ model.FilteredTableLister = (*source)(nil)
 // roots for table discovery, so TableID names stay relative to the paths
 // the user configured.
 func NewSource(logger log.Logger, registry core_metrics.Registry, cfg provider_yt.YtSourceModel, include []string) (*source, error) {
-	ytc, err := yt_client.FromConnParams(cfg, logger)
+	// YT can send large error trailers while streaming a table partition.
+	ytc, err := yt_client.FromConnParams(cfg, logger, yt_client.WithReadBufferSize(64<<10))
 	if err != nil {
 		return nil, xerrors.Errorf("unable to create yt client: %w", err)
 	}

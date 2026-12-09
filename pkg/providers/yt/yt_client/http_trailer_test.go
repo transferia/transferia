@@ -16,13 +16,19 @@ import (
 )
 
 func TestHTTPClientReadsLargeErrorTrailer(t *testing.T) {
+	t.Run("64KiB", func(t *testing.T) { checkErrorTrailer(t, 64<<10, 3_000) })
+	t.Run("512KiB", func(t *testing.T) { checkErrorTrailer(t, 512<<10, 20_000) })
+}
+
+func checkErrorTrailer(t *testing.T, bufferSize, repeats int) {
+	t.Helper()
 	trailer, err := json.Marshal(&yterrors.Error{
 		Code:    yterrors.CodeChunkMetaFetchFailed,
-		Message: strings.Repeat("large YT diagnostic; ", 20_000),
+		Message: strings.Repeat("large YT diagnostic; ", repeats),
 	})
 	require.NoError(t, err)
-	require.Greater(t, len(trailer), 256<<10)
-	require.Less(t, len(trailer), 512<<10)
+	require.Greater(t, len(trailer), bufferSize/2)
+	require.Less(t, len(trailer), bufferSize)
 
 	const body = "response body"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -36,7 +42,7 @@ func TestHTTPClientReadsLargeErrorTrailer(t *testing.T) {
 	defer server.Close()
 
 	cfg := &yt.Config{Proxy: server.URL, DisableProxyDiscovery: true}
-	client, err := NewYtClientWrapper(HTTP, nil, cfg)
+	client, err := NewYtClientWrapper(HTTP, nil, cfg, WithReadBufferSize(bufferSize))
 	require.NoError(t, err)
 	defer client.Stop()
 
@@ -60,10 +66,27 @@ func TestHTTPClientReadsLargeErrorTrailer(t *testing.T) {
 func TestHTTPClientOverrideIsPreserved(t *testing.T) {
 	custom := &http.Client{Transport: &http.Transport{ReadBufferSize: 1 << 20}, Timeout: time.Minute}
 	cfg := &yt.Config{Proxy: "example.invalid", HTTPClient: custom}
-	client, err := NewYtClientWrapper(HTTP, nil, cfg)
+	client, err := NewYtClientWrapper(HTTP, nil, cfg, WithReadBufferSize(64<<10))
 	require.NoError(t, err)
 	defer client.Stop()
 	require.Same(t, custom, cfg.HTTPClient)
 	require.Equal(t, 1<<20, custom.Transport.(*http.Transport).ReadBufferSize)
 	require.Equal(t, time.Minute, custom.Timeout)
+}
+
+func TestHTTPClientUsesSDKTransport(t *testing.T) {
+	cfg := &yt.Config{Proxy: "example.invalid"}
+	client, err := NewYtClientWrapper(HTTP, nil, cfg)
+	require.NoError(t, err)
+	defer client.Stop()
+	require.Nil(t, cfg.HTTPClient)
+}
+
+func TestHTTPClientReadBufferSize(t *testing.T) {
+	const size = 32 << 10
+	cfg := &yt.Config{Proxy: "example.invalid"}
+	client, err := NewYtClientWrapper(HTTP, nil, cfg, WithReadBufferSize(size))
+	require.NoError(t, err)
+	defer client.Stop()
+	require.Equal(t, size, cfg.HTTPClient.Transport.(*http.Transport).ReadBufferSize)
 }
