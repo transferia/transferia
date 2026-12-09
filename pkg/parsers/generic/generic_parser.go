@@ -381,12 +381,18 @@ func (p *GenericParser) DoBatch(batch parsers.MessageBatch) []abstract.ChangeIte
 }
 
 func (p *GenericParser) Do(msg parsers.Message, partition abstract.Partition) []abstract.ChangeItem {
+	return p.DoWithRecordTransform(msg, partition, nil)
+}
+
+// DoWithRecordTransform applies transform to each non-empty decoded record before
+// projecting it onto the output schema. It applies only to the generic parser.
+func (p *GenericParser) DoWithRecordTransform(msg parsers.Message, partition abstract.Partition, transform func(map[string]any)) []abstract.ChangeItem {
 	start := time.Now()
 	var result []abstract.ChangeItem
 	if p.lfParser {
 		result = p.doLfParser(msg, partition)
 	} else {
-		result = p.doGenericParser(msg, partition)
+		result = p.doGenericParser(msg, partition, transform)
 	}
 	p.metrics.DecodeTime.RecordDuration(time.Since(start))
 	for i := range result {
@@ -459,7 +465,7 @@ func (p *GenericParser) doLfParser(msg parsers.Message, partition abstract.Parti
 	return res
 }
 
-func (p *GenericParser) doGenericParser(msg parsers.Message, partition abstract.Partition) []abstract.ChangeItem {
+func (p *GenericParser) doGenericParser(msg parsers.Message, partition abstract.Partition, transform func(map[string]any)) []abstract.ChangeItem {
 	res := make([]abstract.ChangeItem, 0)
 	idx := 0
 	// TODO(@kry127) implement secrets processing in generic parser
@@ -476,6 +482,9 @@ func (p *GenericParser) doGenericParser(msg parsers.Message, partition abstract.
 
 		var item map[string]interface{}
 		if err := p.Unmarshal(line, &item); err == nil && len(item) > 0 {
+			if transform != nil {
+				transform(item)
+			}
 			ci := p.makeChangeItem(item, idx, line, partition, msg)
 			if err = abstract.ValidateChangeItem(&ci); err != nil {
 				p.logger.Error(err.Error())

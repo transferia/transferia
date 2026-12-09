@@ -10,7 +10,6 @@ import (
 	"github.com/transferia/transferia/pkg/abstract/changeitem"
 	"github.com/transferia/transferia/pkg/parsers"
 	generic_parser "github.com/transferia/transferia/pkg/parsers/generic"
-	parser_json "github.com/transferia/transferia/pkg/parsers/registry/json"
 	"github.com/transferia/transferia/pkg/stats"
 	"github.com/transferia/transferia/pkg/util/jsonx"
 	"go.ytsaurus.tech/library/go/core/log"
@@ -18,7 +17,7 @@ import (
 
 type AuditTrailsV1ParserImpl struct {
 	useElasticSchema bool
-	parser           parsers.Parser
+	parser           *generic_parser.GenericParser
 }
 
 func (p *AuditTrailsV1ParserImpl) parseLine(line string) (map[string]any, error) {
@@ -134,9 +133,43 @@ func makeHungarianNotation(in string) (map[string]any, error) {
 	return nil, xerrors.Errorf("unknown type of resultDict: %T", resultDict)
 }
 
+func fillResourceHierarchy(record map[string]any) {
+	// Only the resource path supplies these columns, including when a level is absent.
+	record["org_id"], record["org_name"] = nil, nil
+	record["cloud_id"], record["cloud_name"] = nil, nil
+	record["folder_id"], record["folder_name"] = nil, nil
+
+	metadata, _ := record["resource_metadata"].(map[string]any)
+	path, _ := metadata["path"].([]any)
+	for _, entry := range path {
+		resource, _ := entry.(map[string]any)
+		resourceType, _ := resource["resource_type"].(string)
+		var idColumn, nameColumn string
+		switch resourceType {
+		case "organization-manager.organization":
+			idColumn, nameColumn = "org_id", "org_name"
+		case "resource-manager.cloud":
+			idColumn, nameColumn = "cloud_id", "cloud_name"
+		case "resource-manager.folder":
+			idColumn, nameColumn = "folder_id", "folder_name"
+		default:
+			continue
+		}
+		record[idColumn] = optionalResourceString(resource, "resource_id")
+		record[nameColumn] = optionalResourceString(resource, "resource_name")
+	}
+}
+
+func optionalResourceString(resource map[string]any, key string) any {
+	if value, ok := resource[key].(string); ok && value != "" {
+		return value
+	}
+	return nil
+}
+
 func (p *AuditTrailsV1ParserImpl) Do(msg parsers.Message, partition abstract.Partition) []abstract.ChangeItem {
 	if !p.useElasticSchema {
-		return p.parser.Do(msg, partition)
+		return p.parser.DoWithRecordTransform(msg, partition, fillResourceHierarchy)
 	}
 
 	lines := strings.Split(string(msg.Value), "\n")
@@ -232,12 +265,15 @@ func getNotElasticFields() []abstract.ColSchema {
 		makeColSchema("request_id", "request_metadata.request_id", "string"),
 		makeColSchema("event_status", "event_status", "string"),
 		makeColSchema("details", "details", "any"),
-		makeColSchema("org_id", "resource_metadata..path[0].resource_id", "string"),
-		makeColSchema("org_name", "resource_metadata..path[0].resource_name", "string"),
-		makeColSchema("cloud_id", "resource_metadata..path[1].resource_id", "string"),
-		makeColSchema("cloud_name", "resource_metadata..path[1].resource_name", "string"),
-		makeColSchema("folder_id", "resource_metadata..path[2].resource_id", "string"),
-		makeColSchema("folder_name", "resource_metadata..path[2].resource_name", "string"),
+		// org/cloud/folder id&name are extracted from resource_metadata.path by
+		// fillResourceHierarchy (the generic JSON parser cannot resolve array
+		// indices in a field path), so these columns carry no lookup path.
+		makeColSchemaWithoutPath("org_id", "string"),
+		makeColSchemaWithoutPath("org_name", "string"),
+		makeColSchemaWithoutPath("cloud_id", "string"),
+		makeColSchemaWithoutPath("cloud_name", "string"),
+		makeColSchemaWithoutPath("folder_id", "string"),
+		makeColSchemaWithoutPath("folder_name", "string"),
 		makeColSchema("request_parameters", "request_parameters", "any"),
 		makeColSchema("operation_id", "response.operation_id", "string"),
 	}
@@ -278,22 +314,32 @@ func NewAuditTrailsV1ParserImpl(
 	}
 
 	if !useElasticSchema {
-		config := &parser_json.ParserConfigJSONCommon{
-			Fields:               getNotElasticFields(),
-			SchemaResourceName:   "",
-			NullKeysAllowed:      false,
-			AddRest:              false,
-			AddDedupeKeys:        false,
-			UseNumbersInAny:      false,
-			UnescapeStringValues: false,
-			UnpackBytesBase64:    false,
-			Timezone:             "",
-		}
-		var err error
-		res.parser, err = parser_json.NewParserJSON(config, sniff, logger, registry)
-		if err != nil {
-			return nil, xerrors.Errorf("unable to create AuditTrails parser: unable to create JSON parser: %s", err)
-		}
+		fields := getNotElasticFields()
+		res.parser = generic_parser.NewGenericParser(&generic_parser.GenericParserConfig{
+			Format:             "json",
+			SchemaResourceName: "",
+			Fields:             fields,
+			AuxOpts: generic_parser.AuxParserOpts{
+				Topic:                  "",
+				AddDedupeKeys:          false,
+				MarkDedupeKeysAsSystem: false,
+				AddSystemColumns:       false,
+				AddTopicColumn:         false,
+				AddRest:                false,
+				TimeField:              nil,
+				InferTimeZone:          false,
+				Timezone:               "",
+				NullKeysAllowed:        false,
+				DropUnparsed:           false,
+				MaskSecrets:            false,
+				IgnoreColumnPaths:      false,
+				TableSplitter:          nil,
+				Sniff:                  sniff,
+				UseNumbersInAny:        false,
+				UnescapeStringValues:   false,
+				UnpackBytesBase64:      false,
+			},
+		}, fields, logger, registry)
 	}
 
 	return res, nil

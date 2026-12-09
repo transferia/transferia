@@ -67,17 +67,17 @@
                         {
                             "resource_id": "test-resource-id-1",
                             "resource_name": "test-resource-name-1",
-                            "resource_type": "test-resource-type-1"
+                            "resource_type": "organization-manager.organization"
                         },
                         {
                             "resource_id": "test-resource-id-2",
                             "resource_name": "test-resource-name-2",
-                            "resource_type": "test-resource-type-2"
+                            "resource_type": "resource-manager.cloud"
                         },
                         {
                             "resource_id": "test-resource-id-3",
                             "resource_name": "test-resource-name-3",
-                            "resource_type": "test-resource-type-3"
+                            "resource_type": "resource-manager.folder"
                         }
                     ]
                 },
@@ -408,17 +408,17 @@
                         {
                             "resource_id": "yc.test",
                             "resource_name": "yc-organization-test",
-                            "resource_type": "resource.test"
+                            "resource_type": "organization-manager.organization"
                         },
                         {
                             "resource_id": "resource-id-test",
                             "resource_name": "arch-test",
-                            "resource_type": "cloud.test"
+                            "resource_type": "resource-manager.cloud"
                         },
                         {
                             "resource_id": "test-resource-id",
                             "resource_name": "test-name",
-                            "resource_type": "folder.test"
+                            "resource_type": "resource-manager.folder"
                         }
                     ]
                 },
@@ -743,17 +743,17 @@
                         {
                             "resource_id": "192353egref",
                             "resource_name": "23512fw",
-                            "resource_type": "manager-test"
+                            "resource_type": "organization-manager.organization"
                         },
                         {
                             "resource_id": "sdigsjh235",
                             "resource_name": "test-name",
-                            "resource_type": "cloud-test"
+                            "resource_type": "resource-manager.cloud"
                         },
                         {
                             "resource_id": "swiefiuaovmccxn3",
                             "resource_name": "49-test",
-                            "resource_type": "test-folder"
+                            "resource_type": "resource-manager.folder"
                         }
                     ]
                 }
@@ -1068,17 +1068,17 @@
                         {
                             "resource_id": "2356346",
                             "resource_name": "wefw23254",
-                            "resource_type": "organization-test"
+                            "resource_type": "organization-manager.organization"
                         },
                         {
                             "resource_id": "dslndjdsf23",
                             "resource_name": "name-test",
-                            "resource_type": "resource-test"
+                            "resource_type": "resource-manager.cloud"
                         },
                         {
                             "resource_id": "sdgkdsng32",
                             "resource_name": "test-49",
-                            "resource_type": "folder-test"
+                            "resource_type": "resource-manager.folder"
                         }
                     ]
                 }
@@ -1389,12 +1389,12 @@
                         {
                             "resource_id": "sdgbcxbkx23",
                             "resource_name": "asdpgpsdpgd",
-                            "resource_type": "test-organization"
+                            "resource_type": "organization-manager.organization"
                         },
                         {
                             "resource_id": "poodfaosdgsg",
                             "resource_name": "cloud-test",
-                            "resource_type": "test-cloud"
+                            "resource_type": "resource-manager.cloud"
                         }
                     ]
                 }
@@ -2323,17 +2323,17 @@
                         {
                             "resource_id": "gsdfgkskjd",
                             "resource_name": "sdkfsdkjgk",
-                            "resource_type": "organization-test"
+                            "resource_type": "organization-manager.organization"
                         },
                         {
                             "resource_id": "8923u9thdisuf",
                             "resource_name": "name",
-                            "resource_type": "test"
+                            "resource_type": "resource-manager.cloud"
                         },
                         {
                             "resource_id": "sduighfaic",
                             "resource_name": "d-name-prod-2",
-                            "resource_type": "test-folder"
+                            "resource_type": "resource-manager.folder"
                         }
                     ]
                 },
@@ -3757,17 +3757,17 @@
                     {
                         "resource_id": "test-resource-id-1",
                         "resource_name": "test-resource-name-1",
-                        "resource_type": "test-resource-type-1"
+                        "resource_type": "organization-manager.organization"
                     },
                     {
                         "resource_id": "test-resource-id-2",
                         "resource_name": "test-resource-name-2",
-                        "resource_type": "test-resource-type-2"
+                        "resource_type": "resource-manager.cloud"
                     },
                     {
                         "resource_id": "test-resource-id-3",
                         "resource_name": "test-resource-name-3",
-                        "resource_type": "test-resource-type-3"
+                        "resource_type": "resource-manager.folder"
                     }
                 ]
             }
@@ -3801,17 +3801,17 @@
                     {
                         "resource_id": "yc.test",
                         "resource_name": "yc-organization-test",
-                        "resource_type": "resource.test"
+                        "resource_type": "organization-manager.organization"
                     },
                     {
                         "resource_id": "resource-id-test",
                         "resource_name": "arch-test",
-                        "resource_type": "cloud.test"
+                        "resource_type": "resource-manager.cloud"
                     },
                     {
                         "resource_id": "test-resource-id",
                         "resource_name": "test-name",
-                        "resource_type": "folder.test"
+                        "resource_type": "resource-manager.folder"
                     }
                 ]
             }
@@ -3834,17 +3834,17 @@
                     {
                         "resource_id": "192353egref",
                         "resource_name": "23512fw",
-                        "resource_type": "manager-test"
+                        "resource_type": "organization-manager.organization"
                     },
                     {
                         "resource_id": "sdigsjh235",
                         "resource_name": "test-name",
-                        "resource_type": "cloud-test"
+                        "resource_type": "resource-manager.cloud"
                     },
                     {
                         "resource_id": "swiefiuaovmccxn3",
                         "resource_name": "49-test",
-                        "resource_type": "test-folder"
+                        "resource_type": "resource-manager.folder"
                     }
                 ]
             }
@@ -3867,17 +3867,17 @@
                     {
                         "resource_id": "2356346",
                         "resource_name": "wefw23254",
-                        "resource_type": "organization-test"
+                        "resource_type": "organization-manager.organization"
                     },
                     {
                         "resource_id": "dslndjdsf23",
                         "resource_name": "name-test",
-                        "resource_type": "resource-test"
+                        "resource_type": "resource-manager.cloud"
                     },
                     {
                         "resource_id": "sdgkdsng32",
                         "resource_name": "test-49",
-                        "resource_type": "folder-test"
+                        "resource_type": "resource-manager.folder"
                     }
                 ]
             }
@@ -3900,12 +3900,12 @@
                     {
                         "resource_id": "sdgbcxbkx23",
                         "resource_name": "asdpgpsdpgd",
-                        "resource_type": "test-organization"
+                        "resource_type": "organization-manager.organization"
                     },
                     {
                         "resource_id": "poodfaosdgsg",
                         "resource_name": "cloud-test",
-                        "resource_type": "test-cloud"
+                        "resource_type": "resource-manager.cloud"
                     }
                 ]
             }
@@ -4543,17 +4543,17 @@
                     {
                         "resource_id": "gsdfgkskjd",
                         "resource_name": "sdkfsdkjgk",
-                        "resource_type": "organization-test"
+                        "resource_type": "organization-manager.organization"
                     },
                     {
                         "resource_id": "8923u9thdisuf",
                         "resource_name": "name",
-                        "resource_type": "test"
+                        "resource_type": "resource-manager.cloud"
                     },
                     {
                         "resource_id": "sduighfaic",
                         "resource_name": "d-name-prod-2",
-                        "resource_type": "test-folder"
+                        "resource_type": "resource-manager.folder"
                     }
                 ]
             },
@@ -4618,8 +4618,8 @@
             "columnvalues": [
                 true,
                 true,
-                null,
-                null,
+                "test-resource-id-2",
+                "test-resource-name-2",
                 {
                     "service_account_id": "service-account-id",
                     "service_account_name": "service-account-name"
@@ -4629,11 +4629,11 @@
                 "STARTED",
                 "2022-11-14T10:03:17Z",
                 "test-event",
+                "test-resource-id-3",
+                "test-resource-name-3",
                 null,
-                null,
-                null,
-                null,
-                null,
+                "test-resource-id-1",
+                "test-resource-name-1",
                 "test-address",
                 "test-id",
                 null,
@@ -4826,7 +4826,7 @@
                     "key": false,
                     "name": "org_id",
                     "original_type": "",
-                    "path": "resource_metadata..path[0].resource_id",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -4838,7 +4838,7 @@
                     "key": false,
                     "name": "org_name",
                     "original_type": "",
-                    "path": "resource_metadata..path[0].resource_name",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -4850,7 +4850,7 @@
                     "key": false,
                     "name": "cloud_id",
                     "original_type": "",
-                    "path": "resource_metadata..path[1].resource_id",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -4862,7 +4862,7 @@
                     "key": false,
                     "name": "cloud_name",
                     "original_type": "",
-                    "path": "resource_metadata..path[1].resource_name",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -4874,7 +4874,7 @@
                     "key": false,
                     "name": "folder_id",
                     "original_type": "",
-                    "path": "resource_metadata..path[2].resource_id",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -4886,7 +4886,7 @@
                     "key": false,
                     "name": "folder_name",
                     "original_type": "",
-                    "path": "resource_metadata..path[2].resource_name",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -4948,8 +4948,8 @@
             "columnvalues": [
                 true,
                 true,
-                null,
-                null,
+                "resource-id-test",
+                "arch-test",
                 {
                     "service_account_id": "account-id-test",
                     "service_account_name": "yc-test-name"
@@ -4959,11 +4959,11 @@
                 "DONE",
                 "2022-11-14T10:03:18Z",
                 "event-test-type-2",
+                "test-resource-id",
+                "test-name",
                 null,
-                null,
-                null,
-                null,
-                null,
+                "yc.test",
+                "yc-organization-test",
                 "address-test",
                 "1234-test",
                 null,
@@ -5156,7 +5156,7 @@
                     "key": false,
                     "name": "org_id",
                     "original_type": "",
-                    "path": "resource_metadata..path[0].resource_id",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -5168,7 +5168,7 @@
                     "key": false,
                     "name": "org_name",
                     "original_type": "",
-                    "path": "resource_metadata..path[0].resource_name",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -5180,7 +5180,7 @@
                     "key": false,
                     "name": "cloud_id",
                     "original_type": "",
-                    "path": "resource_metadata..path[1].resource_id",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -5192,7 +5192,7 @@
                     "key": false,
                     "name": "cloud_name",
                     "original_type": "",
-                    "path": "resource_metadata..path[1].resource_name",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -5204,7 +5204,7 @@
                     "key": false,
                     "name": "folder_id",
                     "original_type": "",
-                    "path": "resource_metadata..path[2].resource_id",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -5216,7 +5216,7 @@
                     "key": false,
                     "name": "folder_name",
                     "original_type": "",
-                    "path": "resource_metadata..path[2].resource_name",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -5278,8 +5278,8 @@
             "columnvalues": [
                 null,
                 null,
-                null,
-                null,
+                "sdigsjh235",
+                "test-name",
                 {
                     "instance_id": "test-id",
                     "instance_name": "vm-test"
@@ -5289,11 +5289,11 @@
                 "DONE",
                 "2025-09-17T16:20:44.337671492Z",
                 "cloud.test",
+                "swiefiuaovmccxn3",
+                "49-test",
                 null,
-                null,
-                null,
-                null,
-                null,
+                "192353egref",
+                "23512fw",
                 null,
                 "sdgcvxjgh-52354243",
                 null,
@@ -5486,7 +5486,7 @@
                     "key": false,
                     "name": "org_id",
                     "original_type": "",
-                    "path": "resource_metadata..path[0].resource_id",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -5498,7 +5498,7 @@
                     "key": false,
                     "name": "org_name",
                     "original_type": "",
-                    "path": "resource_metadata..path[0].resource_name",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -5510,7 +5510,7 @@
                     "key": false,
                     "name": "cloud_id",
                     "original_type": "",
-                    "path": "resource_metadata..path[1].resource_id",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -5522,7 +5522,7 @@
                     "key": false,
                     "name": "cloud_name",
                     "original_type": "",
-                    "path": "resource_metadata..path[1].resource_name",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -5534,7 +5534,7 @@
                     "key": false,
                     "name": "folder_id",
                     "original_type": "",
-                    "path": "resource_metadata..path[2].resource_id",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -5546,7 +5546,7 @@
                     "key": false,
                     "name": "folder_name",
                     "original_type": "",
-                    "path": "resource_metadata..path[2].resource_name",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -5608,8 +5608,8 @@
             "columnvalues": [
                 null,
                 null,
-                null,
-                null,
+                "dslndjdsf23",
+                "name-test",
                 {
                     "instance_id": "id-test",
                     "instance_name": "vm-test"
@@ -5619,11 +5619,11 @@
                 "DONE",
                 "2025-09-03T17:22:44.338248356Z",
                 "yandex.test",
+                "sdgkdsng32",
+                "test-49",
                 null,
-                null,
-                null,
-                null,
-                null,
+                "2356346",
+                "wefw23254",
                 null,
                 "sdfgsdg-qw13rgfdsg",
                 null,
@@ -5816,7 +5816,7 @@
                     "key": false,
                     "name": "org_id",
                     "original_type": "",
-                    "path": "resource_metadata..path[0].resource_id",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -5828,7 +5828,7 @@
                     "key": false,
                     "name": "org_name",
                     "original_type": "",
-                    "path": "resource_metadata..path[0].resource_name",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -5840,7 +5840,7 @@
                     "key": false,
                     "name": "cloud_id",
                     "original_type": "",
-                    "path": "resource_metadata..path[1].resource_id",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -5852,7 +5852,7 @@
                     "key": false,
                     "name": "cloud_name",
                     "original_type": "",
-                    "path": "resource_metadata..path[1].resource_name",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -5864,7 +5864,7 @@
                     "key": false,
                     "name": "folder_id",
                     "original_type": "",
-                    "path": "resource_metadata..path[2].resource_id",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -5876,7 +5876,7 @@
                     "key": false,
                     "name": "folder_name",
                     "original_type": "",
-                    "path": "resource_metadata..path[2].resource_name",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -5938,8 +5938,8 @@
             "columnvalues": [
                 null,
                 null,
-                null,
-                null,
+                "poodfaosdgsg",
+                "cloud-test",
                 {
                     "instance_id": "sdjjsgd7u23u42u3",
                     "instance_name": "vcxsdf-test"
@@ -5952,8 +5952,8 @@
                 null,
                 null,
                 null,
-                null,
-                null,
+                "sdgbcxbkx23",
+                "asdpgpsdpgd",
                 null,
                 "jsdjsdfdsf-sdnsdhjgjgds",
                 null,
@@ -6146,7 +6146,7 @@
                     "key": false,
                     "name": "org_id",
                     "original_type": "",
-                    "path": "resource_metadata..path[0].resource_id",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -6158,7 +6158,7 @@
                     "key": false,
                     "name": "org_name",
                     "original_type": "",
-                    "path": "resource_metadata..path[0].resource_name",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -6170,7 +6170,7 @@
                     "key": false,
                     "name": "cloud_id",
                     "original_type": "",
-                    "path": "resource_metadata..path[1].resource_id",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -6182,7 +6182,7 @@
                     "key": false,
                     "name": "cloud_name",
                     "original_type": "",
-                    "path": "resource_metadata..path[1].resource_name",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -6194,7 +6194,7 @@
                     "key": false,
                     "name": "folder_id",
                     "original_type": "",
-                    "path": "resource_metadata..path[2].resource_id",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -6206,7 +6206,7 @@
                     "key": false,
                     "name": "folder_name",
                     "original_type": "",
-                    "path": "resource_metadata..path[2].resource_name",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -6268,8 +6268,8 @@
             "columnvalues": [
                 true,
                 true,
-                null,
-                null,
+                "8923u9thdisuf",
+                "name",
                 {
                     "network_id": "skakfkalspwrp",
                     "network_name": "name-test",
@@ -6595,11 +6595,11 @@
                 "STARTED",
                 "2022-03-02T19:57:28Z",
                 "group-test",
-                null,
-                null,
+                "sduighfaic",
+                "d-name-prod-2",
                 "op-gsfdkgdfg",
-                null,
-                null,
+                "gsdfgkskjd",
+                "sdkfsdkjgk",
                 "384.124",
                 "987e-6f747d182eab",
                 {
@@ -7076,7 +7076,7 @@
                     "key": false,
                     "name": "org_id",
                     "original_type": "",
-                    "path": "resource_metadata..path[0].resource_id",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -7088,7 +7088,7 @@
                     "key": false,
                     "name": "org_name",
                     "original_type": "",
-                    "path": "resource_metadata..path[0].resource_name",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -7100,7 +7100,7 @@
                     "key": false,
                     "name": "cloud_id",
                     "original_type": "",
-                    "path": "resource_metadata..path[1].resource_id",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -7112,7 +7112,7 @@
                     "key": false,
                     "name": "cloud_name",
                     "original_type": "",
-                    "path": "resource_metadata..path[1].resource_name",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -7124,7 +7124,7 @@
                     "key": false,
                     "name": "folder_id",
                     "original_type": "",
-                    "path": "resource_metadata..path[2].resource_id",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -7136,7 +7136,7 @@
                     "key": false,
                     "name": "folder_name",
                     "original_type": "",
-                    "path": "resource_metadata..path[2].resource_name",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -7403,7 +7403,7 @@
                     "key": false,
                     "name": "org_id",
                     "original_type": "",
-                    "path": "resource_metadata..path[0].resource_id",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -7415,7 +7415,7 @@
                     "key": false,
                     "name": "org_name",
                     "original_type": "",
-                    "path": "resource_metadata..path[0].resource_name",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -7427,7 +7427,7 @@
                     "key": false,
                     "name": "cloud_id",
                     "original_type": "",
-                    "path": "resource_metadata..path[1].resource_id",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -7439,7 +7439,7 @@
                     "key": false,
                     "name": "cloud_name",
                     "original_type": "",
-                    "path": "resource_metadata..path[1].resource_name",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -7451,7 +7451,7 @@
                     "key": false,
                     "name": "folder_id",
                     "original_type": "",
-                    "path": "resource_metadata..path[2].resource_id",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -7463,7 +7463,7 @@
                     "key": false,
                     "name": "folder_name",
                     "original_type": "",
-                    "path": "resource_metadata..path[2].resource_name",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -7734,7 +7734,7 @@
                     "key": false,
                     "name": "org_id",
                     "original_type": "",
-                    "path": "resource_metadata..path[0].resource_id",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -7746,7 +7746,7 @@
                     "key": false,
                     "name": "org_name",
                     "original_type": "",
-                    "path": "resource_metadata..path[0].resource_name",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -7758,7 +7758,7 @@
                     "key": false,
                     "name": "cloud_id",
                     "original_type": "",
-                    "path": "resource_metadata..path[1].resource_id",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -7770,7 +7770,7 @@
                     "key": false,
                     "name": "cloud_name",
                     "original_type": "",
-                    "path": "resource_metadata..path[1].resource_name",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -7782,7 +7782,7 @@
                     "key": false,
                     "name": "folder_id",
                     "original_type": "",
-                    "path": "resource_metadata..path[2].resource_id",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -7794,7 +7794,7 @@
                     "key": false,
                     "name": "folder_name",
                     "original_type": "",
-                    "path": "resource_metadata..path[2].resource_name",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -8065,7 +8065,7 @@
                     "key": false,
                     "name": "org_id",
                     "original_type": "",
-                    "path": "resource_metadata..path[0].resource_id",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -8077,7 +8077,7 @@
                     "key": false,
                     "name": "org_name",
                     "original_type": "",
-                    "path": "resource_metadata..path[0].resource_name",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -8089,7 +8089,7 @@
                     "key": false,
                     "name": "cloud_id",
                     "original_type": "",
-                    "path": "resource_metadata..path[1].resource_id",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -8101,7 +8101,7 @@
                     "key": false,
                     "name": "cloud_name",
                     "original_type": "",
-                    "path": "resource_metadata..path[1].resource_name",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -8113,7 +8113,7 @@
                     "key": false,
                     "name": "folder_id",
                     "original_type": "",
-                    "path": "resource_metadata..path[2].resource_id",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -8125,7 +8125,7 @@
                     "key": false,
                     "name": "folder_name",
                     "original_type": "",
-                    "path": "resource_metadata..path[2].resource_name",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -8396,7 +8396,7 @@
                     "key": false,
                     "name": "org_id",
                     "original_type": "",
-                    "path": "resource_metadata..path[0].resource_id",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -8408,7 +8408,7 @@
                     "key": false,
                     "name": "org_name",
                     "original_type": "",
-                    "path": "resource_metadata..path[0].resource_name",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -8420,7 +8420,7 @@
                     "key": false,
                     "name": "cloud_id",
                     "original_type": "",
-                    "path": "resource_metadata..path[1].resource_id",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -8432,7 +8432,7 @@
                     "key": false,
                     "name": "cloud_name",
                     "original_type": "",
-                    "path": "resource_metadata..path[1].resource_name",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -8444,7 +8444,7 @@
                     "key": false,
                     "name": "folder_id",
                     "original_type": "",
-                    "path": "resource_metadata..path[2].resource_id",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",
@@ -8456,7 +8456,7 @@
                     "key": false,
                     "name": "folder_name",
                     "original_type": "",
-                    "path": "resource_metadata..path[2].resource_name",
+                    "path": "",
                     "required": false,
                     "table_name": "",
                     "table_schema": "",

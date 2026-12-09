@@ -105,6 +105,70 @@ func TestElastic(t *testing.T) {
 	canon.SaveJSON(t, canonArr)
 }
 
+func TestNotElasticResourceMetadata(t *testing.T) {
+	parser, err := NewAuditTrailsV1ParserImpl(
+		false,
+		false,
+		logger.Log,
+		stats.NewSourceStats(metrics.NewRegistry()),
+	)
+	require.NoError(t, err)
+
+	const event = `{"event_id":"test-event","resource_metadata":{"path":[{"resource_type":"organization-manager.organization","resource_id":"org-id","resource_name":"org-name"},{"resource_type":"resource-manager.cloud","resource_id":"cloud-id","resource_name":"cloud-name"},{"resource_type":"resource-manager.folder","resource_id":"folder-id","resource_name":"folder-name"},{"resource_type":"compute.disk","resource_id":"disk-id"}]}}`
+	msg := makeReadMessage(0, event)
+	result := parser.Do(msg, abstract.Partition{Partition: 0, Topic: "my-topic-name"})
+	require.Len(t, result, 1)
+
+	m := result[0].AsMap()
+	require.Equal(t, "org-id", m["org_id"])
+	require.Equal(t, "org-name", m["org_name"])
+	require.Equal(t, "cloud-id", m["cloud_id"])
+	require.Equal(t, "cloud-name", m["cloud_name"])
+	require.Equal(t, "folder-id", m["folder_id"])
+	require.Equal(t, "folder-name", m["folder_name"])
+}
+
+func TestNotElasticResourceHierarchyJSONL(t *testing.T) {
+	parser, err := NewAuditTrailsV1ParserImpl(false, false, logger.Log, stats.NewSourceStats(metrics.NewRegistry()))
+	require.NoError(t, err)
+
+	msg := makeReadMessage(7, strings.Join([]string{
+		`{}`,
+		`{"event_id":"first","cloud_id":"top-level","resource_metadata":{"path":[{"resource_type":"resource-manager.cloud","resource_id":"cloud-a"},{"resource_type":"compute.disk","resource_id":"disk-a"}]}}`,
+		"",
+		"invalid",
+		`{"event_id":"second","resource_metadata":{"path":[null,{"resource_type":"resource-manager.cloud","resource_id":"cloud-b"}]}}`,
+		`{"event_id":"third","cloud_id":"top-level","resource_metadata":{"path":[{"resource_type":"organization-manager.organization","resource_id":"org-c"},{"resource_type":"compute.disk","resource_id":"disk-c"},{"resource_type":"resource-manager.folder","resource_id":"folder-c","resource_name":"folder-name-c"}]}}`,
+	}, "\n"))
+	msg.Headers["_lb_extra_folder_id"] = "header"
+	items := parser.Do(msg, abstract.Partition{Topic: "audit"})
+	require.Len(t, items, 4)
+	for i, item := range items {
+		require.EqualValues(t, i, item.QueueMessageMeta.Index)
+	}
+	first := items[0].AsMap()
+	require.Equal(t, "first", first["event_id"])
+	require.Equal(t, "cloud-a", first["cloud_id"])
+	require.Nil(t, first["org_id"])
+	require.Nil(t, first["folder_id"])
+
+	require.Equal(t, "audit_unparsed", items[1].Table)
+	unparsed := items[1].AsMap()
+	require.Equal(t, []byte("invalid"), unparsed["unparsed_row"])
+	require.Equal(t, uint32(3), unparsed["_idx"])
+
+	second := items[2].AsMap()
+	require.Equal(t, "second", second["event_id"])
+	require.Equal(t, "cloud-b", second["cloud_id"])
+	third := items[3].AsMap()
+	require.Equal(t, "third", third["event_id"])
+	require.Equal(t, "org-c", third["org_id"])
+	require.Nil(t, third["cloud_id"])
+	require.Nil(t, third["cloud_name"])
+	require.Equal(t, "folder-c", third["folder_id"])
+	require.Equal(t, "folder-name-c", third["folder_name"])
+}
+
 func TestMakeHungarianNotationOnSaved(t *testing.T) {
 	var canonArr []interface{}
 	for _, line := range rawLines {
