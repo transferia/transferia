@@ -56,7 +56,9 @@ const (
 )
 
 type DataTransformOptions struct {
-	CloudFunction         string
+	CloudFunction string
+	// Prefer leaving this disabled for S3 and Apache Iceberg destinations.
+	SkipOversizedRecords  bool
 	ServiceAccountID      string
 	NumberOfRetries       int64
 	BufferSize            BytesSize

@@ -75,3 +75,30 @@ func TestLambdaTransformer(t *testing.T) {
 	require.NotEmpty(t, transformed.Transformed)
 	require.Equal(t, "hello/old/message/index/0", transformed.Transformed[0].ColumnValues[0])
 }
+
+func TestResultSchemaReportsMissingFunction(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var data functions.Data
+		if err := json.NewDecoder(r.Body).Decode(&data); err != nil || data.Records == nil || len(data.Records) != 0 {
+			http.Error(w, "expected an empty Records array", http.StatusBadRequest)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	for _, skip := range []bool{false, true} {
+		t.Run(fmt.Sprintf("SkipOversizedRecords=%t", skip), func(t *testing.T) {
+			transformer := New(Config{
+				TableID: abstract.TableID{},
+				Options: &model.DataTransformOptions{
+					CloudFunction:         "missing",
+					CloudFunctionsBaseURL: srv.URL,
+					SkipOversizedRecords:  skip,
+				},
+			}, logger.Log)
+			_, err := transformer.ResultSchema(nil)
+			require.ErrorContains(t, err, "404")
+		})
+	}
+}

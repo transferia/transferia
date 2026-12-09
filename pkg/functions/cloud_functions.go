@@ -75,6 +75,13 @@ type Data struct {
 	Records []Record `json:"Records"`
 }
 
+const (
+	// Cloud Functions limits the full JSON request body to 3.5 MiB.
+	maxCloudFunctionRequestBytes = 3584 * 1024
+	batchHeader                  = `{"Records":[`
+	batchFooter                  = `]}`
+)
+
 type cfBatch struct {
 	left, right int
 	data        *bytes.Buffer
@@ -129,42 +136,55 @@ func (e *Executor) Do(data []abstract.ChangeItem) ([]abstract.ChangeItem, error)
 		return nil, abstract.NewFatalError(xerrors.Errorf("not implemented event source: %v", e.eventSource))
 	}
 	var batches []*cfBatch
-	currentBatch := &cfBatch{
-		left:  0,
-		right: 0,
-		data:  new(bytes.Buffer),
-	}
+	var batch *cfBatch
 	totalSize := 0
-	currentBatch.data.Write([]byte("{\"Records\":[")) // header
+	finishBatch := func() {
+		if batch != nil {
+			batch.data.WriteString(batchFooter)
+			totalSize += batch.data.Len()
+			batches = append(batches, batch)
+			batch = nil
+		}
+	}
+	resData := Data{Records: make([]Record, len(data))}
 	for i, item := range reqData.Records {
 		jsonItem, err := json.Marshal(item)
 		if err != nil {
 			return nil, xerrors.Errorf("failed to marshal a record: %w", err)
 		}
-		if currentBatch.data.Len() == 0 || currentBatch.data.Len() < int(e.cfg.BufferSize) {
-			if currentBatch.left != i {
-				currentBatch.data.Write([]byte(","))
+		if e.cfg.SkipOversizedRecords {
+			size := len(batchHeader) + len(jsonItem) + len(batchFooter)
+			if size > maxCloudFunctionRequestBytes {
+				finishBatch() // Each batch maps to a contiguous range of input records.
+				resData.Records[i].EventID = item.EventID
+				resData.Records[i].Result = Dropped
+				e.logger.Warnf("Skipping oversized Cloud Functions record %s: request size %d bytes", item.EventID, size)
+				continue
 			}
-			currentBatch.data.Write(jsonItem)
-		} else {
-			currentBatch.right = i - 1
-			currentBatch.data.Write([]byte("]}")) // footer
-			batches = append(batches, currentBatch)
-			totalSize += currentBatch.data.Len()
-			currentBatch = &cfBatch{
-				left:  i,
-				right: i,
-				data:  new(bytes.Buffer),
+			if batch != nil && batch.data.Len()+1+len(jsonItem)+len(batchFooter) > maxCloudFunctionRequestBytes {
+				finishBatch()
 			}
-			currentBatch.data.Write([]byte("{\"Records\":[")) // header
-			currentBatch.data.Write(jsonItem)
 		}
+		if batch != nil && batch.data.Len() >= int(e.cfg.BufferSize) {
+			finishBatch()
+		}
+		if batch == nil {
+			batch = &cfBatch{left: i, right: i, data: new(bytes.Buffer)}
+			batch.data.WriteString(batchHeader)
+		} else {
+			batch.data.WriteByte(',')
+		}
+		batch.data.Write(jsonItem)
+		batch.right = i
 	}
-	currentBatch.right = len(reqData.Records) - 1
-	currentBatch.data.Write([]byte("]}")) // footer
-	totalSize += currentBatch.data.Len()
-	batches = append(batches, currentBatch)
-	resData := Data{Records: make([]Record, len(data))}
+	if len(data) == 0 {
+		// Lambda probes the function with an empty request during schema initialization.
+		batch = &cfBatch{left: 0, right: -1, data: bytes.NewBufferString(batchHeader)}
+	}
+	finishBatch()
+	if len(batches) == 0 {
+		return nil, nil
+	}
 	wg := sync.WaitGroup{}
 	wg.Add(len(batches))
 	errCh := make(chan error, len(batches))
@@ -184,7 +204,7 @@ func (e *Executor) Do(data []abstract.ChangeItem) ([]abstract.ChangeItem, error)
 			defer wg.Done()
 			if err := backoff.Retry(func() error {
 				var req *http.Request
-				r, err := http.NewRequest(http.MethodPost, e.url, batch.data)
+				r, err := http.NewRequest(http.MethodPost, e.url, bytes.NewReader(batch.data.Bytes()))
 				if err != nil {
 					e.logger.Error("failed to prepare request function", log.Error(err))
 					return xerrors.Errorf("failed to prepare request function: %w", err)
@@ -201,6 +221,7 @@ func (e *Executor) Do(data []abstract.ChangeItem) ([]abstract.ChangeItem, error)
 					e.logger.Error("failed to invoke function", log.Error(err))
 					return xerrors.Errorf("failed to invoke function: %w", err)
 				}
+				defer resp.Body.Close()
 				if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 					var errorResp interface{}
 					if err = json.NewDecoder(resp.Body).Decode(&errorResp); err == nil {
