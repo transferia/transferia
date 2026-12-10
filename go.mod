@@ -487,6 +487,8 @@ replace go.opentelemetry.io/otel/log v1.47.0 => go.opentelemetry.io/otel/log v0.
 
 replace google.golang.org/genproto v0.0.0-20261012220534-4341edf3f941 => google.golang.org/genproto v0.0.0-20260319201613-d00831a3d3e7
 
+replace go.opentelemetry.io/otel v1.47.0 => go.opentelemetry.io/otel v1.46.0
+
 replace github.com/segmentio/kafka-go => ./vendor_patched/github.com/segmentio/kafka-go
 
 replace github.com/jackc/pglogrepl => ./vendor_patched/github.com/jackc/pglogrepl
