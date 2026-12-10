@@ -76,7 +76,7 @@ require (
 	github.com/xitongsys/parquet-go v1.6.2
 	github.com/xitongsys/parquet-go-source v0.0.0-20220315005136-aec0fe3e777c
 	github.com/ydb-platform/ydb-go-genproto v0.0.0-20261203151458-31e18c080d07
-	github.com/ydb-platform/ydb-go-sdk/v3 v3.159.0
+	github.com/ydb-platform/ydb-go-sdk/v3 v3.159.2
 	go.mongodb.org/mongo-driver v1.17.6
 	go.opentelemetry.io/contrib/bridges/otelzap v0.15.0
 	go.opentelemetry.io/otel v1.47.0
