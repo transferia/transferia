@@ -8,6 +8,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgconn"
+	"github.com/jackc/pglogrepl"
 	"github.com/jackc/pgtype"
 	"github.com/jackc/pgtype/pgxtype"
 	"github.com/jackc/pgx/v4"
@@ -19,6 +21,8 @@ import (
 	"github.com/transferia/transferia/pkg/abstract"
 	"github.com/transferia/transferia/pkg/abstract/changeitem"
 	"github.com/transferia/transferia/pkg/dblog/tablequery"
+	"github.com/transferia/transferia/pkg/errors/coded"
+	error_codes "github.com/transferia/transferia/pkg/errors/codes"
 	"github.com/transferia/transferia/pkg/providers/postgres/pgerrors"
 	"github.com/transferia/transferia/pkg/stats"
 	"github.com/transferia/transferia/pkg/util"
@@ -53,12 +57,20 @@ type SnapshotState struct {
 	SnapshotTS  int64
 }
 
+type slotSnapshotOperation struct {
+	tracker *Tracker
+	src     *PgSource
+}
+
+var _ StorageOpt = (*slotSnapshotOperation)(nil)
+
 type Storage struct {
 	Config                   *PgStorageParams
 	Conn                     *pgxpool.Pool
 	version                  PgVersion
 	snapshotConnection       *pgxpool.Conn
 	snapshotTransaction      pgx.Tx
+	slotSnapshot             *slotSnapshotOperation
 	IsHomo                   bool
 	once                     sync.Once
 	metrics                  *stats.SourceStats
@@ -1102,9 +1114,14 @@ type (
 	PGXConnConfigOption struct{ pgxConnConfigOption }
 )
 
-func (m Metrics) isStorageOpt()           {}
-func (m TypeMapping) isStorageOpt()       {}
-func (pgxConnConfigOption) isStorageOpt() {}
+func (m Metrics) isStorageOpt()              {}
+func (m TypeMapping) isStorageOpt()          {}
+func (pgxConnConfigOption) isStorageOpt()    {}
+func (*slotSnapshotOperation) isStorageOpt() {}
+
+func withSlotSnapshot(src *PgSource, tracker *Tracker) StorageOpt {
+	return &slotSnapshotOperation{tracker: tracker, src: src}
+}
 
 func withConnectionConfigOption(connectionConfigOption pgxConnConfigOption) StorageOpt {
 	return connectionConfigOption
@@ -1161,6 +1178,12 @@ func (s *Storage) BeginPGSnapshot(ctx context.Context) error {
 	if err := s.PrepareTypeMapping(ctx); err != nil {
 		return err
 	}
+	if s.slotSnapshot != nil {
+		if err := s.beginSlotSnapshot(ctx); err != nil {
+			return abstract.NewFatalError(err)
+		}
+		return nil
+	}
 	rb := util.Rollbacks{}
 	defer rb.Do()
 
@@ -1199,6 +1222,72 @@ func (s *Storage) BeginPGSnapshot(ctx context.Context) error {
 	}
 
 	rb.Cancel()
+	return nil
+}
+
+// beginSlotSnapshot transfers ownership of the replication export to a SQL
+// transaction before issuing any further command on the replication connection.
+func (s *Storage) beginSlotSnapshot(ctx context.Context) error {
+	op := s.slotSnapshot
+	slot, err := NewSlot(s.Conn, logger.Log, op.src, op.tracker)
+	if err != nil {
+		return xerrors.Errorf("initialize snapshot slot: %w", err)
+	}
+	if err := slot.Suicide(); err != nil {
+		return xerrors.Errorf("drop previous slot before creating the consistent PostgreSQL snapshot: %w", err)
+	}
+	config := s.Conn.Config().ConnConfig
+	rConfig := makeReplicationConnConfig(config.Config, s.version)
+	rConfig.RuntimeParams["lock_timeout"] = "0"
+	replicationConn, err := pgconn.ConnectConfig(ctx, rConfig)
+	if err != nil {
+		return xerrors.Errorf("connect to create consistent PostgreSQL slot: %w", err)
+	}
+	defer replicationConn.Close(context.Background())
+	created, err := pglogrepl.CreateReplicationSlot(ctx, replicationConn, pgx.Identifier{op.src.SlotID}.Sanitize(), "wal2json", pglogrepl.CreateReplicationSlotOptions{
+		Mode: pglogrepl.LogicalReplication, SnapshotAction: "EXPORT_SNAPSHOT",
+	})
+	if err != nil {
+		if util.ContainsAnySubstrings(err.Error(), "SQLSTATE 53400", "all replication slots are in use") {
+			return coded.Errorf(error_codes.PostgresReplicationSlotsInUse, "failed to create a replication slot: %w", err)
+		}
+		if util.ContainsAnySubstrings(err.Error(), "to use replication slots", "to use logical replication slots") {
+			return coded.Errorf(error_codes.PostgresReplicationSlotPermissionDenied, "failed to create a replication slot: %w", err)
+		}
+		if util.ContainsAnySubstrings(err.Error(), "may not be used as an output plugin") {
+			return coded.Errorf(error_codes.PostgresOutputPluginNotAllowed, "failed to create a replication slot: %w", err)
+		}
+		return coded.Errorf(error_codes.PostgresReplicationSlotCreateFailed, "failed to create a replication slot: %w", err)
+	}
+	if created.SnapshotName == "" {
+		return xerrors.New("PostgreSQL did not return a replication snapshot")
+	}
+	s.snapshotConnection, err = s.Conn.Acquire(ctx)
+	if err != nil {
+		return xerrors.Errorf("acquire snapshot owner connection: %w", err)
+	}
+	tx, _, err := BeginTxWithSnapshot(ctx, s.snapshotConnection.Conn(), repeatableReadReadOnlyTxOptions, created.SnapshotName, logger.Log)
+	if err != nil {
+		return xerrors.Errorf("import replication snapshot: %w", err)
+	}
+	s.snapshotTransaction = tx
+	if _, err := tx.Exec(ctx, "SET LOCAL idle_in_transaction_session_timeout = '0'"); err != nil {
+		return xerrors.Errorf("disable snapshot owner idle timeout: %w", err)
+	}
+	if err := tx.QueryRow(ctx, "SELECT pg_export_snapshot(), transaction_timestamp()").Scan(&s.ShardedStateLSN, &s.ShardedStateTS); err != nil {
+		return xerrors.Errorf("re-export imported replication snapshot: %w", err)
+	}
+	// Retain the existing pg_tm_aux tracker behavior. Plain slots do not
+	// create recovery metadata in the coordinator.
+	if _, tracked := slot.(*LsnTrackedSlot); tracked {
+		var restartLSN string
+		if err := s.Conn.QueryRow(ctx, SelectLsnForSlot, op.src.SlotID).Scan(&restartLSN); err != nil {
+			return xerrors.Errorf("read initial slot restart_lsn: %w", err)
+		}
+		if err := op.tracker.StoreLsn(op.src.SlotID, restartLSN); err != nil {
+			return xerrors.Errorf("save initial slot recovery position: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -1479,6 +1568,7 @@ func newStorage(ctx context.Context, config *PgStorageParams, opts ...StorageOpt
 
 	currMetrics := stats.NewSourceStats(solomon.NewRegistry(solomon.NewRegistryOpts()))
 	var typeNameToOID TypeNameToOIDMap
+	var slotSnapshot *slotSnapshotOperation
 
 	for _, opt := range opts {
 		switch option := opt.(type) {
@@ -1488,6 +1578,8 @@ func newStorage(ctx context.Context, config *PgStorageParams, opts ...StorageOpt
 			typeNameToOID = option.TypeNameToOIDMap
 		case pgxConnConfigOption:
 			poolConfig.ConnConfig = option(poolConfig.ConnConfig)
+		case *slotSnapshotOperation:
+			slotSnapshot = option
 		}
 	}
 
@@ -1506,6 +1598,7 @@ func newStorage(ctx context.Context, config *PgStorageParams, opts ...StorageOpt
 		version:                  version,
 		snapshotConnection:       nil,
 		snapshotTransaction:      nil,
+		slotSnapshot:             slotSnapshot,
 		IsHomo:                   false,
 		once:                     sync.Once{},
 		metrics:                  currMetrics,

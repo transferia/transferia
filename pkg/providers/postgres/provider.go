@@ -155,7 +155,7 @@ func (p *Provider) Activate(ctx context.Context, task *model.TransferOperation, 
 		if err != nil {
 			return xerrors.Errorf("initialize DBLog snapshot: %w", err)
 		}
-	} else if !p.transfer.SnapshotOnly() { // if there are present REPLICATION stage
+	} else if !p.transfer.SnapshotOnly() && !src.usesPrimarySlotSnapshot(p.transfer) {
 		if err := CreateReplicationSlot(src, tracker); err != nil {
 			return xerrors.Errorf("failed to create a replication slot %q at source: %w", src.SlotID, err)
 		}
@@ -411,7 +411,11 @@ func (p *Provider) Storage() (abstract.Storage, error) {
 	if err != nil {
 		return nil, xerrors.Errorf("error getting src storage params from transfer: %w", err)
 	}
-	storage, err := NewStorage(src.ToStorageParams(p.transfer), WithMetrics(p.registry))
+	opts := []StorageOpt{WithMetrics(p.registry)}
+	if p.activationOperationID != "" && src.usesPrimarySlotSnapshot(p.transfer) {
+		opts = append(opts, withSlotSnapshot(src, NewTracker(p.transfer.ID, p.cp)))
+	}
+	storage, err := NewStorage(src.ToStorageParams(p.transfer), opts...)
 	if err != nil {
 		return nil, xerrors.Errorf("failed to create a PostgreSQL storage: %w", err)
 	}

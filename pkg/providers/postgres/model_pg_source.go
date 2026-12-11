@@ -15,6 +15,7 @@ import (
 	"github.com/transferia/transferia/pkg/abstract/model"
 	"github.com/transferia/transferia/pkg/errors"
 	"github.com/transferia/transferia/pkg/errors/categories"
+	"github.com/transferia/transferia/pkg/providers/iceberg/iceberg_type"
 	postgres_dblog "github.com/transferia/transferia/pkg/providers/postgres/dblog"
 	postgres_utils "github.com/transferia/transferia/pkg/providers/postgres/utils"
 	"github.com/transferia/transferia/pkg/storage_factory"
@@ -557,7 +558,15 @@ func (s *PgSource) ToSinkParams() PgSourceWrapper {
 	}
 }
 
+func (s *PgSource) usesPrimarySlotSnapshot(transfer *model.Transfer) bool {
+	return transfer != nil && transfer.SnapshotAndIncrement() &&
+		transfer.DstType() == iceberg_type.ProviderType && !s.DBLogEnabled
+}
+
 func (s *PgSource) isPreferReplica(transfer *model.Transfer) bool {
+	if s.usesPrimarySlotSnapshot(transfer) {
+		return false
+	}
 	// PreferReplica auto-derives into 'true', if ALL next properties fulfilled:
 	// - It can be used only on 'managed' installation - bcs we are searching replicas via mdb api
 	// - It can be used only on heterogeneous transfers - bcs "for homo there are some technical restrictions" (https://github.com/transferia/transferia/review/4059241/details#comment-5973004)
