@@ -49,6 +49,10 @@ type ToDateTimeTransformer struct {
 	Logger  log.Logger
 }
 
+var _ abstract.SnapshotPartPreserver = (*ToDateTimeTransformer)(nil)
+
+func (*ToDateTimeTransformer) PreservesSnapshotParts() bool { return true }
+
 func (t *ToDateTimeTransformer) Type() abstract.TransformerType {
 	return Type
 }

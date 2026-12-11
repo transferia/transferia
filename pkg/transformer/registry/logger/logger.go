@@ -26,6 +26,10 @@ type LoggerTransformer struct {
 	Logger log.Logger
 }
 
+var _ abstract.SnapshotPartPreserver = (*LoggerTransformer)(nil)
+
+func (*LoggerTransformer) PreservesSnapshotParts() bool { return true }
+
 func (l *LoggerTransformer) Type() abstract.TransformerType {
 	return Type
 }

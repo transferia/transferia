@@ -1,7 +1,6 @@
 package transformer
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -30,6 +29,7 @@ type transformation struct {
 	runtimeOpts  abstract.TransformationRuntimeOpts
 
 	snapshotTableSources map[abstract.TableID]abstract.TableID
+	snapshotPushErr      error
 }
 
 func (u *transformation) clone() *transformation {
@@ -45,6 +45,7 @@ func (u *transformation) clone() *transformation {
 		runtimeOpts:  u.runtimeOpts,
 
 		snapshotTableSources: nil,
+		snapshotPushErr:      nil,
 	}
 }
 func (u *transformation) AddTablePlan(table abstract.TableID, schema *abstract.TableSchema) ([]abstract.Transformer, error) {
@@ -102,10 +103,20 @@ func (u *transformation) preparePlans(items []abstract.ChangeItem) (map[abstract
 	var err error
 	for _, item := range items {
 		tableID := item.TableID()
-		schemaHash, _ := item.TableSchema.Hash()
 		if _, ok := result[tableID]; !ok {
 			result[tableID] = make(map[string][]abstract.Transformer)
 		}
+		if u.runtimeOpts.ExactlyOnceSnapshot && item.TableSchema == nil {
+			switch item.Kind {
+			case abstract.DropTableKind, abstract.TruncateTableKind, abstract.SynchronizeKind:
+				// Cleanup intents can arrive before schema discovery.
+				result[tableID][""] = nil
+				continue
+			default:
+				return nil, abstract.NewFatalError(xerrors.Errorf("snapshot transformation requires a schema for event %q on table %s", item.Kind, tableID))
+			}
+		}
+		schemaHash, _ := item.TableSchema.Hash()
 		if _, ok := result[tableID][schemaHash]; ok {
 			continue
 		}
@@ -123,7 +134,21 @@ func (u *transformation) preparePlans(items []abstract.ChangeItem) (map[abstract
 	}
 	return result, nil
 }
+
+//nolint:descriptiveerrors // The caller should receive the original Push error.
 func (u *transformation) Push(items []abstract.ChangeItem) error {
+	if !u.runtimeOpts.ExactlyOnceSnapshot {
+		return u.push(items)
+	}
+	// A buffered DoneTableLoad can arrive after a failed batch. Only a fresh
+	// whole-part attempt may make progress after a failed Push.
+	if u.snapshotPushErr == nil {
+		u.snapshotPushErr = u.push(items)
+	}
+	return u.snapshotPushErr
+}
+
+func (u *transformation) push(items []abstract.ChangeItem) error {
 	itemsIncomingCount := len(items)
 	startMoment := time.Now()
 	plans, err := u.preparePlans(items)
@@ -156,7 +181,7 @@ func (u *transformation) Push(items []abstract.ChangeItem) error {
 	u.logFormatStringIfErrors(errors, "transformation of %d plans applied in %s; converted %d into %d items (%+d items), %d errors", len(plans), elapsed.String(), itemsIncomingCount, itemsTransformedCount, -itemsDroppedCount, len(errors))
 	if len(errors) > 0 {
 		if u.runtimeOpts.ExactlyOnceSnapshot {
-			return abstract.NewFatalError(xerrors.Errorf("snapshot transformation failed: %w", errors[0].Error))
+			return xerrors.Errorf("snapshot transformation failed for %s: %w", errors[0].Input.TableID(), errors[0].Error)
 		}
 		if err := u.pushErrors(errors); err != nil {
 			return xerrors.Errorf("failed to process transformation errors: %w", err)
@@ -213,7 +238,7 @@ func (u *transformation) pushErrors(errors []abstract.TransformerError) error {
 		}
 	case DevnullErrorsOutput:
 		u.logger.Warn("transformation ignores errors", log.Int("len", len(errors)))
-		u.logger.Warnf("error sample: %v, \nitem: %s", errors[0].Error, errors[0].Input.ToJSONString())
+		u.logger.Warnf("error sample: %v", errors[0].Error)
 		return nil
 	default:
 		return xerrors.Errorf("output format %s not implemented", u.config.ErrorsOutput.Type)
@@ -278,13 +303,15 @@ func (u *transformation) do(tableID abstract.TableID, tablePlans map[string][]ab
 		toApply := input[lastIndex:i]
 		for _, transformer := range tablePlans[currentSchemaHash] {
 			st := time.Now()
+			if u.runtimeOpts.ExactlyOnceSnapshot && len(toApply) == 0 {
+				break
+			}
 			currentTransformerResult := transformer.Apply(toApply)
 			toApply = currentTransformerResult.Transformed
 			result.Errors = append(result.Errors, currentTransformerResult.Errors...)
 			errorExample := ""
 			if len(currentTransformerResult.Errors) != 0 {
-				mapBytes, _ := json.Marshal(currentTransformerResult.Errors[0].Input.AsMap())
-				errorExample = fmt.Sprintf("err:%s, changeItem:%s", currentTransformerResult.Errors[0].Error, mapBytes)
+				errorExample = fmt.Sprint(currentTransformerResult.Errors[0].Error)
 			}
 			u.logFormatStringIfErrors(
 				currentTransformerResult.Errors,
@@ -311,7 +338,7 @@ func (u *transformation) do(tableID abstract.TableID, tablePlans map[string][]ab
 				continue
 			}
 			if err := u.registerSnapshotTable(tableID, item.TableID()); err != nil {
-				result.Errors = append(result.Errors, abstract.TransformerError{Input: *item, Error: err})
+				result.Errors = append(result.Errors, abstract.TransformerError{Input: *item, Error: abstract.NewFatalError(err)})
 				break
 			}
 		}
@@ -360,6 +387,7 @@ func Sinker(
 			runtimeOpts:  runtime,
 
 			snapshotTableSources: nil,
+			snapshotPushErr:      nil,
 		}
 		return tt.MakeSinkMiddleware()(s)
 	}

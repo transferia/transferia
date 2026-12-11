@@ -47,6 +47,10 @@ func NewNumberToFloatTransformer(cfg Config, lgr log.Logger) (*NumberToFloatTran
 	return &NumberToFloatTransformer{Tables: tables, Logger: lgr}, nil
 }
 
+var _ abstract.SnapshotPartPreserver = (*NumberToFloatTransformer)(nil)
+
+func (*NumberToFloatTransformer) PreservesSnapshotParts() bool { return true }
+
 func (t *NumberToFloatTransformer) Type() abstract.TransformerType {
 	return Type
 }

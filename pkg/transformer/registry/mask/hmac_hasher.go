@@ -45,6 +45,10 @@ func (hh *HmacHasher) schema(original *abstract.TableSchema) *abstract.TableSche
 	return abstract.NewTableSchema(result)
 }
 
+var _ abstract.SnapshotPartPreserver = (*HmacHasher)(nil)
+
+func (*HmacHasher) PreservesSnapshotParts() bool { return true }
+
 func (hh *HmacHasher) Type() abstract.TransformerType {
 	return MaskFieldTransformerType
 }

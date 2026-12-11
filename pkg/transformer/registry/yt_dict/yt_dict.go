@@ -40,6 +40,10 @@ func NewYtDictTransformer(cfg Config, lgr log.Logger) (*YtDictTransformer, error
 	return &YtDictTransformer{Tables: tables, Logger: lgr}, nil
 }
 
+var _ abstract.SnapshotPartPreserver = (*YtDictTransformer)(nil)
+
+func (*YtDictTransformer) PreservesSnapshotParts() bool { return true }
+
 func (t *YtDictTransformer) Type() abstract.TransformerType {
 	return Type
 }

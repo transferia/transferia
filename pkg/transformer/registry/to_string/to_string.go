@@ -51,6 +51,10 @@ type ToStringTransformer struct {
 	Logger            log.Logger
 }
 
+var _ abstract.SnapshotPartPreserver = (*ToStringTransformer)(nil)
+
+func (*ToStringTransformer) PreservesSnapshotParts() bool { return true }
+
 func (f *ToStringTransformer) Type() abstract.TransformerType {
 	return Type
 }

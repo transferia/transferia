@@ -31,6 +31,10 @@ type ReplacePrimaryKeyTransformer struct {
 	keySet *set.Set[string]
 }
 
+var _ abstract.SnapshotPartPreserver = (*ReplacePrimaryKeyTransformer)(nil)
+
+func (*ReplacePrimaryKeyTransformer) PreservesSnapshotParts() bool { return true }
+
 func (r *ReplacePrimaryKeyTransformer) Type() abstract.TransformerType {
 	return Type
 }

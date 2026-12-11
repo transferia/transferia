@@ -5,6 +5,7 @@ import (
 
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/pkg/abstract"
+	"github.com/transferia/transferia/pkg/abstract/changeitem"
 	"github.com/transferia/transferia/pkg/transformer"
 	"github.com/transferia/transferia/pkg/util/set"
 	"go.ytsaurus.tech/library/go/core/log"
@@ -43,6 +44,17 @@ func NewSkipEvents(transformer SkipEventsConfig, logger log.Logger) (*SkipEvents
 	}
 
 	return &SkipEvents{tables: tables, kinds: kinds}, nil
+}
+
+var _ abstract.SnapshotPartPreserver = (*SkipEvents)(nil)
+
+func (se *SkipEvents) PreservesSnapshotParts() bool {
+	for _, kind := range se.kinds.Slice() {
+		if changeitem.SystemKinds.Contains(kind) {
+			return false
+		}
+	}
+	return true
 }
 
 func (se *SkipEvents) Type() abstract.TransformerType {

@@ -75,6 +75,10 @@ func NewMongoPKExtenderTransformer(config Config, lgr log.Logger) (*MongoPKExten
 	return &MongoPKExtenderTransformer{tables: tables, expand: config.Expand, discriminatorField: config.DiscriminatorField, discriminatorValues: discriminatorValuesMap, logger: lgr}, nil
 }
 
+var _ abstract.SnapshotPartPreserver = (*MongoPKExtenderTransformer)(nil)
+
+func (t *MongoPKExtenderTransformer) PreservesSnapshotParts() bool { return t.expand }
+
 func (t *MongoPKExtenderTransformer) Type() abstract.TransformerType {
 	return Type
 }

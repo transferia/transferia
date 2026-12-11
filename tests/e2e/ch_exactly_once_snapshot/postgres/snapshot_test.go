@@ -8,7 +8,10 @@ import (
 	provider_postgres "github.com/transferia/transferia/pkg/providers/postgres"
 	"github.com/transferia/transferia/pkg/providers/postgres/pgrecipe"
 	"github.com/transferia/transferia/pkg/transformer"
+	transformer_filter "github.com/transferia/transferia/pkg/transformer/registry/filter"
+	"github.com/transferia/transferia/pkg/transformer/registry/filter_rows"
 	"github.com/transferia/transferia/pkg/transformer/registry/rename"
+	"github.com/transferia/transferia/pkg/transformer/registry/to_string"
 	eo "github.com/transferia/transferia/tests/e2e/ch_exactly_once_snapshot"
 	_ "github.com/transferia/transferia/tests/helpers/registration/postgres"
 )
@@ -63,5 +66,49 @@ func TestExactlyOnceSnapshotRenameTables(test *testing.T) {
 				require.Zero(test, originals)
 			})
 		}
+	})
+}
+
+func TestExactlyOnceSnapshotTransformations(test *testing.T) {
+	transforms := []transformer.Transformer{
+		{rename.RenameTablesTransformerType: rename.Config{RenameTables: []rename.RenameTable{{
+			OriginalName: rename.Table{Namespace: "public", Name: "rows"},
+			NewName:      rename.Table{Name: "transformed_rows"},
+		}}}},
+		{filterrows.Type: filterrows.Config{Filter: "id <= 16"}},
+		{transformer_filter.FilterColumnsTransformerType: transformer_filter.FilterColumnsConfig{
+			Columns: transformer_filter.Columns{ExcludeColumns: []string{"optional_value"}},
+		}},
+		{tostring.Type: tostring.Config{Columns: transformer_filter.Columns{IncludeColumns: []string{"id"}}}},
+	}
+	eo.ForDatabases(test, func(test *testing.T) {
+		test.Run("workers2", func(test *testing.T) {
+			source := pgrecipe.RecipeSource()
+			source.DBTables = []string{"public.rows"}
+			source.DesiredTableSize = 1
+			source.SnapshotDegreeOfParallelism = 4
+			target := eo.NewTarget(test, "")
+			eo.Run(test, source, target, 2, transforms...)
+
+			connection := eo.OpenTarget(test, target)
+			var columns []string
+			err := connection.QueryRow("SELECT groupArray(name) FROM system.columns WHERE database = ? AND table = 'transformed_rows'", target.Database).Scan(&columns)
+			require.NoError(test, err)
+			require.NotContains(test, columns, "optional_value")
+
+			rows, err := connection.Query("SELECT id, payload FROM transformed_rows ORDER BY toUInt64(id)")
+			require.NoError(test, err)
+			defer rows.Close()
+			index := 0
+			for rows.Next() {
+				var id, payload string
+				require.NoError(test, rows.Scan(&id, &payload))
+				index++
+				require.Equal(test, fmt.Sprint(index), id)
+				require.Equal(test, fmt.Sprintf("row-%d", index), payload)
+			}
+			require.NoError(test, rows.Err())
+			require.Equal(test, 16, index)
+		})
 	})
 }

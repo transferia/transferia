@@ -124,6 +124,10 @@ func (r *FilterRowsTransformer) Apply(input []abstract.ChangeItem) abstract.Tran
 	return abstract.TransformerResult{Transformed: transformed, Errors: errors}
 }
 
+var _ abstract.SnapshotPartPreserver = (*FilterRowsTransformer)(nil)
+
+func (*FilterRowsTransformer) PreservesSnapshotParts() bool { return true }
+
 func (r *FilterRowsTransformer) Type() abstract.TransformerType {
 	return Type
 }

@@ -44,6 +44,10 @@ type filteredTableSchema struct {
 	Columns  []abstract.ColSchema
 }
 
+var _ abstract.SnapshotPartPreserver = (*FilterColumnsTransformer)(nil)
+
+func (*FilterColumnsTransformer) PreservesSnapshotParts() bool { return true }
+
 func (f *FilterColumnsTransformer) Type() abstract.TransformerType {
 	return FilterColumnsTransformerType
 }

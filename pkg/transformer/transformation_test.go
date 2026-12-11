@@ -13,8 +13,15 @@ import (
 	"github.com/transferia/transferia/pkg/sink_factory"
 	"github.com/transferia/transferia/pkg/transformer"
 	transformer_filter "github.com/transferia/transferia/pkg/transformer/registry/filter"
+	"github.com/transferia/transferia/pkg/transformer/registry/filter_rows"
+	mongopkextender "github.com/transferia/transferia/pkg/transformer/registry/mongo_pk_extender"
+	"github.com/transferia/transferia/pkg/transformer/registry/problem_item_detector"
 	"github.com/transferia/transferia/pkg/transformer/registry/rename"
 	transformer_replace_primary_key "github.com/transferia/transferia/pkg/transformer/registry/replace_primary_key"
+	"github.com/transferia/transferia/pkg/transformer/registry/to_string"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
+	ya_zap "go.ytsaurus.tech/library/go/core/log/zap"
 )
 
 type mockSinker struct {
@@ -133,8 +140,9 @@ func TestSnapshotRenameRegistration(t *testing.T) {
 			require.NoError(t, err)
 			target := new(mockSinker)
 			sink := middleware(target)
-			require.NoError(t, sink.Push([]abstract.ChangeItem{{Kind: abstract.InitShardedTableLoad, Table: "archive"}}))
-			err = sink.Push([]abstract.ChangeItem{{Kind: abstract.InitShardedTableLoad, Table: "orders"}})
+			schema := abstract.NewTableSchema([]abstract.ColSchema{abstract.MakeTypedColSchema("id", "int64", true)})
+			require.NoError(t, sink.Push([]abstract.ChangeItem{{Kind: abstract.InitShardedTableLoad, Table: "archive", TableSchema: schema}}))
+			err = sink.Push([]abstract.ChangeItem{{Kind: abstract.InitShardedTableLoad, Table: "orders", TableSchema: schema}})
 			require.ErrorContains(t, err, tc.wantError)
 			require.True(t, abstract.IsFatal(err))
 			require.Len(t, target.gotItems, 1)
@@ -143,9 +151,7 @@ func TestSnapshotRenameRegistration(t *testing.T) {
 }
 
 func TestSnapshotRejectsUnmarkedTransformation(t *testing.T) {
-	cfg := transformer.Transformer{transformer_filter.FilterColumnsTransformerType: transformer_filter.FilterColumnsConfig{
-		Columns: transformer_filter.Columns{IncludeColumns: []string{"id"}},
-	}}
+	cfg := transformer.Transformer{problemitemdetector.TransformerType: problemitemdetector.Config{}}
 	transfer := &model.Transfer{Transformation: &model.Transformation{Transformers: &transformer.Transformers{
 		Transformers: []transformer.Transformer{cfg},
 	}}}
@@ -156,4 +162,100 @@ func TestSnapshotRejectsUnmarkedTransformation(t *testing.T) {
 	require.True(t, abstract.IsFatal(err))
 	_, err = middlewares.Transformation(transfer, logger.Log, registry)
 	require.NoError(t, err)
+}
+
+func TestSnapshotTransformerConfiguration(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		cfg       transformer.Transformer
+		supported bool
+	}{
+		{"skip data events", transformer.Transformer{transformer_filter.SkipEventsTransformerType: transformer_filter.SkipEventsConfig{Events: []string{string(abstract.InsertKind)}}}, true},
+		{"skip end of part", transformer.Transformer{transformer_filter.SkipEventsTransformerType: transformer_filter.SkipEventsConfig{Events: []string{string(abstract.DoneTableLoad)}}}, false},
+		{"expand Mongo key", transformer.Transformer{mongopkextender.Type: mongopkextender.Config{Expand: true}}, true},
+		{"collapse Mongo key", transformer.Transformer{mongopkextender.Type: mongopkextender.Config{}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			transfer := &model.Transfer{Transformation: &model.Transformation{Transformers: &transformer.Transformers{
+				Transformers: []transformer.Transformer{tc.cfg},
+			}}}
+			registry := solomon.NewRegistry(solomon.NewRegistryOpts())
+			runtime := abstract.TransformationRuntimeOpts{JobIndex: 0, ExactlyOnceSnapshot: true}
+			_, err := middlewares.TransformationWithRuntimeOptions(transfer, logger.Log, registry, runtime)
+			if tc.supported {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, "does not support exactly-once snapshots")
+			require.True(t, abstract.IsFatal(err))
+		})
+	}
+}
+
+func TestTransformationWarningsOmitRowValues(t *testing.T) {
+	core, warnings := observer.New(zap.WarnLevel)
+	lgr := ya_zap.NewWithCore(core)
+	filter, err := filterrows.NewFilterRowsTransformer(filterrows.Config{Filter: "id > 0"}, lgr)
+	require.NoError(t, err)
+	config := &transformer.Transformers{ErrorsOutput: &transformer.ErrorsOutput{Type: transformer.DevnullErrorsOutput}}
+	registry := solomon.NewRegistry(solomon.NewRegistryOpts())
+	sink := transformer.Sinker(config, abstract.TransformationRuntimeOpts{}, []abstract.Transformer{filter}, lgr, registry)(new(mockSinker))
+
+	const privateValue = "private-row-value"
+	row := abstract.ChangeItem{
+		Kind:         abstract.InsertKind,
+		Table:        "orders",
+		TableSchema:  abstract.NewTableSchema([]abstract.ColSchema{abstract.MakeTypedColSchema("id", "int64", true)}),
+		ColumnNames:  []string{"id"},
+		ColumnValues: []any{privateValue},
+	}
+	require.NoError(t, sink.Push([]abstract.ChangeItem{row}))
+	require.Positive(t, warnings.FilterMessageSnippet("transformation plan applied for table").FilterMessageSnippet("Unsupported type pair").Len())
+	require.Zero(t, warnings.FilterMessageSnippet(privateValue).Len())
+}
+
+func TestSnapshotTransformationFailurePreventsFinishingPart(t *testing.T) {
+	filter, err := filterrows.NewFilterRowsTransformer(filterrows.Config{Filter: "id > 0"}, logger.Log)
+	require.NoError(t, err)
+	target := new(mockSinker)
+	runtime := abstract.TransformationRuntimeOpts{JobIndex: 0, ExactlyOnceSnapshot: true}
+	registry := solomon.NewRegistry(solomon.NewRegistryOpts())
+	sink := transformer.Sinker(nil, runtime, []abstract.Transformer{filter}, logger.Log, registry)(target)
+	schema := abstract.NewTableSchema([]abstract.ColSchema{abstract.MakeTypedColSchema("id", "int64", true)})
+	begin := abstract.ChangeItem{Kind: abstract.InitTableLoad, Table: "orders", PartID: "1", TableSchema: schema}
+	require.NoError(t, sink.Push([]abstract.ChangeItem{begin}))
+	row := begin
+	row.Kind = abstract.InsertKind
+	row.ColumnNames = []string{"id"}
+	row.ColumnValues = []any{"invalid integer"}
+	err = sink.Push([]abstract.ChangeItem{row})
+	require.ErrorContains(t, err, "snapshot transformation failed")
+	done := begin
+	done.Kind = abstract.DoneTableLoad
+	require.ErrorIs(t, sink.Push([]abstract.ChangeItem{done}), err)
+	require.Equal(t, []abstract.ChangeItem{begin}, target.gotItems)
+}
+
+func TestSnapshotPassesCleanupBeforeSchemaDiscovery(t *testing.T) {
+	target := new(mockSinker)
+	runtime := abstract.TransformationRuntimeOpts{JobIndex: 0, ExactlyOnceSnapshot: true}
+	registry := solomon.NewRegistry(solomon.NewRegistryOpts())
+	sink := transformer.Sinker(nil, runtime, []abstract.Transformer{&tostring.ToStringTransformer{}}, logger.Log, registry)(target)
+
+	cleanup := abstract.ChangeItem{Kind: abstract.TruncateTableKind, Table: "orders"}
+	require.NoError(t, sink.Push([]abstract.ChangeItem{cleanup}))
+	require.Equal(t, []abstract.ChangeItem{cleanup}, target.gotItems)
+}
+
+func TestSnapshotRejectsRowWithoutSchema(t *testing.T) {
+	target := new(mockSinker)
+	runtime := abstract.TransformationRuntimeOpts{JobIndex: 0, ExactlyOnceSnapshot: true}
+	registry := solomon.NewRegistry(solomon.NewRegistryOpts())
+	sink := transformer.Sinker(nil, runtime, []abstract.Transformer{&tostring.ToStringTransformer{}}, logger.Log, registry)(target)
+
+	row := abstract.ChangeItem{Kind: abstract.InsertKind, Table: "orders", ColumnNames: []string{"id"}, ColumnValues: []any{123}}
+	err := sink.Push([]abstract.ChangeItem{row})
+	require.ErrorContains(t, err, `requires a schema for event "insert"`)
+	require.True(t, abstract.IsFatal(err))
+	require.Empty(t, target.gotItems)
 }
