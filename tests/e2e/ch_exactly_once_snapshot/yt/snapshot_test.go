@@ -8,7 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	provider_yt "github.com/transferia/transferia/pkg/providers/yt"
-	"github.com/transferia/transferia/pkg/providers/yt/yt_client"
+	"github.com/transferia/transferia/pkg/ytclient"
 	eo "github.com/transferia/transferia/tests/e2e/ch_exactly_once_snapshot"
 	_ "github.com/transferia/transferia/tests/helpers/registration/yt"
 	ytschema "go.ytsaurus.tech/yt/go/schema"
@@ -17,7 +17,7 @@ import (
 )
 
 func TestExactlyOnceSnapshot(test *testing.T) {
-	client, err := yt_client.NewYtClientWrapper(yt_client.HTTP, nil, &yt.Config{Proxy: os.Getenv("YT_PROXY")})
+	client, err := ytclient.NewHTTP(yt.Config{Proxy: os.Getenv("YT_PROXY")}, nil)
 	require.NoError(test, err)
 	const sourcePath = "//home/eo_snapshot"
 	const expectedRows = 60000

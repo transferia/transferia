@@ -13,6 +13,7 @@ import (
 	provider_yt "github.com/transferia/transferia/pkg/providers/yt"
 	"github.com/transferia/transferia/pkg/providers/yt/yt_client"
 	"github.com/transferia/transferia/pkg/util"
+	"github.com/transferia/transferia/pkg/ytclient"
 	"go.ytsaurus.tech/library/go/core/log"
 	ytschema "go.ytsaurus.tech/yt/go/schema"
 	"go.ytsaurus.tech/yt/go/ypath"
@@ -286,7 +287,7 @@ func NewStorage(config *provider_yt.YtStorageParams) (*Storage, error) {
 			AllowRequestsFromJob:  true,
 			DisableProxyDiscovery: config.DisableProxyDiscovery,
 		}
-		ytClient, err = yt_client.NewYtClientWrapper(yt_client.HTTP, nil, &ytConfig)
+		ytClient, err = ytclient.NewHTTP(ytConfig, nil)
 	}
 
 	if err != nil {

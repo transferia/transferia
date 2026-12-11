@@ -14,9 +14,9 @@ import (
 	provider_ydb "github.com/transferia/transferia/pkg/providers/ydb"
 	provider_yt "github.com/transferia/transferia/pkg/providers/yt"
 	yt_storage "github.com/transferia/transferia/pkg/providers/yt/storage"
-	"github.com/transferia/transferia/pkg/providers/yt/yt_client"
 	_ "github.com/transferia/transferia/pkg/transformer/registry/system_fields_adder"
 	"github.com/transferia/transferia/pkg/worker/tasks"
+	"github.com/transferia/transferia/pkg/ytclient"
 	"github.com/transferia/transferia/tests/helpers/network"
 	_ "github.com/transferia/transferia/tests/helpers/registration/ydb"
 	_ "github.com/transferia/transferia/tests/helpers/registration/yt"
@@ -110,8 +110,8 @@ func TestSnapshot(t *testing.T) {
 	})
 
 	t.Run("check data", func(t *testing.T) {
-		config := new(yt.Config)
-		client, err := yt_client.NewYtClientWrapper(yt_client.HTTP, nil, config)
+		config := yt.Config{}
+		client, err := ytclient.NewHTTP(config, nil)
 		require.NoError(t, err)
 
 		tablePath := ypath.Path(dst.Path()).Child(tableName)

@@ -14,8 +14,8 @@ import (
 	provider_ydb "github.com/transferia/transferia/pkg/providers/ydb"
 	"github.com/transferia/transferia/pkg/providers/ydb/logadapter"
 	provider_yt "github.com/transferia/transferia/pkg/providers/yt"
-	"github.com/transferia/transferia/pkg/providers/yt/yt_client"
 	"github.com/transferia/transferia/pkg/xtls"
+	"github.com/transferia/transferia/pkg/ytclient"
 	"github.com/transferia/transferia/tests/helpers/delivery"
 	_ "github.com/transferia/transferia/tests/helpers/registration/ydb"
 	_ "github.com/transferia/transferia/tests/helpers/registration/yt"
@@ -144,7 +144,7 @@ func prepareTargetTable(t *testing.T) {
 }
 
 func createTestData(t *testing.T) {
-	ytc, err := yt_client.NewYtClientWrapper(yt_client.HTTP, nil, &yt.Config{Proxy: Source.YtProxy})
+	ytc, err := ytclient.NewHTTP(yt.Config{Proxy: Source.YtProxy}, nil)
 	require.NoError(t, err)
 
 	sch := ytschema.Schema{

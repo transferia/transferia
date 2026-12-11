@@ -10,8 +10,8 @@ import (
 	"github.com/transferia/transferia/library/go/test/yatest"
 	"github.com/transferia/transferia/pkg/cleanup"
 	"github.com/transferia/transferia/pkg/config/env"
-	"github.com/transferia/transferia/pkg/providers/yt/yt_client"
 	"github.com/transferia/transferia/pkg/randutil"
+	"github.com/transferia/transferia/pkg/ytclient"
 	"go.ytsaurus.tech/library/go/core/log"
 	"go.ytsaurus.tech/yt/go/ypath"
 	"go.ytsaurus.tech/yt/go/yt"
@@ -70,7 +70,7 @@ func DataplaneExecutablePath(cluster, revision string) ypath.Path {
 }
 
 func uploadExe(exePrefix, exePath string) error {
-	client, err := yt_client.NewYtClientWrapper(yt_client.HTTP, nil, new(yt.Config))
+	client, err := ytclient.NewHTTP(yt.Config{}, nil)
 	if err != nil {
 		return xerrors.Errorf("unable to initialize yt client: %w", err)
 	}

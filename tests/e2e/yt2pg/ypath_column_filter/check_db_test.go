@@ -12,7 +12,7 @@ import (
 	"github.com/transferia/transferia/pkg/abstract/model"
 	provider_postgres "github.com/transferia/transferia/pkg/providers/postgres"
 	provider_yt "github.com/transferia/transferia/pkg/providers/yt"
-	"github.com/transferia/transferia/pkg/providers/yt/yt_client"
+	"github.com/transferia/transferia/pkg/ytclient"
 	"github.com/transferia/transferia/tests/helpers/delivery"
 	_ "github.com/transferia/transferia/tests/helpers/registration/postgres"
 	_ "github.com/transferia/transferia/tests/helpers/registration/yt"
@@ -70,7 +70,7 @@ func TestSnapshot(t *testing.T) {
 }
 
 func fillSource(t *testing.T) {
-	ytc, err := yt_client.NewYtClientWrapper(yt_client.HTTP, nil, &yt.Config{Proxy: Source.YtProxy})
+	ytc, err := ytclient.NewHTTP(yt.Config{Proxy: Source.YtProxy}, nil)
 	require.NoError(t, err)
 
 	sch := ytschema.Schema{

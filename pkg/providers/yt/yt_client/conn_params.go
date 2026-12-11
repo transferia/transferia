@@ -6,6 +6,7 @@ import (
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/pkg/config/env"
 	"github.com/transferia/transferia/pkg/credentials"
+	"github.com/transferia/transferia/pkg/ytclient"
 	"go.ytsaurus.tech/library/go/core/log"
 	"go.ytsaurus.tech/yt/go/yt"
 )
@@ -63,5 +64,5 @@ func FromConnParams(cfg ConnParams, lgr log.Logger, opts ...HTTPOption) (yt.Clie
 		ytConfig.CompressionCodec = cfg.CompressionCodec()
 	}
 
-	return NewYtClientWrapper(HTTP, lgr, &ytConfig, opts...)
+	return ytclient.NewHTTP(ytConfig, lgr, opts...)
 }

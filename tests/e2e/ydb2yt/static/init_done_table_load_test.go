@@ -12,7 +12,7 @@ import (
 	"github.com/transferia/transferia/pkg/abstract/model"
 	provider_ydb "github.com/transferia/transferia/pkg/providers/ydb"
 	provider_yt "github.com/transferia/transferia/pkg/providers/yt"
-	"github.com/transferia/transferia/pkg/providers/yt/yt_client"
+	"github.com/transferia/transferia/pkg/ytclient"
 	"github.com/transferia/transferia/tests/helpers/delivery"
 	"github.com/transferia/transferia/tests/helpers/network"
 	_ "github.com/transferia/transferia/tests/helpers/registration/ydb"
@@ -86,8 +86,8 @@ func TestGroup(t *testing.T) {
 	// check data
 
 	// To run test locally set YT_PROXY and YT_TOKEN
-	config := new(yt.Config)
-	client, err := yt_client.NewYtClientWrapper(yt_client.HTTP, nil, config)
+	config := yt.Config{}
+	client, err := ytclient.NewHTTP(config, nil)
 	require.NoError(t, err)
 
 	reader, err := client.ReadTable(context.Background(), ypath.Path(dst.Path()).Child("_foo/inserts_delete_test"), nil)

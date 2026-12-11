@@ -15,7 +15,7 @@ import (
 	"github.com/transferia/transferia/pkg/abstract/model"
 	clickhouse_model "github.com/transferia/transferia/pkg/providers/clickhouse/model"
 	provider_yt "github.com/transferia/transferia/pkg/providers/yt"
-	"github.com/transferia/transferia/pkg/providers/yt/yt_client"
+	"github.com/transferia/transferia/pkg/ytclient"
 	"github.com/transferia/transferia/tests/helpers/delivery"
 	_ "github.com/transferia/transferia/tests/helpers/registration/clickhouse"
 	_ "github.com/transferia/transferia/tests/helpers/registration/yt"
@@ -173,7 +173,7 @@ var YtColumns = []ytschema.Column{
 }
 
 func createTestData(t *testing.T) {
-	ytc, err := yt_client.NewYtClientWrapper(yt_client.HTTP, nil, &yt.Config{Proxy: Source.YtProxy})
+	ytc, err := ytclient.NewHTTP(yt.Config{Proxy: Source.YtProxy}, nil)
 	require.NoError(t, err)
 
 	sch := ytschema.Schema{

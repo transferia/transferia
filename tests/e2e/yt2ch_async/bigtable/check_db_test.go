@@ -17,7 +17,7 @@ import (
 	"github.com/transferia/transferia/pkg/providers/clickhouse/httpclient"
 	clickhouse_model "github.com/transferia/transferia/pkg/providers/clickhouse/model"
 	provider_yt "github.com/transferia/transferia/pkg/providers/yt"
-	"github.com/transferia/transferia/pkg/providers/yt/yt_client"
+	"github.com/transferia/transferia/pkg/ytclient"
 	"github.com/transferia/transferia/tests/helpers/delivery"
 	_ "github.com/transferia/transferia/tests/helpers/registration/clickhouse"
 	_ "github.com/transferia/transferia/tests/helpers/registration/yt"
@@ -87,7 +87,7 @@ func TestBigTable(t *testing.T) {
 	chClient, err := httpclient.NewHTTPClientImpl(storageParams.ToConnParams())
 	require.NoError(t, err)
 
-	ytc, err := yt_client.NewYtClientWrapper(yt_client.HTTP, nil, &yt.Config{Proxy: Source.YtProxy, Token: Source.YtToken})
+	ytc, err := ytclient.NewHTTP(yt.Config{Proxy: Source.YtProxy, Token: Source.YtToken}, nil)
 	require.NoError(t, err)
 
 	var rowCount int

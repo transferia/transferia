@@ -20,9 +20,9 @@ import (
 	s3_model "github.com/transferia/transferia/pkg/providers/s3/model"
 	"github.com/transferia/transferia/pkg/providers/s3/s3recipe"
 	provider_yt "github.com/transferia/transferia/pkg/providers/yt"
-	"github.com/transferia/transferia/pkg/providers/yt/yt_client"
 	"github.com/transferia/transferia/pkg/terryid"
 	"github.com/transferia/transferia/pkg/worker/tasks"
+	"github.com/transferia/transferia/pkg/ytclient"
 	"github.com/transferia/transferia/tests/helpers/delivery"
 	mocksink "github.com/transferia/transferia/tests/helpers/mock_sink"
 	_ "github.com/transferia/transferia/tests/helpers/registration/s3"
@@ -95,7 +95,7 @@ func TestBigTable(t *testing.T) {
 	transfer := transferhelpers.MakeTransfer(transferhelpers.TransferID, source, target, transferType)
 	delivery.Activate(t, transfer)
 
-	ytc, err := yt_client.NewYtClientWrapper(yt_client.HTTP, nil, &yt.Config{Proxy: source.YtProxy, Token: source.YtToken})
+	ytc, err := ytclient.NewHTTP(yt.Config{Proxy: source.YtProxy, Token: source.YtToken}, nil)
 	require.NoError(t, err)
 
 	var rowCount int64
@@ -216,7 +216,7 @@ func TestBigTableWithParallelWorkers(t *testing.T) {
 	wg.Wait()
 	logger.Log.Info("All workers completed")
 
-	ytc, err := yt_client.NewYtClientWrapper(yt_client.HTTP, nil, &yt.Config{Proxy: source.YtProxy, Token: source.YtToken})
+	ytc, err := ytclient.NewHTTP(yt.Config{Proxy: source.YtProxy, Token: source.YtToken}, nil)
 	require.NoError(t, err)
 
 	var rowCount int64

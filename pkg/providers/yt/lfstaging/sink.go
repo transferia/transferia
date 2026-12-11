@@ -8,7 +8,7 @@ import (
 	"github.com/transferia/transferia/pkg/abstract"
 	"github.com/transferia/transferia/pkg/abstract/model"
 	provider_yt "github.com/transferia/transferia/pkg/providers/yt"
-	"github.com/transferia/transferia/pkg/providers/yt/yt_client"
+	"github.com/transferia/transferia/pkg/ytclient"
 	"go.ytsaurus.tech/library/go/core/log"
 	"go.ytsaurus.tech/yt/go/guid"
 	ytschema "go.ytsaurus.tech/yt/go/schema"
@@ -188,12 +188,12 @@ func NewSinker(
 	transfer *model.Transfer,
 	logger log.Logger,
 ) (abstract.Sinker, error) {
-	ytClient, err := yt_client.NewYtClientWrapper(yt_client.HTTP, logger, &yt.Config{
+	ytClient, err := ytclient.NewHTTP(yt.Config{
 		Proxy:                 cfg.Cluster,
 		Token:                 cfg.YtToken,
 		AllowRequestsFromJob:  true,
 		DisableProxyDiscovery: false,
-	})
+	}, logger)
 	if err != nil {
 		return nil, xerrors.Errorf("Cannot create yt client: %w", err)
 	}
