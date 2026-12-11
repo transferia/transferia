@@ -88,7 +88,7 @@ func (p *Part) ToTablePart() (*abstract.TableDescription, error) {
 	if p.nodeID == (yt.NodeID{}) || p.txID == (yt.TxID{}) {
 		return nil, xerrors.New("YT part requires nonempty node and snapshot transaction ids")
 	}
-	if len(p.cookie) == 0 {
+	if len(p.cookie) == 0 && (p.rowCount != 0 || len(p.ranges) != 0) {
 		return nil, xerrors.New("YT part requires a partition cookie")
 	}
 	payload, err := json.Marshal(partDescriptor{

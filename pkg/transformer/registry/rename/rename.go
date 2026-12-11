@@ -39,6 +39,10 @@ type RenameTableTransformer struct {
 	AltNames map[abstract.TableID]abstract.TableID
 }
 
+var _ abstract.SnapshotPartPreserver = (*RenameTableTransformer)(nil)
+
+func (*RenameTableTransformer) PreservesSnapshotParts() bool { return true }
+
 func (r *RenameTableTransformer) Type() abstract.TransformerType {
 	return RenameTablesTransformerType
 }

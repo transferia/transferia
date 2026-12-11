@@ -22,7 +22,10 @@ func (t Transformation) Validate() error {
 	}
 	var errs error
 	for _, tr := range t.Transformers.Transformers {
-		_, err := transformer.New(tr.Type(), tr.Config(), logger.Log, abstract.TransformationRuntimeOpts{JobIndex: 0})
+		_, err := transformer.New(tr.Type(), tr.Config(), logger.Log, abstract.TransformationRuntimeOpts{
+			JobIndex:            0,
+			ExactlyOnceSnapshot: false,
+		})
 		if err != nil {
 			errs = multierr.Append(errs, xerrors.Errorf("unable to construct: %s(%s): %w", tr.Type(), tr.ID(), err))
 		}

@@ -37,6 +37,8 @@ import (
 	"github.com/transferia/transferia/pkg/providers/clickhouse/snapshot/part_uploader"
 	"github.com/transferia/transferia/pkg/providers/clickhouse/snapshot/transfer_state"
 	"github.com/transferia/transferia/pkg/providers/metrika/ddlbuilder"
+	"github.com/transferia/transferia/pkg/transformer"
+	"github.com/transferia/transferia/pkg/transformer/registry/rename"
 	"go.ytsaurus.tech/library/go/core/log"
 )
 
@@ -380,8 +382,15 @@ func TestIntegrationReplicatedCandidate(test *testing.T) {
 
 func TestIntegrationPoisonedAttempt(test *testing.T) {
 	sink := newIntegrationSink(test, model.Drop, false)
-	init := abstract.ChangeItem{Kind: abstract.InitShardedTableLoad, Schema: "public", Table: "t"}
-	require.NoError(test, sink.Push([]abstract.ChangeItem{init}))
+	renameOrders := rename.NewRenameTableTransformer(rename.Config{RenameTables: []rename.RenameTable{{
+		OriginalName: rename.Table{Namespace: "public", Name: "orders"}, NewName: rename.Table{Name: "t"},
+	}}})
+	runtime := abstract.TransformationRuntimeOpts{JobIndex: 0, ExactlyOnceSnapshot: true}
+	middleware := transformer.Sinker(nil, runtime, []abstract.Transformer{renameOrders}, logger.Log, solomon.NewRegistry(solomon.NewRegistryOpts()))
+	firstAttempt := middleware(sink)
+	init := abstract.ChangeItem{Kind: abstract.InitShardedTableLoad, Schema: "public", Table: "orders"}
+	require.NoError(test, firstAttempt.Push([]abstract.ChangeItem{init}))
+	require.Equal(test, "t", loadSnapshotTable(test, sink, abstract.TableID{Name: "t"}).DestinationTableName())
 	init.Kind = abstract.InitTableLoad
 	write := testWriteRows(sink)
 	writes := 0
@@ -393,17 +402,18 @@ func TestIntegrationPoisonedAttempt(test *testing.T) {
 		return xerrors.New("lost INSERT response")
 	},
 	)
-	require.NoError(test, sink.Push([]abstract.ChangeItem{init}))
-	row := abstract.ChangeItem{Kind: abstract.InsertKind, TableSchema: snapshotTestSchema, ColumnNames: []string{"id", "version"}, Schema: "public", Table: "t", ColumnValues: []interface{}{uint64(1), uint64(2)}}
-	require.Error(test, sink.Push([]abstract.ChangeItem{row}))
-	require.Error(test, sink.Push([]abstract.ChangeItem{row}))
+	require.NoError(test, firstAttempt.Push([]abstract.ChangeItem{init}))
+	row := abstract.ChangeItem{Kind: abstract.InsertKind, TableSchema: snapshotTestSchema, ColumnNames: []string{"id", "version"}, Schema: "public", Table: "orders", ColumnValues: []interface{}{uint64(1), uint64(2)}}
+	require.Error(test, firstAttempt.Push([]abstract.ChangeItem{row}))
+	require.Error(test, firstAttempt.Push([]abstract.ChangeItem{row}))
 	require.Equal(test, 1, writes)
 	// A new whole-part attempt writes to a new table and is the only selected one.
 	retry := newIntegrationWorker(test, sink, sink.publicationStore.OperationID())
 	setTestAppendRows(test, retry, write)
-	require.NoError(test, retry.Push([]abstract.ChangeItem{init, row}))
+	retryAttempt := middleware(retry)
+	require.NoError(test, retryAttempt.Push([]abstract.ChangeItem{init, row}))
 	init.Kind = abstract.DoneTableLoad
-	require.NoError(test, retry.Push([]abstract.ChangeItem{init}))
+	require.NoError(test, retryAttempt.Push([]abstract.ChangeItem{init}))
 	require.NoError(test, retry.Commit(context.Background()))
 	count, err := retry.tablesClient.CountPhysicalRows(context.Background(), "127.0.0.1", "t")
 	require.NoError(test, err)

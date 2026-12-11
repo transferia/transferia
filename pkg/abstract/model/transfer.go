@@ -118,7 +118,10 @@ func (f *Transfer) LogTrasformersChain(lgr log.Logger) {
 	if f.HasExtraTransformation() {
 		fullChain := make([]abstract.Transformer, 0)
 		for _, cfg := range f.TransformationConfigs() {
-			tr, err := transformer.New(cfg.Type(), cfg.Config(), lgr, abstract.TransformationRuntimeOpts{JobIndex: f.CurrentJobIndex()})
+			tr, err := transformer.New(cfg.Type(), cfg.Config(), lgr, abstract.TransformationRuntimeOpts{
+				JobIndex:            f.CurrentJobIndex(),
+				ExactlyOnceSnapshot: false,
+			})
 			if err != nil {
 				lgr.Warnf("unable to init transformer %s for logging: %v", cfg.Type(), err)
 				continue

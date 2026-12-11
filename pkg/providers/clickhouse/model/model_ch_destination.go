@@ -177,6 +177,12 @@ func (d *ChDestination) Transformer() map[string]string {
 	return d.TransformerConfig
 }
 
+func (d *ChDestination) BuildTransformationRuntimeOpts(replicationStage bool) abstract.TransformationRuntimeOpts {
+	var runtime abstract.TransformationRuntimeOpts
+	runtime.ExactlyOnceSnapshot = !replicationStage && d.ExactlyOnceSnapshot
+	return runtime
+}
+
 func (d *ChDestination) CleanupMode() model.CleanupType {
 	return d.Cleanup
 }

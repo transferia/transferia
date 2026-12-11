@@ -28,6 +28,8 @@ type transformation struct {
 	logger       log.Logger
 	mutex        sync.Mutex
 	runtimeOpts  abstract.TransformationRuntimeOpts
+
+	snapshotTableSources map[abstract.TableID]abstract.TableID
 }
 
 func (u *transformation) clone() *transformation {
@@ -41,6 +43,8 @@ func (u *transformation) clone() *transformation {
 		logger:       u.logger,
 		mutex:        sync.Mutex{},
 		runtimeOpts:  u.runtimeOpts,
+
+		snapshotTableSources: nil,
 	}
 }
 func (u *transformation) AddTablePlan(table abstract.TableID, schema *abstract.TableSchema) ([]abstract.Transformer, error) {
@@ -151,12 +155,34 @@ func (u *transformation) Push(items []abstract.ChangeItem) error {
 	u.sta.Errors.Add(int64(len(errors)))
 	u.logFormatStringIfErrors(errors, "transformation of %d plans applied in %s; converted %d into %d items (%+d items), %d errors", len(plans), elapsed.String(), itemsIncomingCount, itemsTransformedCount, -itemsDroppedCount, len(errors))
 	if len(errors) > 0 {
+		if u.runtimeOpts.ExactlyOnceSnapshot {
+			return abstract.NewFatalError(xerrors.Errorf("snapshot transformation failed: %w", errors[0].Error))
+		}
 		if err := u.pushErrors(errors); err != nil {
 			return xerrors.Errorf("failed to process transformation errors: %w", err)
 		}
 	}
 	return u.sink.Push(transformed)
 }
+
+// One service sink sees InitShardedTableLoad for every selected table before
+// workers start. Two sources with the same output ID would share ready parts.
+func (u *transformation) registerSnapshotTable(source abstract.TableID, output abstract.TableID) error {
+	if output.Name == "" || (output.IsSystemTable() && output != source) {
+		return xerrors.Errorf("snapshot table %s maps to an empty or reserved table name %q", source, output.Name)
+	}
+	u.mutex.Lock()
+	defer u.mutex.Unlock()
+	if u.snapshotTableSources == nil {
+		u.snapshotTableSources = make(map[abstract.TableID]abstract.TableID)
+	}
+	if previous, ok := u.snapshotTableSources[output]; ok && previous != source {
+		return xerrors.Errorf("snapshot tables %s and %s map to the same table %s", previous, source, output)
+	}
+	u.snapshotTableSources[output] = source
+	return nil
+}
+
 func (u *transformation) Close() error {
 	if u.sink != nil {
 		return u.sink.Close()
@@ -278,6 +304,18 @@ func (u *transformation) do(tableID abstract.TableID, tablePlans map[string][]ab
 			currentSchemaHash = hash
 		}
 	}
+	if u.runtimeOpts.ExactlyOnceSnapshot {
+		for i := range result.Transformed {
+			item := &result.Transformed[i]
+			if item.Kind != abstract.InitShardedTableLoad {
+				continue
+			}
+			if err := u.registerSnapshotTable(tableID, item.TableID()); err != nil {
+				result.Errors = append(result.Errors, abstract.TransformerError{Input: *item, Error: err})
+				break
+			}
+		}
+	}
 	resCh <- result
 }
 func (u *transformation) MakeSinkMiddleware() abstract.SinkOption {
@@ -320,6 +358,8 @@ func Sinker(
 			logger:       lgr,
 			mutex:        sync.Mutex{},
 			runtimeOpts:  runtime,
+
+			snapshotTableSources: nil,
 		}
 		return tt.MakeSinkMiddleware()(s)
 	}

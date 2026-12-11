@@ -434,26 +434,38 @@ func TestFilteredTableListColumnProjection(t *testing.T) {
 	require.Equal(t, "Column_1", cols[0].ColumnName)
 }
 
-// TestShardTableSkipsEmptyTables covers P1#2: empty tables produce no parts.
-func TestShardTableSkipsEmptyTables(t *testing.T) {
+func TestShardTableKeepsEmptyTables(t *testing.T) {
 	env, cancel := recipe.NewEnv(t)
 	defer cancel()
 	ctx := context.Background()
 
-	rootPath := ypath.Path("//home/cdc/junk/TestShardTableSkipsEmptyTables")
+	rootPath := ypath.Path("//home/cdc/junk/TestShardTableKeepsEmptyTables")
 	_, err := env.YT.CreateNode(ctx, rootPath, yt.NodeMap, &yt.CreateNodeOptions{Recursive: true})
 	require.NoError(t, err)
 	defer func() { _ = env.YT.RemoveNode(ctx, rootPath, &yt.RemoveNodeOptions{Recursive: true}) }()
 	require.NoError(t, createTestTable(env, ctx, rootPath.Child("empty_table"))) // 0 rows
 
-	src, err := NewSource(logger.Log, solomon.NewRegistry(solomon.NewRegistryOpts()), testYtSourceCfg(rootPath), nil)
+	include := rootPath.Child("empty_table").String() + "{Column_1}"
+	src, err := NewSource(logger.Log, solomon.NewRegistry(solomon.NewRegistryOpts()), testYtSourceCfg(rootPath), []string{include})
 	require.NoError(t, err)
 	require.NoError(t, src.BeginSnapshot(ctx))
 	defer func() { _ = src.EndSnapshot(ctx) }()
 
-	parts, err := src.ShardTable(ctx, abstract.TableDescription{Name: "empty_table", Schema: ""})
+	table := abstract.TableDescription{Name: "empty_table"}
+	parts, err := src.ShardTable(ctx, table)
 	require.NoError(t, err)
-	require.Empty(t, parts)
+	require.Len(t, parts, 1)
+	require.Equal(t, table.ID(), parts[0].ID())
+	part, err := assignedPart(parts[0])
+	require.NoError(t, err)
+	require.NotNil(t, part)
+	require.Equal(t, src.txID, part.TxID())
+	require.Equal(t, []string{"Column_1"}, part.Columns())
+	require.Zero(t, part.RowCount())
+	require.NoError(t, src.LoadTable(ctx, parts[0], func([]abstract.ChangeItem) error {
+		t.Error("an empty table emitted rows")
+		return nil
+	}))
 }
 
 // TestShardTableGlobalBudget checks the source-level plumbing of the shard

@@ -528,17 +528,8 @@ func ValidateSnapshotConfiguration(transfer *model.Transfer, operationID string,
 	if operationID == "" {
 		return nil, abstract.NewFatalError(xerrors.New("exactly-once snapshot requires an operation ID"))
 	}
-	if dstConfig.TTL != "" || dstConfig.Rotation != nil || dstConfig.ForceJSONMode || transfer.HasPublicTransformation() {
-		return nil, abstract.NewFatalError(xerrors.New("exactly-once snapshots currently require native INSERT, no TTL/rotation and no transformations"))
-	}
-	// Source-specific table-name normalization preserves the rows and is safe
-	// for snapshot bookkeeping. Other internal transformations remain forbidden.
-	if transfer.Transformation != nil {
-		for _, transformation := range transfer.Transformation.ExtraTransformers {
-			if transformation.Type() != "ydb-path-relativizer-transformer" {
-				return nil, abstract.NewFatalError(xerrors.New("exactly-once snapshots do not support row-changing source transformations"))
-			}
-		}
+	if dstConfig.TTL != "" || dstConfig.Rotation != nil || dstConfig.ForceJSONMode {
+		return nil, abstract.NewFatalError(xerrors.New("exactly-once snapshots currently require native INSERT and no TTL/rotation"))
 	}
 	return dstConfig, nil
 }

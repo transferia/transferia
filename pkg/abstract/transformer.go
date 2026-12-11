@@ -23,8 +23,15 @@ func AddTransformer(transformerName string, transformer SinkOption) error {
 	return nil
 }
 
+// SnapshotPartPreserver keeps the Init/Done events around each part and routes
+// them and all output rows to the same (table ID, PartID) on every attempt.
+type SnapshotPartPreserver interface {
+	PreservesSnapshotParts() bool
+}
+
 type TransformationRuntimeOpts struct {
-	JobIndex int
+	JobIndex            int
+	ExactlyOnceSnapshot bool
 }
 
 type TransformerType string

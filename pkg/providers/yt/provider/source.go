@@ -547,9 +547,8 @@ func (s *source) EndSnapshot(ctx context.Context) error {
 // --- abstract.ShardingStorage ---
 
 // ShardTable takes a single table description (typically produced by
-// TableList) and expands it into YT SDK table partitions. Each returned
-// TableDescription carries row ranges in Filter and a JSON snapshot
-// descriptor (locked node, transaction, projection and SDK cookie) in Payload.
+// TableList) and expands it into YT SDK table partitions. The partition
+// descriptions carry row ranges in Filter and a JSON snapshot descriptor in Payload.
 //
 // The global shard budget is computed once per snapshot across all tables,
 // so a single table's part count depends on the whole listing and the desired
@@ -571,11 +570,21 @@ func (s *source) ShardTable(ctx context.Context, table abstract.TableDescription
 	if target == nil {
 		return nil, xerrors.Errorf("table %s not found in configured paths", table.Name)
 	}
+	if target.NodeID == nil {
+		return nil, xerrors.Errorf("table %s is not locked; ShardTable requires an active snapshot", table.Name)
+	}
+	s.mu.Lock()
+	tx, txID := s.tx, s.txID
+	s.mu.Unlock()
 	if target.RowCount == 0 {
-		// Empty tables produce no parts at all — parity with the legacy
-		// behaviour. The table stays in the TableMap, so the "no tables in
-		// snapshot" guard does not fire.
-		return []abstract.TableDescription{}, nil
+		// The worker needs the locked schema and projection even for an empty part.
+		part := dataobjects.NewPart(table.Name, *target.NodeID, nil, 0, nil, txID)
+		part.SetColumns(s.columnsFor(*target.NodeID))
+		description, err := part.ToTablePart()
+		if err != nil {
+			return nil, xerrors.Errorf("unable to describe empty YT table %s: %w", table.Name, err)
+		}
+		return []abstract.TableDescription{*description}, nil
 	}
 
 	shards := 0
@@ -599,12 +608,6 @@ func (s *source) ShardTable(ctx context.Context, table abstract.TableDescription
 		return nil, xerrors.Errorf("missing shard allocation for YT table %s", table.Name)
 	}
 
-	s.mu.Lock()
-	tx, txID := s.tx, s.txID
-	s.mu.Unlock()
-	if target.NodeID == nil {
-		return nil, xerrors.Errorf("table %s is not locked; ShardTable requires an active snapshot", table.Name)
-	}
 	columns, err := s.partitionColumns(ctx, target)
 	if err != nil {
 		return nil, xerrors.Errorf("unable to resolve partition columns for table %s: %w", table.Name, err)

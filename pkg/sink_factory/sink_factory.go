@@ -54,7 +54,8 @@ func MakeAsyncSinkWithAttemptMetrics(
 	makeStart := time.Now()
 	lgr.Debugf("MakeAsyncSink START src=%s dst=%s", transfer.SrcType(), transfer.DstType())
 	var pipelineAsync abstract.AsyncSink = nil
-	middleware, err := syncMiddleware(transfer, lgr, mtrcs, cp, attemptMetrics, opts...)
+	runtime := buildTransformationRuntimeOpts(transfer, config.ReplicationStage)
+	middleware, err := syncMiddleware(transfer, lgr, mtrcs, cp, attemptMetrics, runtime, opts...)
 	if err != nil {
 		lgr.Debugf("MakeAsyncSink FAILED (syncMiddleware) err=%v elapsed=%v", err, time.Since(makeStart))
 		return nil, xerrors.Errorf("error building sync middleware pipeline: %w", err)
@@ -80,6 +81,19 @@ func MakeAsyncSinkWithAttemptMetrics(
 	pipelineAsync = synchronizer.Measurer(lgr)(pipelineAsync)
 	lgr.Debugf("MakeAsyncSink DONE elapsed=%v", time.Since(makeStart))
 	return pipelineAsync, nil
+}
+
+type transformationRuntimeOptsBuilder interface {
+	BuildTransformationRuntimeOpts(replicationStage bool) abstract.TransformationRuntimeOpts
+}
+
+func buildTransformationRuntimeOpts(transfer *model.Transfer, replicationStage bool) abstract.TransformationRuntimeOpts {
+	var runtime abstract.TransformationRuntimeOpts
+	if builder, ok := transfer.Dst.(transformationRuntimeOptsBuilder); ok {
+		runtime = builder.BuildTransformationRuntimeOpts(replicationStage)
+	}
+	runtime.JobIndex = transfer.CurrentJobIndex()
+	return runtime
 }
 
 func MakeAsyncReplicationSink(
@@ -125,8 +139,8 @@ func MakeAsyncReplicationSink(
 	return asyncSink, nil
 }
 
-func syncMiddleware(transfer *model.Transfer, lgr log.Logger, mtrcs core_metrics.Registry, cp coordinator.Coordinator, attemptMetrics *stats.ReplicationAttemptMetrics, opts ...abstract.SinkOption) (abstract.Middleware, error) {
-	transformer, err := middlewares.Transformation(transfer, lgr, mtrcs)
+func syncMiddleware(transfer *model.Transfer, lgr log.Logger, mtrcs core_metrics.Registry, cp coordinator.Coordinator, attemptMetrics *stats.ReplicationAttemptMetrics, runtime abstract.TransformationRuntimeOpts, opts ...abstract.SinkOption) (abstract.Middleware, error) {
+	transformer, err := middlewares.TransformationWithRuntimeOptions(transfer, lgr, mtrcs, runtime)
 	if err != nil {
 		return nil, xerrors.Errorf("unable to set transformation middleware: %w", err)
 	}

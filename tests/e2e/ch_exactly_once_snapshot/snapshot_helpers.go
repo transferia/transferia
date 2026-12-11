@@ -13,6 +13,7 @@ import (
 	"github.com/transferia/transferia/pkg/abstract"
 	"github.com/transferia/transferia/pkg/abstract/model"
 	clickhouse_model "github.com/transferia/transferia/pkg/providers/clickhouse/model"
+	"github.com/transferia/transferia/pkg/transformer"
 	"github.com/transferia/transferia/pkg/worker/tasks"
 	"github.com/transferia/transferia/tests/helpers/delivery"
 	_ "github.com/transferia/transferia/tests/helpers/registration/clickhouse"
@@ -65,11 +66,14 @@ func OpenTarget(test *testing.T, target *clickhouse_model.ChDestination) *sql.DB
 }
 
 // Run uses the actual snapshot loader and sink factory, never direct sink.Push.
-func Run(test *testing.T, source model.Source, target *clickhouse_model.ChDestination, workers int) {
+func Run(test *testing.T, source model.Source, target *clickhouse_model.ChDestination, workers int, transforms ...transformer.Transformer) {
 	test.Helper()
 	test.Setenv("YC", "1")
 	require.True(test, target.ExactlyOnceSnapshot)
 	transfer := transferhelpers.MakeTransfer("dtteo", source, target, abstract.TransferTypeSnapshotOnly)
+	if len(transforms) > 0 {
+		transfer.Transformation = &model.Transformation{Transformers: &transformer.Transformers{Transformers: transforms}}
+	}
 	task := &model.TransferOperation{OperationID: "dtjeo", TransferID: transfer.ID, TaskType: abstract.TaskType{Task: abstract.Activate{}}, Status: model.RunningTask}
 	controlPlane := delivery.NewFakeCPErrRepl()
 	if workers == 1 {

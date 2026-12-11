@@ -299,12 +299,7 @@ func (s *Sink) processItems(ctx context.Context, items []abstract.ChangeItem) er
 			continue
 		}
 		switch item.Kind {
-		case abstract.InitShardedTableLoad, abstract.DropTableKind, abstract.TruncateTableKind:
-			if item.Kind != abstract.InitShardedTableLoad && item.TableSchema == nil {
-				// UploadTables sends cleanup intent before reading the source schema.
-				// Register on InitShardedTableLoad instead; Commit applies the cleanup.
-				break
-			}
+		case abstract.InitShardedTableLoad:
 			if err := s.initTableState(ctx, item); err != nil {
 				s.stopStagingDDLKeepalives()
 				return xerrors.Errorf("processItems: %w", err)
@@ -323,8 +318,9 @@ func (s *Sink) processItems(ctx context.Context, items []abstract.ChangeItem) er
 			}
 		case abstract.DoneShardedTableLoad:
 			s.stopStagingDDLKeepalives()
-		case abstract.SynchronizeKind:
-			// Cleanup is intent; the live target is only changed by Commit.
+		case abstract.DropTableKind, abstract.TruncateTableKind, abstract.SynchronizeKind:
+			// A source can normalize table names before sending cleanup events.
+			// Commit applies cleanup to the tables registered by InitShardedTableLoad.
 		default:
 			return xerrors.Errorf("unsupported event %q in exactly-once snapshot", item.Kind)
 		}

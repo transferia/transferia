@@ -14,6 +14,10 @@ type YDBPathRelativizerTransformer struct {
 	Paths []string
 }
 
+var _ abstract.SnapshotPartPreserver = (*YDBPathRelativizerTransformer)(nil)
+
+func (*YDBPathRelativizerTransformer) PreservesSnapshotParts() bool { return true }
+
 func (r *YDBPathRelativizerTransformer) Type() abstract.TransformerType {
 	return YDBRelativePathTransformerType
 }
