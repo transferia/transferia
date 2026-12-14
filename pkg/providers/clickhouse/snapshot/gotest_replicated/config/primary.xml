@@ -22,6 +22,7 @@
     <users_config>users.xml</users_config>
     <default_profile>default</default_profile>
     <default_database>default</default_database>
+    <macros><replica>replica0</replica></macros>
 
     <builtin_dictionaries_reload_interval>3600</builtin_dictionaries_reload_interval>
 

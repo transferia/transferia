@@ -365,6 +365,13 @@ func TestIntegrationReplicatedCandidate(test *testing.T) {
 					require.Equal(test, uint64(2), count)
 				}
 				require.Equal(test, version, actualVersion)
+				var ddl string
+				require.NoError(test, node.DB.QueryRow("SHOW CREATE TABLE "+sink.tablesClient.QualifiedTableName("t")).Scan(&ddl))
+				if nodeIndex == 0 {
+					require.Contains(test, ddl, ", '{replica}'")
+				} else {
+					require.Contains(test, ddl, ", 'localhost'")
+				}
 				var resources uint64
 				require.NoError(test, node.DB.QueryRow("SELECT count() FROM system.tables WHERE database = ? AND startsWith(name, '__dt_')", sink.dstConfig.Database).Scan(&resources))
 				require.Zero(test, resources)

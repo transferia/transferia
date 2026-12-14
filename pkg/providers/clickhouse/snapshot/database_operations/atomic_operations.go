@@ -84,6 +84,18 @@ func (d *atomicOperations) BuildCandidates(ctx context.Context, readyParts []ch_
 	return candidates, nil
 }
 
+func (d *atomicOperations) resolveCandidateReplicaName(ctx context.Context, hostName string) (string, error) {
+	const query = "SELECT count() > 0 FROM system.macros WHERE macro = 'replica' AND substitution != ''"
+	var hasReplicaMacro bool
+	if err := d.tablesClient.ReadRow(ctx, hostName, query, nil, &hasReplicaMacro); err != nil {
+		return "", xerrors.Errorf("check replica macro on %s: %w", hostName, err)
+	}
+	if hasReplicaMacro {
+		return "{replica}", nil
+	}
+	return hostName, nil
+}
+
 func (d *atomicOperations) buildShardCandidatesOnce(ctx context.Context, tableState *ch_eo_common.SnapshotTable, readyParts []ch_eo_common.ReadyPart, shardIndex int, assemblyEngine string, availableHosts map[string]bool, cleanupTables *[]*ch_eo_common.OwnedTable, candidates *[]ch_eo_common.NodeState) error {
 	candidateGenerationID := uuid.NewString()
 	shardNodes := d.tableCommands.tablesClient.NodesByShard()[shardIndex]
@@ -185,10 +197,17 @@ func (d *atomicOperations) buildShardCandidatesOnce(ctx context.Context, tableSt
 		*cleanupTables = append(*cleanupTables, candidateTable)
 		candidateEngine := assemblyEngine
 		if tableState.UseReplicatedTableEngine {
+			replicaName, err := d.resolveCandidateReplicaName(ctx, nodeState.HostName)
+			if err != nil {
+				if d.canSkipHost(ctx, nodeState.HostName, err) {
+					continue
+				}
+				return err
+			}
 			// Keep the generation in the table node itself: DROP removes that
 			// node, but would leave empty per-generation parent directories.
 			candidateKeeperPath := fmt.Sprintf("/clickhouse/tables/__dt_snapshot/%s_%s_%d", d.transferID, candidateGenerationID, shardIndex)
-			candidateEngine = ch_eo_common.BuildReplicatedEngineSQL(assemblyEngine, candidateKeeperPath, nodeState.HostName)
+			candidateEngine = ch_eo_common.BuildReplicatedEngineSQL(assemblyEngine, candidateKeeperPath, replicaName)
 		}
 		candidateDDL, err := ch_eo_common.BuildCreateTableDDL(d.tableCommands.databaseName, candidateTable.TableName, candidateTable.ExpectedTableUUID, tableState.DDLTemplate, candidateEngine)
 		if err != nil {

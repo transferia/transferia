@@ -189,6 +189,8 @@ func (c shardBuildConn) QueryContext(_ context.Context, statement string, args [
 	switch {
 	case strings.HasPrefix(statement, "SELECT toUInt8"):
 		return newShardBuildRows(int64(1)), nil
+	case strings.Contains(statement, "FROM system.macros"):
+		return newShardBuildRows(false), nil
 	case strings.HasPrefix(statement, "SELECT name FROM system.tables"):
 		var names []sql_driver.Value
 		for name := range c.server.tables {
