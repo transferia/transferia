@@ -14,7 +14,7 @@ type Position struct {
 	Index  int
 }
 
-// OffsetStore provides the last committed position from sink's storage.
+// OffsetStore provides the last persisted position from sink's storage.
 // The table is supplied lazily from the first ChangeItem in the stream. One
 // OffsetDedup instance serves exactly one table in one partition.
 // Read-only — the sink is responsible for persisting positions.

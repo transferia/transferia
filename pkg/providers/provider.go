@@ -76,6 +76,13 @@ type QueueToS3Sink interface {
 	AsyncV2Sink(config middlewares.Config, partition abstract.Partition, attemptMetrics *stats.ReplicationAttemptMetrics) (abstract.QueueToS3Sink, error)
 }
 
+// AsyncSinkCoordinator runs destination work shared by all partition writers on worker 0.
+// RunSinkCoordinator returns nil on cancellation and reports failures to the strategy.
+type AsyncSinkCoordinator interface {
+	Provider
+	RunSinkCoordinator(ctx context.Context) error
+}
+
 // SnapshotSinker optional separate writer for snapshots. Will always called for snapshots with all control events
 type SnapshotSinker interface {
 	Provider

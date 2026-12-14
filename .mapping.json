@@ -2531,6 +2531,8 @@
   "pkg/runtime/local/replication_sync_runtime.go":"transfer_manager/go/pkg/runtime/local/replication_sync_runtime.go",
   "pkg/runtime/local/replicationstrategy/abstract.go":"transfer_manager/go/pkg/runtime/local/replicationstrategy/abstract.go",
   "pkg/runtime/local/replicationstrategy/basic_strategy.go":"transfer_manager/go/pkg/runtime/local/replicationstrategy/basic_strategy.go",
+  "pkg/runtime/local/replicationstrategy/coordinated_partitioned_strategy.go":"transfer_manager/go/pkg/runtime/local/replicationstrategy/coordinated_partitioned_strategy.go",
+  "pkg/runtime/local/replicationstrategy/coordinated_partitioned_strategy_test.go":"transfer_manager/go/pkg/runtime/local/replicationstrategy/coordinated_partitioned_strategy_test.go",
   "pkg/runtime/local/replicationstrategy/partition_runner.go":"transfer_manager/go/pkg/runtime/local/replicationstrategy/partition_runner.go",
   "pkg/runtime/local/replicationstrategy/partitioned_strategy.go":"transfer_manager/go/pkg/runtime/local/replicationstrategy/partitioned_strategy.go",
   "pkg/runtime/local/replicationstrategy/partitioned_strategy_test.go":"transfer_manager/go/pkg/runtime/local/replicationstrategy/partitioned_strategy_test.go",
