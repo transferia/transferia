@@ -152,7 +152,7 @@ func CheckLocalKeyCompatibility(column KeyColumn) (bool, string) {
 	switch column.TypeOID {
 	case pgtype.Int2OID, pgtype.Int4OID, pgtype.Int8OID, pgtype.OIDOID, pgtype.BoolOID,
 		pgtype.UUIDOID, pgtype.ByteaOID, pgtype.MacaddrOID, pgtype.TIDOID,
-		pgtype.Float4OID, pgtype.Float8OID, pgtype.NumericOID:
+		pgtype.Float4OID, pgtype.Float8OID, pgtype.NumericOID, pgtype.TimestamptzOID:
 		return true, ""
 	case pgtype.BitOID, pgtype.VarbitOID:
 		if column.Schema.DataType == ytschema.TypeBytes.String() {

@@ -3,6 +3,7 @@ package dblog
 import (
 	"bytes"
 	"cmp"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"math"
@@ -11,6 +12,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -88,7 +90,7 @@ func (o *LocalKeyOrder) compare(a, b []localKeyValue) int {
 
 func compareLocalValue(oid uint32, a, b *localKeyValue) int {
 	switch oid {
-	case pgtype.Int2OID, pgtype.Int4OID, pgtype.Int8OID, pgtype.OIDOID, pgtype.BoolOID:
+	case pgtype.Int2OID, pgtype.Int4OID, pgtype.Int8OID, pgtype.OIDOID, pgtype.BoolOID, pgtype.TimestamptzOID:
 		return cmp.Compare(a.integer, b.integer)
 	case pgtype.UUIDOID:
 		return bytes.Compare(a.uuid[:], b.uuid[:])
@@ -162,6 +164,46 @@ func integerKey(value any, oid uint32) (int64, error) {
 	return integer, nil
 }
 
+// The signed PostgreSQL wire value counts microseconds from 2000, with
+// -infinity and infinity at its extremes. Unlike UnixMicro it covers the
+// entire PostgreSQL range, including years beyond 294247.
+func timestamptzKey(value any) (int64, error) {
+	var ts pgtype.Timestamptz
+	switch v := value.(type) {
+	case time.Time:
+		ts = pgtype.Timestamptz{Time: v, Status: pgtype.Present}
+	case pgtype.InfinityModifier:
+		if v != pgtype.Infinity && v != pgtype.NegativeInfinity {
+			return 0, xerrors.New("invalid timestamptz infinity modifier")
+		}
+		ts = pgtype.Timestamptz{Status: pgtype.Present, InfinityModifier: v}
+	case string:
+		if err := ts.DecodeText(nil, []byte(v)); err != nil {
+			t, err := time.Parse(time.RFC3339Nano, v)
+			if err != nil {
+				return 0, xerrors.Errorf("invalid timestamptz key: %w", err)
+			}
+			ts = pgtype.Timestamptz{Time: t, Status: pgtype.Present}
+		}
+	default:
+		return 0, xerrors.Errorf("expected timestamptz key, got %T", value)
+	}
+	var buf [8]byte
+	data, err := ts.EncodeBinary(nil, buf[:0])
+	if err != nil {
+		return 0, err
+	}
+	return int64(binary.BigEndian.Uint64(data)), nil
+}
+
+func timestamptzFromKey(key int64) pgtype.Timestamptz {
+	var buf [8]byte
+	binary.BigEndian.PutUint64(buf[:], uint64(key))
+	var ts pgtype.Timestamptz
+	_ = ts.DecodeBinary(nil, buf[:]) // Every eight-byte value decodes.
+	return ts
+}
+
 func localValue(oid uint32, value any) (localKeyValue, error) {
 	var result localKeyValue
 	// Snapshot and WAL values can differ in their Go representation.
@@ -181,6 +223,8 @@ func localValue(oid uint32, value any) (localKeyValue, error) {
 	switch oid {
 	case pgtype.Int2OID, pgtype.Int4OID, pgtype.Int8OID, pgtype.OIDOID:
 		result.integer, err = integerKey(value, oid)
+	case pgtype.TimestamptzOID:
+		result.integer, err = timestamptzKey(value)
 	case pgtype.BoolOID:
 		var boolean bool
 		switch v := value.(type) {
@@ -336,7 +380,7 @@ func localValue(oid uint32, value any) (localKeyValue, error) {
 
 func encodeBoundPayload(oid uint32, v *localKeyValue) string {
 	switch oid {
-	case pgtype.Int2OID, pgtype.Int4OID, pgtype.Int8OID, pgtype.OIDOID, pgtype.BoolOID:
+	case pgtype.Int2OID, pgtype.Int4OID, pgtype.Int8OID, pgtype.OIDOID, pgtype.BoolOID, pgtype.TimestamptzOID:
 		return strconv.FormatInt(v.integer, 10)
 	case pgtype.UUIDOID:
 		return hex.EncodeToString(v.uuid[:])
@@ -419,6 +463,12 @@ func (o *LocalKeyOrder) decodeBound(bound []BoundValue) ([]localKeyValue, error)
 
 func decodeBoundPayload(oid uint32, payload string) (any, error) {
 	switch oid {
+	case pgtype.TimestamptzOID:
+		key, err := strconv.ParseInt(payload, 10, 64)
+		if err != nil {
+			return nil, xerrors.Errorf("parse timestamptz bound: %w", err)
+		}
+		return timestamptzFromKey(key), nil
 	case pgtype.UUIDOID, pgtype.ByteaOID, pgtype.MacaddrOID:
 		data, err := hex.DecodeString(payload)
 		if err != nil {

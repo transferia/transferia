@@ -1934,6 +1934,7 @@
   "pkg/providers/postgres/dblog/changes.go":"transfer_manager/go/pkg/providers/postgres/dblog/changes.go",
   "pkg/providers/postgres/dblog/connection.go":"transfer_manager/go/pkg/providers/postgres/dblog/connection.go",
   "pkg/providers/postgres/dblog/local_key.go":"transfer_manager/go/pkg/providers/postgres/dblog/local_key.go",
+  "pkg/providers/postgres/dblog/local_key_timestamptz_test.go":"transfer_manager/go/pkg/providers/postgres/dblog/local_key_timestamptz_test.go",
   "pkg/providers/postgres/dblog/main_reader.go":"transfer_manager/go/pkg/providers/postgres/dblog/main_reader.go",
   "pkg/providers/postgres/dblog/main_sharded_sink.go":"transfer_manager/go/pkg/providers/postgres/dblog/main_sharded_sink.go",
   "pkg/providers/postgres/dblog/main_sharded_sink_test.go":"transfer_manager/go/pkg/providers/postgres/dblog/main_sharded_sink_test.go",

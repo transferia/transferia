@@ -119,6 +119,19 @@ func boundValuesSQL(columns []KeyColumn, bound []BoundValue) (string, error) {
 			text = net.HardwareAddr(value.data).String()
 		case pgtype.Int2OID, pgtype.Int4OID, pgtype.Int8OID, pgtype.OIDOID:
 			text = strconv.FormatInt(value.integer, 10)
+		case pgtype.TimestamptzOID:
+			ts := timestamptzFromKey(value.integer)
+			if ts.InfinityModifier != pgtype.None {
+				text = ts.InfinityModifier.String()
+			} else {
+				t := ts.Time.UTC()
+				// PostgreSQL uses a BC suffix rather than ISO year zero.
+				year, era := t.Year(), ""
+				if year <= 0 {
+					year, era = 1-year, " BC"
+				}
+				text = fmt.Sprintf("%04d%s%s", year, t.Format("-01-02 15:04:05.999999-07:00"), era)
+			}
 		case pgtype.BoolOID:
 			text = strconv.FormatBool(value.integer != 0)
 		case pgtype.Float4OID:
