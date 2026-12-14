@@ -1,6 +1,7 @@
 package transformer
 
 import (
+	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/pkg/abstract"
 	"github.com/transferia/transferia/pkg/terryid"
 	"github.com/transferia/transferia/pkg/util"
@@ -18,6 +19,17 @@ type WithID interface {
 // will hold both type discriminator and config value itself, config is just an any object
 // on later stages it materializes as real config object, specific to transformer
 type Transformer map[abstract.TransformerType]interface{}
+
+func (t Transformer) Validate() error {
+	typeCount := len(t)
+	if _, hasID := t[ID]; hasID {
+		typeCount--
+	}
+	if typeCount != 1 {
+		return xerrors.Errorf("expected exactly one transformer type, got %d", typeCount)
+	}
+	return nil
+}
 
 func (t Transformer) Type() abstract.TransformerType {
 	for k := range t {

@@ -30,7 +30,7 @@ var rawDocFields = map[string]ytschema.Type{
 func init() {
 	transformer.Register[RawDocGrouperConfig](
 		RawDocGrouperTransformerType,
-		func(protoConfig RawDocGrouperConfig, lgr log.Logger, runtime abstract.TransformationRuntimeOpts) (abstract.Transformer, error) {
+		func(protoConfig RawDocGrouperConfig, lgr log.Logger, _ abstract.TransformationRuntimeOpts) (abstract.Transformer, error) {
 			return NewRawDocGroupTransformer(protoConfig)
 		},
 	)
@@ -57,6 +57,10 @@ type RawDocGroupTransformer struct {
 	// additionalKeys used only when ShouldUpdateOldKeys == true, key - schema.Hash, value - slice of keys that were not key in the original schema
 	additionalKeys map[string][]string
 }
+
+var _ abstract.SnapshotPartPreserver = (*RawDocGroupTransformer)(nil)
+
+func (*RawDocGroupTransformer) PreservesSnapshotParts() bool { return true }
 
 func (r *RawDocGroupTransformer) Type() abstract.TransformerType {
 	return RawDocGrouperTransformerType
@@ -223,6 +227,7 @@ func NewRawDocGroupTransformer(config RawDocGrouperConfig) (*RawDocGroupTransfor
 		return nil, xerrors.Errorf("unable to init table filter: %w", err)
 	}
 	return &RawDocGroupTransformer{
+
 		Keys:                keys,
 		Fields:              fields,
 		keySet:              keySet,

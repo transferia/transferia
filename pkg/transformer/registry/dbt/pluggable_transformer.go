@@ -18,7 +18,7 @@ import (
 	"go.ytsaurus.tech/library/go/core/log"
 )
 
-func PluggableTransformer(transfer *model.Transfer, _ core_metrics.Registry, cp coordinator.Coordinator) func(abstract.Sinker) abstract.Sinker {
+func PluggableTransformer(transfer *model.Transfer, _ core_metrics.Registry, cp coordinator.Coordinator, _ abstract.TransformationRuntimeOpts) func(abstract.Sinker) abstract.Sinker {
 	supportedDestination, err := ToSupportedDestination(transfer.Dst)
 	if err != nil {
 		return middlewares.IdentityMiddleware

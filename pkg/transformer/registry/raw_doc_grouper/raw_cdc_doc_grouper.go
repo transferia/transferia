@@ -28,7 +28,7 @@ var rawCdcDocFields = map[string]ytschema.Type{
 func init() {
 	transformer.Register[RawCDCDocGrouperConfig](
 		RawCdcDocGrouperTransformerType,
-		func(protoConfig RawCDCDocGrouperConfig, lgr log.Logger, runtime abstract.TransformationRuntimeOpts) (abstract.Transformer, error) {
+		func(protoConfig RawCDCDocGrouperConfig, lgr log.Logger, _ abstract.TransformationRuntimeOpts) (abstract.Transformer, error) {
 			return NewCdcHistoryGroupTransformer(protoConfig)
 		},
 	)
@@ -48,6 +48,10 @@ type CdcHistoryGroupTransformer struct {
 	targetSchemas map[string]*abstract.TableSchema
 	schemasLock   sync.RWMutex
 }
+
+var _ abstract.SnapshotPartPreserver = (*CdcHistoryGroupTransformer)(nil)
+
+func (*CdcHistoryGroupTransformer) PreservesSnapshotParts() bool { return true }
 
 func (r *CdcHistoryGroupTransformer) Type() abstract.TransformerType {
 	return RawCdcDocGrouperTransformerType
@@ -229,6 +233,7 @@ func NewCdcHistoryGroupTransformer(config RawCDCDocGrouperConfig) (*CdcHistoryGr
 	}
 
 	return &CdcHistoryGroupTransformer{
+
 		Keys:          keys,
 		keySet:        keySet,
 		Tables:        tables,

@@ -44,6 +44,10 @@ func optimizedColumnNameIndex(changeItem *abstract.ChangeItem, colName string, p
 	}
 }
 
+var _ abstract.SnapshotPartPreserver = (*FilterStrmAccessLog)(nil)
+
+func (*FilterStrmAccessLog) PreservesSnapshotParts() bool { return true }
+
 func (f *FilterStrmAccessLog) Type() abstract.TransformerType {
 	return FilterStrmAccessLogTransformerType
 }

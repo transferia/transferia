@@ -11,7 +11,7 @@ const Type = abstract.TransformerType("batch_splitter")
 func init() {
 	transformer.Register[Config](
 		Type,
-		func(cfg Config, lgr log.Logger, runtime abstract.TransformationRuntimeOpts) (abstract.Transformer, error) {
+		func(cfg Config, lgr log.Logger, _ abstract.TransformationRuntimeOpts) (abstract.Transformer, error) {
 			return &BatchSplitterTransformer{
 				config: cfg,
 				logger: lgr,
@@ -27,6 +27,12 @@ type Config struct {
 type BatchSplitterTransformer struct {
 	config Config
 	logger log.Logger
+}
+
+var _ abstract.SnapshotPartPreserver = (*BatchSplitterTransformer)(nil)
+
+func (t *BatchSplitterTransformer) PreservesSnapshotParts() bool {
+	return t.config.MaxItemsPerBatch > 0
 }
 
 func (t *BatchSplitterTransformer) Type() abstract.TransformerType {

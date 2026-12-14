@@ -8,9 +8,9 @@ import (
 )
 
 // PluggableTransformer is a transformer with a middleware interface which packages outside of `middlewares` can provide.
-type PluggableTransformer func(*model.Transfer, core_metrics.Registry, coordinator.Coordinator) func(abstract.Sinker) abstract.Sinker
+type PluggableTransformer func(*model.Transfer, core_metrics.Registry, coordinator.Coordinator, abstract.TransformationRuntimeOpts) func(abstract.Sinker) abstract.Sinker
 
-var chain PluggableTransformer = func(t *model.Transfer, r core_metrics.Registry, cp coordinator.Coordinator) func(abstract.Sinker) abstract.Sinker {
+var chain PluggableTransformer = func(t *model.Transfer, r core_metrics.Registry, cp coordinator.Coordinator, runtime abstract.TransformationRuntimeOpts) func(abstract.Sinker) abstract.Sinker {
 	return IdentityMiddleware
 }
 
@@ -18,15 +18,15 @@ var chain PluggableTransformer = func(t *model.Transfer, r core_metrics.Registry
 // This method should be called from `init()` function.
 func PlugTransformer(pt PluggableTransformer) {
 	oldChain := chain
-	chain = func(t *model.Transfer, r core_metrics.Registry, cp coordinator.Coordinator) func(abstract.Sinker) abstract.Sinker {
+	chain = func(t *model.Transfer, r core_metrics.Registry, cp coordinator.Coordinator, runtime abstract.TransformationRuntimeOpts) func(abstract.Sinker) abstract.Sinker {
 		return func(s abstract.Sinker) abstract.Sinker {
-			return pt(t, r, cp)(oldChain(t, r, cp)(s))
+			return pt(t, r, cp, runtime)(oldChain(t, r, cp, runtime)(s))
 		}
 	}
 }
 
-func PluggableTransformersChain(t *model.Transfer, r core_metrics.Registry, cp coordinator.Coordinator) func(abstract.Sinker) abstract.Sinker {
-	return chain(t, r, cp)
+func PluggableTransformersChain(t *model.Transfer, r core_metrics.Registry, cp coordinator.Coordinator, runtime abstract.TransformationRuntimeOpts) func(abstract.Sinker) abstract.Sinker {
+	return chain(t, r, cp, runtime)
 }
 
 var IdentityMiddleware = func(s abstract.Sinker) abstract.Sinker { return s }

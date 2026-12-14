@@ -11,12 +11,12 @@ import (
 	"github.com/transferia/transferia/pkg/util"
 )
 
-func PluggableBatchSplitterTransformer(transfer *model.Transfer, _ core_metrics.Registry, _ coordinator.Coordinator) func(abstract.Sinker) abstract.Sinker {
+func PluggableBatchSplitterTransformer(transfer *model.Transfer, _ core_metrics.Registry, _ coordinator.Coordinator, runtime abstract.TransformationRuntimeOpts) func(abstract.Sinker) abstract.Sinker {
 	if transfer.Transformation == nil || transfer.Transformation.Transformers == nil {
 		return IdentityMiddleware
 	}
 
-	config := transferNeedDetector(transfer.Transformation.Transformers)
+	config := transferNeedDetector(transfer.Transformation.Transformers, runtime.ExactlyOnceSnapshot)
 	if config == nil {
 		return IdentityMiddleware
 	}
@@ -28,16 +28,21 @@ func PluggableBatchSplitterTransformer(transfer *model.Transfer, _ core_metrics.
 
 var IdentityMiddleware = func(s abstract.Sinker) abstract.Sinker { return s }
 
-func transferNeedDetector(transformers *transformer.Transformers) *Config {
+func transferNeedDetector(transformers *transformer.Transformers, exactlyOnceSnapshot bool) *Config {
 	for _, t := range transformers.Transformers {
-		if v, ok := t[Type]; ok {
-			var cfg Config
-			if err := util.MapFromJSON(v, &cfg); err != nil {
-				logger.Log.Errorf("unable to map %v to %v: %v", v, cfg, err)
-				return nil
-			}
-			return &cfg
+		value, ok := t[Type]
+		if exactlyOnceSnapshot && t.Type() == Type {
+			value, ok = t.Config(), true
 		}
+		if !ok {
+			continue
+		}
+		var cfg Config
+		if err := util.MapFromJSON(value, &cfg); err != nil {
+			logger.Log.Errorf("unable to map batch splitter config: %v", err)
+			return nil
+		}
+		return &cfg
 	}
 	return nil
 }
@@ -58,10 +63,7 @@ func (d *pluggableTransformer) Close() error {
 func (d *pluggableTransformer) Push(items []abstract.ChangeItem) error {
 	logger.Log.Debugf("Batch splitter got %d items, making %d-length batches", len(items), d.config.MaxItemsPerBatch)
 	for start := 0; start < len(items); start += d.config.MaxItemsPerBatch {
-		end := start + d.config.MaxItemsPerBatch
-		if end > len(items) {
-			end = len(items)
-		}
+		end := min(start+d.config.MaxItemsPerBatch, len(items))
 		err := d.sink.Push(items[start:end])
 		if err != nil {
 			return err

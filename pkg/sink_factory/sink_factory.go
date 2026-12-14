@@ -165,7 +165,7 @@ func syncMiddleware(transfer *model.Transfer, lgr log.Logger, mtrcs core_metrics
 			pipeline = middlewares.TypeStrictnessTracker(lgr, stats.NewTypeStrictnessStats(mtrcs))(pipeline)
 		}
 
-		pipeline = middlewares.PluggableTransformersChain(transfer, mtrcs, cp)(pipeline)
+		pipeline = middlewares.PluggableTransformersChain(transfer, mtrcs, cp, runtime)(pipeline)
 		pipeline = transformer(pipeline)
 
 		for i := range opts {

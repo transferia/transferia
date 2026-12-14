@@ -8,8 +8,11 @@ import (
 	provider_postgres "github.com/transferia/transferia/pkg/providers/postgres"
 	"github.com/transferia/transferia/pkg/providers/postgres/pgrecipe"
 	"github.com/transferia/transferia/pkg/transformer"
+	"github.com/transferia/transferia/pkg/transformer/registry/batch_splitter"
 	transformer_filter "github.com/transferia/transferia/pkg/transformer/registry/filter"
 	"github.com/transferia/transferia/pkg/transformer/registry/filter_rows"
+	"github.com/transferia/transferia/pkg/transformer/registry/filter_rows_by_ids"
+	regexreplace "github.com/transferia/transferia/pkg/transformer/registry/regex_replace"
 	"github.com/transferia/transferia/pkg/transformer/registry/rename"
 	"github.com/transferia/transferia/pkg/transformer/registry/to_string"
 	eo "github.com/transferia/transferia/tests/e2e/ch_exactly_once_snapshot"
@@ -75,11 +78,20 @@ func TestExactlyOnceSnapshotTransformations(test *testing.T) {
 			OriginalName: rename.Table{Namespace: "public", Name: "rows"},
 			NewName:      rename.Table{Name: "transformed_rows"},
 		}}}},
-		{filterrows.Type: filterrows.Config{Filter: "id <= 16"}},
+		{filterrows.Type: filterrows.Config{
+			Tables: transformer_filter.Tables{IncludeTables: []string{`^public\.rows$`, `^transformed_rows$`}},
+			Filter: "id <= 16",
+		}},
 		{transformer_filter.FilterColumnsTransformerType: transformer_filter.FilterColumnsConfig{
 			Columns: transformer_filter.Columns{ExcludeColumns: []string{"optional_value"}},
 		}},
 		{tostring.Type: tostring.Config{Columns: transformer_filter.Columns{IncludeColumns: []string{"id"}}}},
+		{filterrowsbyids.Type: filterrowsbyids.Config{
+			Columns:    transformer_filter.Columns{IncludeColumns: []string{"id"}},
+			AllowedIDs: []string{"1", "2"},
+		}},
+		{regexreplace.Type: regexreplace.Config{RegexMatch: "^row-", ReplaceRule: "order-"}},
+		{"batchSplitter": batchsplitter.Config{MaxItemsPerBatch: 3}},
 	}
 	eo.ForDatabases(test, func(test *testing.T) {
 		test.Run("workers2", func(test *testing.T) {
@@ -99,16 +111,18 @@ func TestExactlyOnceSnapshotTransformations(test *testing.T) {
 			rows, err := connection.Query("SELECT id, payload FROM transformed_rows ORDER BY toUInt64(id)")
 			require.NoError(test, err)
 			defer rows.Close()
+			wantIDs := []int{1, 2, 10, 11, 12, 13, 14, 15, 16}
 			index := 0
 			for rows.Next() {
 				var id, payload string
 				require.NoError(test, rows.Scan(&id, &payload))
+				require.Less(test, index, len(wantIDs))
+				require.Equal(test, fmt.Sprint(wantIDs[index]), id)
+				require.Equal(test, fmt.Sprintf("order-%d", wantIDs[index]), payload)
 				index++
-				require.Equal(test, fmt.Sprint(index), id)
-				require.Equal(test, fmt.Sprintf("row-%d", index), payload)
 			}
 			require.NoError(test, rows.Err())
-			require.Equal(test, 16, index)
+			require.Equal(test, len(wantIDs), index)
 		})
 	})
 }

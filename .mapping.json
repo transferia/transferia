@@ -2714,6 +2714,7 @@
   "pkg/transformer/registry/filter_rows/filter_rows_test.go":"transfer_manager/go/pkg/transformer/registry/filter_rows/filter_rows_test.go",
   "pkg/transformer/registry/filter_rows/util.go":"transfer_manager/go/pkg/transformer/registry/filter_rows/util.go",
   "pkg/transformer/registry/filter_rows_by_ids/filter_rows_by_ids.go":"transfer_manager/go/pkg/transformer/registry/filter_rows_by_ids/filter_rows_by_ids.go",
+  "pkg/transformer/registry/filter_rows_by_ids/filter_rows_by_ids_test.go":"transfer_manager/go/pkg/transformer/registry/filter_rows_by_ids/filter_rows_by_ids_test.go",
   "pkg/transformer/registry/jsonparser/parser.go":"transfer_manager/go/pkg/transformer/registry/jsonparser/parser.go",
   "pkg/transformer/registry/lambda/lambda.go":"transfer_manager/go/pkg/transformer/registry/lambda/lambda.go",
   "pkg/transformer/registry/lambda/lambda_test.go":"transfer_manager/go/pkg/transformer/registry/lambda/lambda_test.go",

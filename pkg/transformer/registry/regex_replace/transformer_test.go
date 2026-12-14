@@ -123,6 +123,9 @@ func TestTransformer_Apply(t *testing.T) {
 		})
 
 		assert.False(t, transformer.Suitable(table, schema))
+		event := abstract.ChangeItem{Kind: abstract.DoneTableLoad, Table: table.Name, TableSchema: schema}
+		input := []abstract.ChangeItem{event}
+		require.Empty(t, transformer.Apply(input).Transformed)
 	})
 
 	t.Run("column_filter", func(t *testing.T) {

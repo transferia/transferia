@@ -19,7 +19,12 @@ func Transformation(transfer *model.Transfer, logger log.Logger, metrics core_me
 func TransformationWithRuntimeOptions(transfer *model.Transfer, logger log.Logger, metrics core_metrics.Registry, runtime abstract.TransformationRuntimeOpts) (func(abstract.Sinker) abstract.Sinker, error) {
 	if transfer.HasTransformation() {
 		var transformChain []abstract.Transformer
-		for _, cfg := range transfer.TransformationConfigs() {
+		for index, cfg := range transfer.TransformationConfigs() {
+			if runtime.ExactlyOnceSnapshot {
+				if err := cfg.Validate(); err != nil {
+					return nil, abstract.NewFatalError(xerrors.Errorf("invalid transformation at index %d: %w", index, err))
+				}
+			}
 			tr, err := transformer.New(cfg.Type(), cfg.Config(), logger, runtime)
 			if err != nil {
 				return nil, xerrors.Errorf("unable to init: %s: %w", cfg.Type(), err)

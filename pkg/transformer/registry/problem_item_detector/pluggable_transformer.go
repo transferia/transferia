@@ -15,7 +15,7 @@ import (
 	"go.ytsaurus.tech/library/go/core/log"
 )
 
-func PluggableProblemItemTransformer(transfer *model.Transfer, _ core_metrics.Registry, _ coordinator.Coordinator) func(abstract.Sinker) abstract.Sinker {
+func PluggableProblemItemTransformer(transfer *model.Transfer, _ core_metrics.Registry, _ coordinator.Coordinator, _ abstract.TransformationRuntimeOpts) func(abstract.Sinker) abstract.Sinker {
 	if transfer.Transformation == nil || transfer.Transformation.Transformers == nil {
 		return middlewares.IdentityMiddleware
 	}

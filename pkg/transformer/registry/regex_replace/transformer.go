@@ -15,7 +15,7 @@ import (
 const Type = abstract.TransformerType("regex_replace_transformer")
 
 func init() {
-	transformer.Register[Config](Type, func(cfg Config, logger log.Logger, _ abstract.TransformationRuntimeOpts) (abstract.Transformer, error) {
+	transformer.Register[Config](Type, func(cfg Config, logger log.Logger, runtime abstract.TransformationRuntimeOpts) (abstract.Transformer, error) {
 		matchRe, err := regexp.Compile(cfg.RegexMatch)
 		if err != nil {
 			return nil, fmt.Errorf("unable to compile match regexp: %w", err)
@@ -32,11 +32,12 @@ func init() {
 		}
 
 		return &Transformer{
-			MatchRegex:  matchRe,
-			ReplaceRule: cfg.ReplaceRule,
-			Columns:     clms,
-			Tables:      tbls,
-			Logger:      logger,
+			MatchRegex:           matchRe,
+			ReplaceRule:          cfg.ReplaceRule,
+			Columns:              clms,
+			Tables:               tbls,
+			Logger:               logger,
+			useSourceTableFilter: runtime.ExactlyOnceSnapshot,
 		}, nil
 	})
 }
@@ -49,13 +50,18 @@ type Config struct {
 }
 
 type Transformer struct {
-	MatchRegex  *regexp.Regexp
-	ReplaceRule string
+	useSourceTableFilter bool
+	MatchRegex           *regexp.Regexp
+	ReplaceRule          string
 
 	Columns transformer_filter.Filter
 	Tables  transformer_filter.Filter
 	Logger  log.Logger
 }
+
+var _ abstract.SnapshotPartPreserver = (*Transformer)(nil)
+
+func (*Transformer) PreservesSnapshotParts() bool { return true }
 
 func (t *Transformer) Type() abstract.TransformerType {
 	return Type
@@ -94,7 +100,11 @@ func (t *Transformer) Apply(input []abstract.ChangeItem) abstract.TransformerRes
 	transformed := make([]abstract.ChangeItem, 0, len(input))
 
 	for _, item := range input {
-		if !t.Tables.Match(item.Table) {
+		if !t.useSourceTableFilter && !t.Tables.Match(item.Table) {
+			continue
+		}
+		if len(item.ColumnNames) == 0 {
+			transformed = append(transformed, item)
 			continue
 		}
 
@@ -108,7 +118,6 @@ func (t *Transformer) Apply(input []abstract.ChangeItem) abstract.TransformerRes
 
 			val := item.ColumnValues[i]
 			typ := item.TableSchema.Columns()[i].DataType
-
 			newValues[i] = replace(val, typ, t.MatchRegex, t.ReplaceRule)
 		}
 

@@ -14,8 +14,8 @@ const (
 
 func init() {
 	transformer.Register(Type,
-		func(cfg Config, lgr log.Logger, _ abstract.TransformationRuntimeOpts) (abstract.Transformer, error) {
-			return NewSystemFieldsAdder(cfg, lgr)
+		func(cfg Config, lgr log.Logger, runtime abstract.TransformationRuntimeOpts) (abstract.Transformer, error) {
+			return newSystemFieldsAdder(cfg, lgr, runtime.ExactlyOnceSnapshot)
 		},
 	)
 }
@@ -34,18 +34,27 @@ type Config struct {
 }
 
 type SystemFieldsAdder struct {
-	Tables transformer_filter.Filter
-	Fields []SystemField
-	Logger log.Logger
+	useSourceTableFilter bool
+	Tables               transformer_filter.Filter
+	Fields               []SystemField
+	Logger               log.Logger
 }
 
 func NewSystemFieldsAdder(cfg Config, lgr log.Logger) (*SystemFieldsAdder, error) {
+	return newSystemFieldsAdder(cfg, lgr, false)
+}
+
+func newSystemFieldsAdder(cfg Config, lgr log.Logger, useSourceTableFilter bool) (*SystemFieldsAdder, error) {
 	tables, err := transformer_filter.NewFilter(cfg.Tables.IncludeTables, cfg.Tables.ExcludeTables)
 	if err != nil {
 		return nil, xerrors.Errorf("Unable to init table filter: %w", err)
 	}
-	return &SystemFieldsAdder{Tables: tables, Fields: cfg.Fields, Logger: lgr}, nil
+	return &SystemFieldsAdder{Tables: tables, Fields: cfg.Fields, Logger: lgr, useSourceTableFilter: useSourceTableFilter}, nil
 }
+
+var _ abstract.SnapshotPartPreserver = (*SystemFieldsAdder)(nil)
+
+func (*SystemFieldsAdder) PreservesSnapshotParts() bool { return true }
 
 func (t *SystemFieldsAdder) Type() abstract.TransformerType {
 	return Type
@@ -54,8 +63,8 @@ func (t *SystemFieldsAdder) Type() abstract.TransformerType {
 func (t *SystemFieldsAdder) Apply(input []abstract.ChangeItem) abstract.TransformerResult {
 	transformed := make([]abstract.ChangeItem, 0, len(input))
 	for _, item := range input {
-		isNameMatching := transformer_filter.MatchAnyTableNameVariant(t.Tables, item.TableID())
-		if !isNameMatching || !isKindMatch(item.Kind) || abstract.IsSystemTable(item.TableID().Name) {
+		if !isKindMatch(item.Kind) || abstract.IsSystemTable(item.TableID().Name) ||
+			(!t.useSourceTableFilter && !transformer_filter.MatchAnyTableNameVariant(t.Tables, item.TableID())) {
 			transformed = append(transformed, item)
 			continue
 		}
@@ -78,7 +87,7 @@ func (t *SystemFieldsAdder) processItem(item abstract.ChangeItem) abstract.Chang
 }
 
 func (t *SystemFieldsAdder) Suitable(table abstract.TableID, schema *abstract.TableSchema) bool {
-	return transformer_filter.MatchAnyTableNameVariant(t.Tables, table)
+	return (!t.useSourceTableFilter || !table.IsSystemTable()) && transformer_filter.MatchAnyTableNameVariant(t.Tables, table)
 }
 
 func (t *SystemFieldsAdder) ResultSchema(original *abstract.TableSchema) (*abstract.TableSchema, error) {

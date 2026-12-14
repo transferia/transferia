@@ -16,7 +16,7 @@ const Type = abstract.TransformerType("filter_rows_by_ids")
 const document = "document"
 
 func init() {
-	transformer.Register[Config](Type, func(cfg Config, lgr log.Logger, runtime abstract.TransformationRuntimeOpts) (abstract.Transformer, error) {
+	transformer.Register[Config](Type, func(cfg Config, lgr log.Logger, _ abstract.TransformationRuntimeOpts) (abstract.Transformer, error) {
 		return NewFilterRowsByIDsTransformer(cfg, lgr)
 	})
 }
@@ -64,12 +64,17 @@ func NewFilterRowsByIDsTransformer(cfg Config, lgr log.Logger) (*FilterRowsByIDs
 	}
 
 	return &FilterRowsByIDsTransformer{
+
 		Tables:                    tbls,
 		Columns:                   cols,
 		AllowedIDPrefixesByLength: allowedIDPrefixesByLength,
 		Logger:                    lgr,
 	}, nil
 }
+
+var _ abstract.SnapshotPartPreserver = (*FilterRowsByIDsTransformer)(nil)
+
+func (*FilterRowsByIDsTransformer) PreservesSnapshotParts() bool { return true }
 
 func (t *FilterRowsByIDsTransformer) Type() abstract.TransformerType {
 	return Type
@@ -78,6 +83,11 @@ func (t *FilterRowsByIDsTransformer) Type() abstract.TransformerType {
 func (t *FilterRowsByIDsTransformer) Apply(input []abstract.ChangeItem) abstract.TransformerResult {
 	transformed := make([]abstract.ChangeItem, 0)
 	for _, item := range input {
+		switch item.Kind {
+		case abstract.InitShardedTableLoad, abstract.InitTableLoad, abstract.DoneTableLoad, abstract.DoneShardedTableLoad:
+			transformed = append(transformed, item)
+			continue
+		}
 		if t.shouldKeep(item) {
 			transformed = append(transformed, item)
 		}
