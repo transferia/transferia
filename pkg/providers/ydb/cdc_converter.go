@@ -10,7 +10,16 @@ import (
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/pkg/abstract"
 	"github.com/transferia/transferia/pkg/abstract/changeitem"
+	"go.ytsaurus.tech/yt/go/yson"
 	xmaps "golang.org/x/exp/maps"
+)
+
+const (
+	ysonOriginalType = "ydb:Yson"
+
+	cdcUpdateKey   = "update"
+	cdcNewImageKey = "newImage"
+	cdcOldImageKey = "oldImage"
 )
 
 func makeVal(originalType string, val interface{}) (interface{}, error) {
@@ -157,12 +166,29 @@ func addZerosToDecimal(value []byte) []byte {
 	return outValue
 }
 
-func makeColNameColVal(schema abstract.TableColumns, colNameToIndex map[string]int, colName string, colVal interface{}) (interface{}, error) {
+func makeColNameColVal(
+	schema abstract.TableColumns, colNameToIndex map[string]int,
+	colName string, colVal any, ysonColumns map[string][]byte,
+) (any, error) {
 	colIdx, ok := colNameToIndex[colName]
 	if !ok {
 		return nil, xerrors.Errorf("unable to find columnName, colName: %s", colName)
 	}
-	val, err := makeVal(schema[colIdx].OriginalType, colVal)
+	originalType := schema[colIdx].OriginalType
+	if raw, ok := ysonColumns[colName]; ok {
+		if originalType != ysonOriginalType {
+			return nil, xerrors.Errorf("unexpected YSON metadata for %s", originalType)
+		}
+		var value any
+		if err := yson.Unmarshal(raw, &value); err != nil {
+			return nil, xerrors.Errorf("unable to unmarshal YSON: %w", err)
+		}
+		return value, nil
+	}
+	if originalType == ysonOriginalType && colVal != nil {
+		return nil, xerrors.New("missing YSON metadata")
+	}
+	val, err := makeVal(originalType, colVal)
 	if err != nil {
 		return nil, xerrors.Errorf("unable to make value, err: %w", err)
 	}
@@ -216,7 +242,7 @@ func makeUpdateChangeItem(
 			return nil, xerrors.Errorf("unable to handle changefeed event - wrong amount of pkey columns, index: %d, len(keyColumnNames): %d, keyColumnNames: %v", index, len(keyColumnNames), keyColumnNames)
 		}
 		currColName := keyColumnNames[index]
-		val, err := makeColNameColVal(schema.Columns(), colNameToIndex, currColName, keyVal)
+		val, err := makeColNameColVal(schema.Columns(), colNameToIndex, currColName, keyVal, nil)
 		if err != nil {
 			return nil, xerrors.Errorf("unable to make value, keyName: %s, err: %w", currColName, err)
 		}
@@ -231,7 +257,7 @@ func makeUpdateChangeItem(
 	sort.Strings(eventUpdateKeys)
 	for _, currColName := range eventUpdateKeys {
 		currColValue := event.Update[currColName]
-		val, err := makeColNameColVal(schema.Columns(), colNameToIndex, currColName, currColValue)
+		val, err := makeColNameColVal(schema.Columns(), colNameToIndex, currColName, currColValue, event.YSON[cdcUpdateKey])
 		if err != nil {
 			return nil, xerrors.Errorf("unable to make value from 'update', colName: %s, err: %w", currColName, err)
 		}
@@ -243,7 +269,7 @@ func makeUpdateChangeItem(
 	sort.Strings(eventNewImageKeys)
 	for _, currColName := range eventNewImageKeys {
 		currColValue := event.NewImage[currColName]
-		val, err := makeColNameColVal(schema.Columns(), colNameToIndex, currColName, currColValue)
+		val, err := makeColNameColVal(schema.Columns(), colNameToIndex, currColName, currColValue, event.YSON[cdcNewImageKey])
 		if err != nil {
 			return nil, xerrors.Errorf("unable to make value from 'newImage', colName: %s, err: %w", currColName, err)
 		}
@@ -258,7 +284,7 @@ func makeUpdateChangeItem(
 			if _, ok := resultNamesIds[currColName]; ok {
 				continue
 			}
-			val, err := makeColNameColVal(schema.Columns(), colNameToIndex, currColName, nil)
+			val, err := makeColNameColVal(schema.Columns(), colNameToIndex, currColName, nil, nil)
 			if err != nil {
 				return nil, xerrors.Errorf("unable to make value from 'update', colName: %s, err: %w", currColName, err)
 			}
@@ -271,7 +297,7 @@ func makeUpdateChangeItem(
 	sort.Strings(eventOldImage)
 	for _, currColName := range eventOldImage {
 		currColValue := event.OldImage[currColName]
-		val, err := makeColNameColVal(schema.Columns(), colNameToIndex, currColName, currColValue)
+		val, err := makeColNameColVal(schema.Columns(), colNameToIndex, currColName, currColValue, event.YSON[cdcOldImageKey])
 		if err != nil {
 			return nil, xerrors.Errorf("unable to make value from 'oldImage', colName: %s, err: %w", currColName, err)
 		}
@@ -328,7 +354,7 @@ func makeDeleteChangeItem(
 			return nil, xerrors.Errorf("unable to handle changefeed event - wrong amount of pkey columns, index: %d, len(keyColumnNames): %d, keyColumnNames: %v", index, len(keyColumnNames), keyColumnNames)
 		}
 		currColName := keyColumnNames[index]
-		val, err := makeColNameColVal(schema.Columns(), colNameToIndex, currColName, keyVal)
+		val, err := makeColNameColVal(schema.Columns(), colNameToIndex, currColName, keyVal, nil)
 		if err != nil {
 			return nil, xerrors.Errorf("unable to make value, keyName: %s, err: %w", currColName, err)
 		}
@@ -341,7 +367,7 @@ func makeDeleteChangeItem(
 	sort.Strings(eventOldImage)
 	for _, currColName := range eventOldImage {
 		currColValue := event.OldImage[currColName]
-		val, err := makeColNameColVal(schema.Columns(), colNameToIndex, currColName, currColValue)
+		val, err := makeColNameColVal(schema.Columns(), colNameToIndex, currColName, currColValue, event.YSON[cdcOldImageKey])
 		if err != nil {
 			return nil, xerrors.Errorf("unable to make value from 'oldImage', colName: %s, err: %w", currColName, err)
 		}

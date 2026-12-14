@@ -1097,7 +1097,7 @@ func (s *sinker) ydbVal(dataType, originalType string, val interface{}) (ydb_tab
 			var data []byte
 			var err error
 			if originalType == "ydb:Yson" {
-				data, err = yson.Marshal(val)
+				data, err = yson.MarshalFormat(val, yson.FormatBinary)
 				if err != nil {
 					return nil, false, xerrors.Errorf("unable to yson marshal: %w", err)
 				}

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/transferia/transferia/internal/logger"
 	"github.com/transferia/transferia/library/go/core/metrics/solomon"
@@ -22,8 +23,10 @@ import (
 	"github.com/transferia/transferia/tests/helpers/testenv"
 	transferhelpers "github.com/transferia/transferia/tests/helpers/transfer"
 	transformerhelpers "github.com/transferia/transferia/tests/helpers/transformer"
+	ydbrecipe "github.com/transferia/transferia/tests/helpers/ydb/recipe/ydb"
 	ydbsnapshot "github.com/transferia/transferia/tests/helpers/ydb/table/snapshot"
 	"github.com/transferia/transferia/tests/helpers/ydb/testdata"
+	"go.ytsaurus.tech/yt/go/yson"
 )
 
 var path = "dectest/test-src"
@@ -164,4 +167,42 @@ func TestSnapshotAndReplication(t *testing.T) {
 			canon.SaveJSON(t, dump)
 		})
 	}
+}
+
+func TestYSONReplication(t *testing.T) {
+	ctx := t.Context()
+	driver := ydbrecipe.Driver(t)
+	defer func() { require.NoError(t, driver.Close(ctx)) }()
+
+	src := &provider_ydb.YdbSource{
+		Database: testenv.GetEnvOfFail(t, "YDB_DATABASE"),
+		Instance: testenv.GetEnvOfFail(t, "YDB_ENDPOINT"),
+		Token:    model.SecretString(ydbrecipe.Token()),
+		Tables:   []string{"yson_cdc"},
+	}
+	dst := &provider_ydb.YdbDestination{Database: src.Database, Instance: src.Instance, Token: src.Token, Path: "target"}
+	query := driver.Query()
+	require.NoError(t, query.Exec(ctx, "CREATE TABLE yson_cdc (id Uint32, payload Yson, PRIMARY KEY (id))"))
+	require.NoError(t, query.Exec(ctx, "UPSERT INTO yson_cdc (id, payload) VALUES (1u, Yson('{a=1u;b=1.23456789;}'))"))
+
+	transfer := transferhelpers.MakeTransfer("ysoncdc", src, dst, abstract.TransferTypeSnapshotAndIncrement)
+	worker := delivery.Activate(t, transfer)
+	defer worker.Close(t)
+
+	readPayload := func(c require.TestingT) any {
+		row, err := query.QueryRow(ctx, "SELECT payload FROM `target/yson_cdc` WHERE id = 1u")
+		require.NoError(c, err)
+		var data *string
+		require.NoError(c, row.Scan(&data))
+		require.NotNil(c, data)
+		var payload any
+		require.NoError(c, yson.Unmarshal([]byte(*data), &payload))
+		return payload
+	}
+	require.Equal(t, map[string]any{"a": uint64(1), "b": 1.23456789}, readPayload(t))
+
+	require.NoError(t, query.Exec(ctx, "UPDATE yson_cdc SET payload = Yson('{a=2u;b=0.0000001;}') WHERE id = 1u"))
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		require.Equal(c, map[string]any{"a": uint64(2), "b": 1e-7}, readPayload(c))
+	}, time.Minute, time.Second)
 }

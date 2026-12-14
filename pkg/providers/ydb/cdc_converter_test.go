@@ -1,6 +1,7 @@
 package ydb
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/transferia/transferia/pkg/abstract"
 	"github.com/transferia/transferia/pkg/debezium"
 	debeziumparameters "github.com/transferia/transferia/pkg/debezium/parameters"
+	"github.com/transferia/transferia/pkg/util/jsonx"
 )
 
 func checkChangeItemValidForDebeziumEmitter(t *testing.T, changeItem *abstract.ChangeItem) {
@@ -110,6 +112,47 @@ func TestConvertToChangeItem(t *testing.T) {
 
 		checkChangeItemValidForDebeziumEmitter(t, changeItem)
 	})
+}
+
+func TestYSONChangefeed(t *testing.T) {
+	schema := abstract.NewTableSchema(abstract.TableColumns{
+		{ColumnName: "id", DataType: "uint64", OriginalType: "ydb:Uint64", PrimaryKey: true},
+		{ColumnName: "v", DataType: "any", OriginalType: "ydb:Yson"},
+	})
+	convert := func(message string) (*abstract.ChangeItem, error) {
+		t.Helper()
+		var event cdcEvent
+		require.NoError(t, jsonx.Unmarshal([]byte(message), &event))
+		require.NotContains(t, event.ToJSONString(), `"yson"`)
+		return convertToChangeItem("test", schema, &event, time.Time{}, 0, 0, 1, false)
+	}
+	encoded := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+
+	item, err := convert(fmt.Sprintf(`{
+		"key":[1],"oldImage":{"v":1},"newImage":{"v":{"a":2}},
+		"yson":{"oldImage":{"v":%q},"newImage":{"v":%q}}
+	}`, encoded("1u"), encoded("{a=2u;}")))
+	require.NoError(t, err)
+	require.Equal(t, []any{uint64(1), uint64(1)}, item.OldKeys.KeyValues)
+	require.Equal(t, []any{uint64(1), map[string]any{"a": uint64(2)}}, item.ColumnValues)
+
+	item, err = convert(fmt.Sprintf(`{"key":[1],"update":{"v":null},"yson":{"update":{"v":%q}}}`, encoded(`"\xff"`)))
+	require.NoError(t, err)
+	require.Equal(t, []any{uint64(1), "\xff"}, item.ColumnValues)
+
+	for _, message := range []string{
+		`{"key":[1],"update":{"v":null}}`,
+		`{"key":[1],"update":{"v":null},"yson":{"update":{"v":"Iw=="}}}`,
+	} {
+		item, err = convert(message)
+		require.NoError(t, err)
+		require.Equal(t, []any{uint64(1), nil}, item.ColumnValues)
+	}
+
+	_, err = convert(`{"key":[1],"update":{"v":7}}`)
+	require.ErrorContains(t, err, "missing YSON metadata")
+	_, err = convert(`{"key":[1],"update":{"v":7},"yson":{"update":{"v":""}}}`)
+	require.ErrorContains(t, err, "unable to unmarshal YSON")
 }
 
 func TestAddZerosToDecimal(t *testing.T) {

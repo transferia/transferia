@@ -19,7 +19,9 @@ import (
 	"github.com/transferia/transferia/tests/helpers/storage/storagecomparison"
 	"github.com/transferia/transferia/tests/helpers/testenv"
 	transferhelpers "github.com/transferia/transferia/tests/helpers/transfer"
+	ydbrecipe "github.com/transferia/transferia/tests/helpers/ydb/recipe/ydb"
 	"github.com/transferia/transferia/tests/helpers/ydb/testdata"
+	helpers_yt "github.com/transferia/transferia/tests/helpers/yt"
 )
 
 func TestSnapshotAndReplication(t *testing.T) {
@@ -98,4 +100,39 @@ func TestSnapshotAndReplication(t *testing.T) {
 	// check
 
 	require.NoError(t, storage.WaitDestinationEqualRowsCount("", currTableName, storagecomparison.GetSampleableStorageByModel(t, target), 60*time.Second, 2))
+}
+
+func TestYSONReplication(t *testing.T) {
+	ctx := t.Context()
+	driver := ydbrecipe.Driver(t)
+	defer func() { require.NoError(t, driver.Close(ctx)) }()
+
+	src := &provider_ydb.YdbSource{
+		Database: testenv.GetEnvOfFail(t, "YDB_DATABASE"),
+		Instance: testenv.GetEnvOfFail(t, "YDB_ENDPOINT"),
+		Token:    model.SecretString(ydbrecipe.Token()),
+		Tables:   []string{"yson_cdc"},
+	}
+	dst := helpers_yt.RecipeYtTarget("//home/cdc/test/ydb2yt_yson")
+	query := driver.Query()
+	require.NoError(t, query.Exec(ctx, "CREATE TABLE yson_cdc (id Uint32, payload Yson, PRIMARY KEY (id))"))
+	require.NoError(t, query.Exec(ctx, "UPSERT INTO yson_cdc (id, payload) VALUES (1u, Yson('{a=1u;}'))"))
+
+	transfer := transferhelpers.MakeTransfer("ysoncdc", src, dst, abstract.TransferTypeSnapshotAndIncrement)
+	worker := delivery.Activate(t, transfer)
+	defer worker.Close(t)
+
+	require.NoError(t, query.Exec(ctx, "UPSERT INTO yson_cdc (id, payload) VALUES (2u, Yson('{a=2u;}'))"))
+	target := storagecomparison.GetSampleableStorageByModel(t, dst)
+	defer target.Close()
+	require.NoError(t, storage.WaitDestinationEqualRowsCount("", "yson_cdc", target, time.Minute, 2))
+	type row struct {
+		ID      uint64         `yson:"id"`
+		Payload map[string]any `yson:"payload"`
+	}
+	rows := helpers_yt.YtReadAllRowsFromAllTables[row](t, dst.Cluster(), dst.Path(), 2)
+	require.ElementsMatch(t, []row{
+		{ID: 1, Payload: map[string]any{"a": uint64(1)}},
+		{ID: 2, Payload: map[string]any{"a": uint64(2)}},
+	}, rows)
 }
