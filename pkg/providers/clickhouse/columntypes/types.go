@@ -159,12 +159,32 @@ func IsCompositeType(chType string) bool {
 
 var chTypeWithModifierRe *regexp.Regexp = regexp.MustCompile(`(\w*)\((.*)\)`)
 
-// ToYtType converts the given ClickHouse type to YT type and a requiredness flag.
-//
-// XXX: support all types from system.data_type_families, such as Decimal, Tuple, Array, Nested, Array(Array(...))
+// ToYtType converts a ClickHouse type using the legacy mapping.
 func ToYtType(chType string) (ytType string, required bool) {
+	outer, _ := divideTypeToExtAndInt(chType)
+	return legacyYtBaseType(BaseType(chType)), outer != "Nullable"
+}
+
+// SourceType converts a ClickHouse source column to its transfer type.
+func SourceType(chType string) (ytType string, required bool) {
+	outer, inner := divideTypeToExtAndInt(chType)
+	switch outer {
+	case "LowCardinality":
+		return SourceType(inner)
+	case "Nullable":
+		ytType, _ := SourceType(inner)
+		return ytType, false
+	case "Bool":
+		return ytschema.TypeBoolean.String(), true
+	default:
+		return legacyYtBaseType(outer), true
+	}
+}
+
+// XXX: support all types from system.data_type_families, such as Decimal, Tuple, Array, Nested, Array(Array(...))
+func legacyYtBaseType(baseType string) string {
 	var result ytschema.Type
-	switch BaseType(chType) {
+	switch baseType {
 	case "Date":
 		result = ytschema.TypeDate
 	case "DateTime":
@@ -200,12 +220,7 @@ func ToYtType(chType string) (ytType string, required bool) {
 	default:
 		result = ytschema.TypeAny
 	}
-	return string(result), !isNullable(chType)
-}
-
-func isNullable(chType string) bool {
-	extType, _ := divideTypeToExtAndInt(chType)
-	return extType == "Nullable"
+	return string(result)
 }
 
 func ToChType(ytType string) string {

@@ -23,6 +23,7 @@ import (
 	"github.com/transferia/transferia/pkg/abstract/model"
 	conn_clickhouse "github.com/transferia/transferia/pkg/connection/clickhouse"
 	"github.com/transferia/transferia/pkg/errors/coded"
+	"github.com/transferia/transferia/pkg/providers/clickhouse/columntypes"
 	"github.com/transferia/transferia/pkg/providers/clickhouse/conn"
 	clickhouse_errors "github.com/transferia/transferia/pkg/providers/clickhouse/errors"
 	clickhouse_model "github.com/transferia/transferia/pkg/providers/clickhouse/model"
@@ -83,6 +84,7 @@ type Storage struct {
 
 	tableFilter           abstract.Includeable
 	allowSingleHostTables bool
+	typeMapper            func(string) (string, bool)
 }
 
 type TablePart struct {
@@ -542,7 +544,7 @@ func (s *Storage) parsePkeys(raw string) []string {
 
 func (s *Storage) discoverTableSchema(t table) (*abstract.TableInfo, error) {
 	cols, err := backoff.RetryWithData[*abstract.TableSchema](func() (*abstract.TableSchema, error) {
-		return clickhouse_schema.DescribeTable(s.db, t.database, t.name, t.primaryKeys)
+		return clickhouse_schema.DescribeTableWithMapper(s.db, t.database, t.name, t.primaryKeys, s.typeMapper)
 	}, backoff.NewExponentialBackOff())
 	if err != nil {
 		return nil, xerrors.Errorf("unable to describe table: %s: %w", t.ToTableID(), err)
@@ -868,6 +870,13 @@ func parseSemver(version string) (*semver.Version, error) {
 	}, nil
 }
 
+func storageTypeMapper(transfer *model.Transfer) func(string) (string, bool) {
+	if transfer.SrcType() == ProviderType && transfer.DstType() != ProviderType {
+		return columntypes.SourceType
+	}
+	return columntypes.ToYtType
+}
+
 func NewStorage(config *clickhouse_model.ChStorageParams, transfer *model.Transfer, opts ...StorageOpt) (ClickhouseStorage, error) {
 	singleHost := false
 	if len(config.ConnectionParams.Shards) > 1 {
@@ -918,5 +927,6 @@ func NewStorage(config *clickhouse_model.ChStorageParams, transfer *model.Transf
 
 		tableFilter:           nil,
 		allowSingleHostTables: singleHost,
+		typeMapper:            storageTypeMapper(transfer),
 	}, opts...), nil
 }

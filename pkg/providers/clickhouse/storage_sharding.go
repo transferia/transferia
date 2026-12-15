@@ -360,6 +360,7 @@ func NewShardedFromUrls(config *clickhouse_model.ChStorageParams, transfer *mode
 
 			tableFilter:           nil,
 			allowSingleHostTables: allShardsAreSingleHost,
+			typeMapper:            storageTypeMapper(transfer),
 		}, opts...)
 		shards[name] = st
 	}

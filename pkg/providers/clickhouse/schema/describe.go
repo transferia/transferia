@@ -11,6 +11,12 @@ import (
 )
 
 func DescribeTable(db *sql.DB, database, table string, knownPrimaryKeys []string) (*abstract.TableSchema, error) {
+	return DescribeTableWithMapper(db, database, table, knownPrimaryKeys, columntypes.ToYtType)
+}
+
+func DescribeTableWithMapper(
+	db *sql.DB, database, table string, knownPrimaryKeys []string, convertType func(string) (string, bool),
+) (*abstract.TableSchema, error) {
 	describeQ := fmt.Sprintf("DESCRIBE table `%v`.`%v`", database, table)
 	describeRes, err := db.Query(describeQ)
 	if err != nil {
@@ -100,7 +106,7 @@ func DescribeTable(db *sql.DB, database, table string, knownPrimaryKeys []string
 			continue
 		}
 
-		ytType, required := columntypes.ToYtType(coltype)
+		ytType, required := convertType(coltype)
 		schema = append(schema, abstract.ColSchema{
 			TableSchema:  database,
 			TableName:    table,
@@ -125,7 +131,7 @@ func DescribeTable(db *sql.DB, database, table string, knownPrimaryKeys []string
 			continue
 		}
 		coltype := colTypes[colname]
-		ytType, required := columntypes.ToYtType(coltype)
+		ytType, required := convertType(coltype)
 		schema = append(schema, abstract.ColSchema{
 			TableSchema:  database,
 			TableName:    table,

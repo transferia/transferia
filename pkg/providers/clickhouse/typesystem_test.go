@@ -7,7 +7,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/transferia/transferia/pkg/abstract"
+	"github.com/transferia/transferia/pkg/abstract/model"
 	"github.com/transferia/transferia/pkg/abstract/typesystem"
+	clickhouse_model "github.com/transferia/transferia/pkg/providers/clickhouse/model"
 	"go.ytsaurus.tech/yt/go/schema"
 )
 
@@ -23,6 +25,26 @@ func TestTypeSystem(t *testing.T) {
 	doc := typesystem.Doc(ProviderType, "ClickHouse")
 	fmt.Print(doc)
 	require.Equal(t, canonDoc, doc)
+}
+
+func TestStorageTypeMapper(t *testing.T) {
+	src := &clickhouse_model.ChSource{}
+	dst := &clickhouse_model.ChDestination{}
+	for _, tc := range []struct {
+		name     string
+		transfer *model.Transfer
+		want     schema.Type
+	}{
+		{"standalone", nil, schema.TypeAny},
+		{"target", &model.Transfer{Dst: dst, TypeSystemVersion: 11}, schema.TypeAny},
+		{"homogeneous", &model.Transfer{Src: src, Dst: dst, TypeSystemVersion: 11}, schema.TypeAny},
+		{"source", &model.Transfer{Src: src, Dst: &model.MockDestination{}, TypeSystemVersion: 10}, schema.TypeBoolean},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _ := storageTypeMapper(tc.transfer)("Bool")
+			require.Equal(t, tc.want.String(), got)
+		})
+	}
 }
 
 func TestIsAlterPossible(t *testing.T) {

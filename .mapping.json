@@ -1369,6 +1369,7 @@
   "pkg/providers/clickhouse/errors/ddl_error.go":"transfer_manager/go/pkg/providers/clickhouse/errors/ddl_error.go",
   "pkg/providers/clickhouse/errors/error.go":"transfer_manager/go/pkg/providers/clickhouse/errors/error.go",
   "pkg/providers/clickhouse/errors/error_test.go":"transfer_manager/go/pkg/providers/clickhouse/errors/error_test.go",
+  "pkg/providers/clickhouse/fallback_source_types.go":"transfer_manager/go/pkg/providers/clickhouse/fallback_source_types.go",
   "pkg/providers/clickhouse/fallback_timestamp_as_datetime.go":"transfer_manager/go/pkg/providers/clickhouse/fallback_timestamp_as_datetime.go",
   "pkg/providers/clickhouse/format/csv_event.go":"transfer_manager/go/pkg/providers/clickhouse/format/csv_event.go",
   "pkg/providers/clickhouse/format/csv_validator.go":"transfer_manager/go/pkg/providers/clickhouse/format/csv_validator.go",
