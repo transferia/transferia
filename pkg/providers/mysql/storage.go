@@ -586,6 +586,10 @@ func NewStorage(config *MysqlStorageParams, registry core_metrics.Registry) (*St
 
 // newStorage is NewStorage with ctx; host resolution has timeouts of its own
 func newStorage(ctx context.Context, config *MysqlStorageParams, registry core_metrics.Registry) (*Storage, error) {
+	preSteps, err := config.ObjectTransferSettings.DumpSteps(MysqlSchemaPhasePre)
+	if err != nil {
+		return nil, xerrors.Errorf("build MySQL storage pre steps: %w", err)
+	}
 	var rollbacks util.Rollbacks
 	defer rollbacks.Do()
 
@@ -613,7 +617,7 @@ func newStorage(ctx context.Context, config *MysqlStorageParams, registry core_m
 		consistentSnapshot:      config.ConsistentSnapshot,
 		fqtnSchema:              fqtnToSchema,
 		tableFilter:             config.TableFilter,
-		preSteps:                config.PreSteps,
+		preSteps:                preSteps,
 		DB:                      db,
 		snapshotConnectionsPool: nil,
 		IsHomo:                  false,

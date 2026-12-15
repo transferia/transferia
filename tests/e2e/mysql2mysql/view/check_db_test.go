@@ -9,6 +9,7 @@ import (
 	mysql_driver2 "github.com/go-sql-driver/mysql"
 	"github.com/stretchr/testify/require"
 	"github.com/transferia/transferia/pkg/abstract"
+	provider_mysql "github.com/transferia/transferia/pkg/providers/mysql"
 	"github.com/transferia/transferia/pkg/providers/mysql/mysqlrecipe"
 	"github.com/transferia/transferia/tests/helpers/delivery"
 	"github.com/transferia/transferia/tests/helpers/mysql"
@@ -20,7 +21,7 @@ import (
 
 func TestSnapshotAndReplicationViewsCompatibility(t *testing.T) {
 	source := *mysql.RecipeMysqlSource()
-	source.PreSteps.View = true
+	source.ObjectTransferSettings.View = provider_mysql.MysqlObjectTransferStagePre
 	target := *mysql.RecipeMysqlTarget(mysqlrecipe.WithPrefix("TARGET_"))
 	defer require.NoError(t, network.CheckConnections(
 		network.LabeledPort{Label: "Mysql source", Port: source.Port},

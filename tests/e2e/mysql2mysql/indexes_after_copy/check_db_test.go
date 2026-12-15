@@ -12,7 +12,6 @@ import (
 	"github.com/transferia/transferia/pkg/providers"
 	provider_mysql "github.com/transferia/transferia/pkg/providers/mysql"
 	"github.com/transferia/transferia/pkg/providers/mysql/mysqlrecipe"
-	"github.com/transferia/transferia/pkg/util"
 	"github.com/transferia/transferia/pkg/worker/tasks"
 	"github.com/transferia/transferia/tests/helpers/mysql"
 	"github.com/transferia/transferia/tests/helpers/network"
@@ -31,8 +30,7 @@ var (
 func init() {
 	transferhelpers.InitSrcDst(transferhelpers.TransferID, &Source, &Target, TransferType)
 	Target.Cleanup = model.Drop
-	Source.PreSteps.IndexesAndForeignKeys = util.FalsePtr()
-	Source.PostSteps.IndexesAndForeignKeys = util.TruePtr()
+	Source.ObjectTransferSettings.IndexesAndForeignKeys = provider_mysql.MysqlObjectTransferStagePost
 }
 
 func TestGroup(t *testing.T) {

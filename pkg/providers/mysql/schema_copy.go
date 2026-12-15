@@ -64,7 +64,7 @@ func copySchema(
 			Views:                 steps.View,
 			Routines:              steps.Routine,
 			Triggers:              steps.Trigger,
-			IndexesAndForeignKeys: steps.IndexesAndForeignKeysEnabled(),
+			IndexesAndForeignKeys: steps.IndexesAndForeignKeys,
 		},
 		Pushers: pushers,
 	}

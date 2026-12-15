@@ -218,6 +218,10 @@ func (p *Provider) Activate(ctx context.Context, task *model.TransferOperation, 
 	if !ok {
 		return xerrors.Errorf("unexpected source type: %T", p.transfer.Src)
 	}
+	preSteps, err := src.SchemaCopySteps(MysqlSchemaPhasePre)
+	if err != nil {
+		return xerrors.Errorf("prepare MySQL schema copy: %w", err)
+	}
 	if err := checkRestrictedColumnTypes(p.transfer, tables); err != nil {
 		return xerrors.Errorf("Column of the restricted type found: %w", err)
 	}
@@ -241,7 +245,11 @@ func (p *Provider) Activate(ctx context.Context, task *model.TransferOperation, 
 		if err := callbacks.Cleanup(tables); err != nil {
 			return xerrors.Errorf("Sinker cleanup failed: %w", err)
 		}
-		if err := LoadMysqlSchema(p.transfer, task, registry, MysqlSchemaPhasePre); err != nil {
+		if err := loadMysqlSchema(p.transfer, task, registry, mysqlSchemaLoadRequest{
+			phase:       MysqlSchemaPhasePre,
+			steps:       preSteps,
+			tableFilter: nil,
+		}); err != nil {
 			return xerrors.Errorf("Cannot load schema from source database: %w", err)
 		}
 

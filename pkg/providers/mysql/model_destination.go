@@ -147,6 +147,8 @@ func (d *MysqlDestination) Validate() error {
 
 func (d *MysqlDestination) ToStorageParams() *MysqlStorageParams {
 	return &MysqlStorageParams{
+		ObjectTransferSettings: DefaultMysqlObjectTransferSettings(),
+
 		ClusterID:           d.ClusterID,
 		Host:                d.Host,
 		Port:                d.Port,
@@ -159,7 +161,6 @@ func (d *MysqlDestination) ToStorageParams() *MysqlStorageParams {
 		DegreeOfParallelism: 1,
 		Timezone:            d.Timezone,
 		TableFilter:         nil,
-		PreSteps:            DefaultMysqlDumpPreSteps(),
 		ConsistentSnapshot:  false,
 		RootCAFiles:         d.RootCAFiles,
 		ConnectionID:        d.ConnectionID,

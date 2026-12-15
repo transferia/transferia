@@ -1,12 +1,10 @@
 package mysql
 
 import (
-	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"github.com/transferia/transferia/pkg/abstract"
-	"github.com/transferia/transferia/pkg/util"
 )
 
 func TestSource_Include(t *testing.T) {
@@ -66,59 +64,4 @@ func TestSource_Include(t *testing.T) {
 			require.True(t, src.Include(abstract.TableID{Namespace: "partner_included", Name: "users"}))
 		})
 	})
-}
-
-func TestMysqlDumpDefaults(t *testing.T) {
-	src := MysqlSource{
-		ClusterID: "my_cluster",
-	}
-	src.WithEssentialDefaults()
-	require.NoError(t, src.Validate())
-	require.Nil(t, src.PreSteps)
-	require.Nil(t, src.PostSteps)
-
-	src.WithDefaults()
-	require.NoError(t, src.Validate())
-	require.NotNil(t, src.PreSteps)
-	require.NotNil(t, src.PostSteps)
-	require.True(t, src.PreSteps.IndexesAndForeignKeysEnabled())
-	require.False(t, src.PostSteps.IndexesAndForeignKeysEnabled())
-}
-
-func TestMysqlDumpDefaultsPreserveExplicitValues(t *testing.T) {
-	src := MysqlSource{
-		PreSteps: &MysqlDumpSteps{
-			View:                  false,
-			Routine:               false,
-			Trigger:               false,
-			Tables:                true,
-			IndexesAndForeignKeys: util.FalsePtr(),
-		},
-		PostSteps: &MysqlDumpSteps{
-			View:                  false,
-			Routine:               false,
-			Trigger:               false,
-			Tables:                false,
-			IndexesAndForeignKeys: util.TruePtr(),
-		},
-	}
-
-	src.WithMysqlDumpDefaults()
-
-	require.True(t, src.PreSteps.Tables)
-	require.False(t, src.PostSteps.Tables)
-	require.False(t, src.PreSteps.IndexesAndForeignKeysEnabled())
-	require.True(t, src.PostSteps.IndexesAndForeignKeysEnabled())
-}
-
-func TestMysqlDumpDefaultsFillLegacyValues(t *testing.T) {
-	var src MysqlSource
-	require.NoError(t, json.Unmarshal([]byte(`{"PreSteps":{"Tables":true},"PostSteps":{"Tables":false}}`), &src))
-	require.Nil(t, src.PreSteps.IndexesAndForeignKeys)
-	require.Nil(t, src.PostSteps.IndexesAndForeignKeys)
-
-	src.WithMysqlDumpDefaults()
-
-	require.True(t, src.PreSteps.IndexesAndForeignKeysEnabled())
-	require.False(t, src.PostSteps.IndexesAndForeignKeysEnabled())
 }

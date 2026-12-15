@@ -81,14 +81,6 @@ func RemoveTracker(src *MysqlSource, id string, cp coordinator.Coordinator, regi
 	return nil
 }
 
-// MysqlSchemaPhase identifies a transfer lifecycle point at which schema objects are applied.
-type MysqlSchemaPhase string
-
-const (
-	MysqlSchemaPhasePre  MysqlSchemaPhase = "pre"
-	MysqlSchemaPhasePost MysqlSchemaPhase = "post"
-)
-
 type mysqlSchemaLoadRequest struct {
 	phase       MysqlSchemaPhase
 	steps       *MysqlDumpSteps
@@ -103,16 +95,9 @@ func LoadMysqlSchema(transfer *model.Transfer, task *model.TransferOperation, re
 	if transfer.SrcType() != transfer.DstType() {
 		return nil
 	}
-	mysqlSource.WithMysqlDumpDefaults()
-
-	var steps *MysqlDumpSteps
-	switch phase {
-	case MysqlSchemaPhasePre:
-		steps = mysqlSource.PreSteps
-	case MysqlSchemaPhasePost:
-		steps = mysqlSource.PostSteps
-	default:
-		return xerrors.Errorf("unknown MySQL schema phase %q", phase)
+	steps, err := mysqlSource.SchemaCopySteps(phase)
+	if err != nil {
+		return xerrors.Errorf("prepare MySQL schema copy: %w", err)
 	}
 	if !steps.AnyStepIsTrue() {
 		return nil
@@ -130,7 +115,10 @@ func loadMysqlSchemaForUpdate(
 	registry core_metrics.Registry,
 	addedTables []abstract.TableDescription,
 ) error {
-	request, ok := mysqlSchemaLoadRequestForUpdate(transfer, addedTables)
+	request, ok, err := mysqlSchemaLoadRequestForUpdate(transfer, addedTables)
+	if err != nil {
+		return xerrors.Errorf("prepare MySQL schema update: %w", err)
+	}
 	if !ok {
 		return nil
 	}
@@ -140,21 +128,24 @@ func loadMysqlSchemaForUpdate(
 func mysqlSchemaLoadRequestForUpdate(
 	transfer *model.Transfer,
 	addedTables []abstract.TableDescription,
-) (mysqlSchemaLoadRequest, bool) {
+) (mysqlSchemaLoadRequest, bool, error) {
 	if len(addedTables) == 0 {
-		return mysqlSchemaLoadRequest{phase: "", steps: nil, tableFilter: nil}, false
+		return mysqlSchemaLoadRequest{phase: "", steps: nil, tableFilter: nil}, false, nil
 	}
 	mysqlSource, ok := transfer.Src.(*MysqlSource)
 	if !ok || transfer.SrcType() != transfer.DstType() {
-		return mysqlSchemaLoadRequest{phase: "", steps: nil, tableFilter: nil}, false
+		return mysqlSchemaLoadRequest{phase: "", steps: nil, tableFilter: nil}, false, nil
 	}
-	mysqlSource.WithMysqlDumpDefaults()
+	steps, err := mysqlSource.SchemaCopySteps(MysqlSchemaPhasePre)
+	if err != nil {
+		return mysqlSchemaLoadRequest{}, false, xerrors.Errorf("prepare added tables: %w", err)
+	}
 
 	return mysqlSchemaLoadRequest{
 		phase:       MysqlSchemaPhasePre,
-		steps:       mysqlSource.PreSteps,
+		steps:       steps,
 		tableFilter: newSchemaTableFilter(addedTables),
-	}, true
+	}, true, nil
 }
 
 func loadMysqlSchema(
@@ -183,7 +174,7 @@ func loadMysqlSchema(
 	}
 
 	sinkCount := 1
-	if request.steps.IndexesAndForeignKeysEnabled() {
+	if request.steps.IndexesAndForeignKeys {
 		sinkCount = indexBuildConcurrency
 	}
 	sinks, pushers, err := makeMysqlSchemaSinks(schemaTransfer, task, registry, request.phase, sinkCount)

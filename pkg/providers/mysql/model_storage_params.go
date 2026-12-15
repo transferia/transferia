@@ -17,8 +17,9 @@ type MysqlStorageParams struct {
 	Timezone            string `log:"true"`
 
 	TableFilter        abstract.Includeable `log:"true"`
-	PreSteps           *MysqlDumpSteps      `log:"true"`
 	ConsistentSnapshot bool                 `log:"true"`
 	RootCAFiles        []string
 	ConnectionID       string `log:"true"`
+
+	ObjectTransferSettings MysqlObjectTransferSettings `log:"true"`
 }

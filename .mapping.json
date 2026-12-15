@@ -1814,6 +1814,7 @@
   "pkg/providers/mysql/model_storage_params.go":"transfer_manager/go/pkg/providers/mysql/model_storage_params.go",
   "pkg/providers/mysql/mysql_connection_params.go":"transfer_manager/go/pkg/providers/mysql/mysql_connection_params.go",
   "pkg/providers/mysql/mysql_dump_steps.go":"transfer_manager/go/pkg/providers/mysql/mysql_dump_steps.go",
+  "pkg/providers/mysql/mysql_dump_steps_test.go":"transfer_manager/go/pkg/providers/mysql/mysql_dump_steps_test.go",
   "pkg/providers/mysql/mysqlrecipe/adapter.go":"transfer_manager/go/pkg/providers/mysql/mysqlrecipe/adapter.go",
   "pkg/providers/mysql/mysqlrecipe/container.go":"transfer_manager/go/pkg/providers/mysql/mysqlrecipe/container.go",
   "pkg/providers/mysql/parser_utf8mb3_test.go":"transfer_manager/go/pkg/providers/mysql/parser_utf8mb3_test.go",

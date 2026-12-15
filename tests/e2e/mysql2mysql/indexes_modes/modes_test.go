@@ -13,7 +13,6 @@ import (
 	"github.com/transferia/transferia/pkg/providers"
 	provider_mysql "github.com/transferia/transferia/pkg/providers/mysql"
 	"github.com/transferia/transferia/pkg/providers/mysql/mysqlrecipe"
-	"github.com/transferia/transferia/pkg/util"
 	"github.com/transferia/transferia/pkg/worker/tasks"
 	"github.com/transferia/transferia/tests/helpers/mysql"
 	"github.com/transferia/transferia/tests/helpers/network"
@@ -72,11 +71,13 @@ func TestSchemaCopyRespectsDataObjects(t *testing.T) {
 			{name: "empty objects", objects: &model.DataObjects{IncludeObjects: nil}, existingOmitted: false, includesAll: true},
 		} {
 			t.Run(fmt.Sprintf("before=%t/%s", beforeData, tc.name), func(t *testing.T) {
-				src := cloneSource()
+				src := Source
 				src.IncludeTableRegex = []string{"^(t_before|v_schema_selected)$", "^fk_same_name_parent$", "^fk_same_name_child$"}
-				setIndexAndForeignKeySteps(&src, beforeData, !beforeData)
-				src.PreSteps.View = beforeData
-				src.PostSteps.View = !beforeData
+				src.ObjectTransferSettings.View = provider_mysql.MysqlObjectTransferStagePost
+				if beforeData {
+					src.ObjectTransferSettings.View = provider_mysql.MysqlObjectTransferStagePre
+				}
+				src.ObjectTransferSettings.IndexesAndForeignKeys = src.ObjectTransferSettings.View
 				for _, table := range []string{"fk_same_name_child", "fk_same_name_parent", "t_before", "t_after"} {
 					resetTargetTable(t, table)
 				}
@@ -150,35 +151,17 @@ func Existence(t *testing.T) {
 
 func IndexAndForeignKeyModes(t *testing.T) {
 	for _, mode := range []struct {
-		name string
-		pre  bool
-		post bool
+		name  string
+		stage provider_mysql.MysqlObjectTransferStage
 	}{
-		{
-			name: "BEFORE_DATA",
-			pre:  true,
-			post: false,
-		},
-		{
-			name: "AFTER_DATA",
-			pre:  false,
-			post: true,
-		},
-		{
-			name: "NEVER",
-			pre:  false,
-			post: false,
-		},
-		{
-			name: "BOTH",
-			pre:  true,
-			post: true,
-		},
+		{name: "BEFORE_DATA", stage: provider_mysql.MysqlObjectTransferStagePre},
+		{name: "AFTER_DATA", stage: provider_mysql.MysqlObjectTransferStagePost},
+		{name: "NEVER", stage: provider_mysql.MysqlObjectTransferStageNever},
 	} {
 		t.Run(mode.name+"_unique_auto_increment_without_primary_key", func(t *testing.T) {
-			src := cloneSource()
+			src := Source
 			src.IncludeTableRegex = []string{"v3_segment"}
-			setIndexAndForeignKeySteps(&src, mode.pre, mode.post)
+			src.ObjectTransferSettings.IndexesAndForeignKeys = mode.stage
 
 			resetTargetTable(t, "v3_segment")
 			storage, err := provider_mysql.NewStorage(Target.ToStorageParams(), testmetrics.EmptyRegistry())
@@ -193,7 +176,7 @@ func IndexAndForeignKeyModes(t *testing.T) {
 				loadSchema(t, &src, phase)
 				requireIndex(t, "v3_segment", "PRIMARY", false)
 				requireIndex(t, "v3_segment", "v3_segment_U", true)
-				requireIndex(t, "v3_segment", "default_flag", mode.pre || phase == provider_mysql.MysqlSchemaPhasePost && mode.post)
+				requireIndex(t, "v3_segment", "default_flag", mode.stage == provider_mysql.MysqlObjectTransferStagePre || phase == provider_mysql.MysqlSchemaPhasePost && mode.stage == provider_mysql.MysqlObjectTransferStagePost)
 
 				var nonUnique int
 				require.NoError(t, storage.DB.QueryRow(
@@ -215,9 +198,9 @@ func IndexAndForeignKeyModes(t *testing.T) {
 	}
 
 	t.Run("BeforeData_indexes_are_created_in_pre_phase", func(t *testing.T) {
-		src := cloneSource()
+		src := Source
 		src.IncludeTableRegex = []string{"t_before"}
-		setIndexAndForeignKeySteps(&src, true, false)
+		src.ObjectTransferSettings.IndexesAndForeignKeys = provider_mysql.MysqlObjectTransferStagePre
 
 		resetTargetTable(t, "t_before")
 		loadSchema(t, &src, provider_mysql.MysqlSchemaPhasePre)
@@ -226,9 +209,9 @@ func IndexAndForeignKeyModes(t *testing.T) {
 	})
 
 	t.Run("BeforeData_activate_creates_indexes", func(t *testing.T) {
-		src := cloneSource()
+		src := Source
 		src.IncludeTableRegex = []string{"t_before"}
-		setIndexAndForeignKeySteps(&src, true, false)
+		src.ObjectTransferSettings.IndexesAndForeignKeys = provider_mysql.MysqlObjectTransferStagePre
 
 		resetTargetTable(t, "t_before")
 		activateDelivery(t, &src, abstract.TransferTypeSnapshotOnly)
@@ -237,9 +220,9 @@ func IndexAndForeignKeyModes(t *testing.T) {
 	})
 
 	t.Run("AfterData_indexes_are_created_only_in_post_phase", func(t *testing.T) {
-		src := cloneSource()
+		src := Source
 		src.IncludeTableRegex = []string{"t_after"}
-		setIndexAndForeignKeySteps(&src, false, true)
+		src.ObjectTransferSettings.IndexesAndForeignKeys = provider_mysql.MysqlObjectTransferStagePost
 
 		resetTargetTable(t, "t_after")
 		loadSchema(t, &src, provider_mysql.MysqlSchemaPhasePre)
@@ -252,9 +235,9 @@ func IndexAndForeignKeyModes(t *testing.T) {
 	})
 
 	t.Run("AfterData_foreign_key_is_created_after_secondary_indexes", func(t *testing.T) {
-		src := cloneSource()
+		src := Source
 		src.IncludeTableRegex = []string{"subscriber", "er_iap_appstore_transaction", "er_iap_appstore_subscription"}
-		setIndexAndForeignKeySteps(&src, false, true)
+		src.ObjectTransferSettings.IndexesAndForeignKeys = provider_mysql.MysqlObjectTransferStagePost
 
 		resetTargetTable(t, "er_iap_appstore_subscription")
 		resetTargetTable(t, "er_iap_appstore_transaction")
@@ -293,14 +276,15 @@ func IndexAndForeignKeyModes(t *testing.T) {
 		for _, testCase := range []struct {
 			name    string
 			enabled bool
+			stage   provider_mysql.MysqlObjectTransferStage
 		}{
-			{name: "enabled", enabled: true},
-			{name: "disabled", enabled: false},
+			{name: "enabled", enabled: true, stage: provider_mysql.MysqlObjectTransferStagePre},
+			{name: "disabled", enabled: false, stage: provider_mysql.MysqlObjectTransferStageNever},
 		} {
 			t.Run(testCase.name, func(t *testing.T) {
-				src := cloneSource()
+				src := Source
 				src.IncludeTableRegex = []string{"fk_same_name_parent", "fk_same_name_child"}
-				setIndexAndForeignKeySteps(&src, testCase.enabled, false)
+				src.ObjectTransferSettings.IndexesAndForeignKeys = testCase.stage
 
 				resetTargetTable(t, "fk_same_name_child")
 				resetTargetTable(t, "fk_same_name_parent")
@@ -318,9 +302,9 @@ func IndexAndForeignKeyModes(t *testing.T) {
 	})
 
 	t.Run("Never_indexes_are_not_created", func(t *testing.T) {
-		src := cloneSource()
+		src := Source
 		src.IncludeTableRegex = []string{"t_never"}
-		setIndexAndForeignKeySteps(&src, false, false)
+		src.ObjectTransferSettings.IndexesAndForeignKeys = provider_mysql.MysqlObjectTransferStageNever
 
 		resetTargetTable(t, "t_never")
 		loadSchema(t, &src, provider_mysql.MysqlSchemaPhasePre)
@@ -332,9 +316,9 @@ func IndexAndForeignKeyModes(t *testing.T) {
 	})
 
 	t.Run("Never_activate_does_not_create_indexes", func(t *testing.T) {
-		src := cloneSource()
+		src := Source
 		src.IncludeTableRegex = []string{"t_never"}
-		setIndexAndForeignKeySteps(&src, false, false)
+		src.ObjectTransferSettings.IndexesAndForeignKeys = provider_mysql.MysqlObjectTransferStageNever
 
 		resetTargetTable(t, "t_never")
 		activateDelivery(t, &src, abstract.TransferTypeSnapshotOnly)
@@ -343,9 +327,9 @@ func IndexAndForeignKeyModes(t *testing.T) {
 	})
 
 	t.Run("Update_uses_pre_steps_only_for_added_tables", func(t *testing.T) {
-		src := cloneSource()
+		src := Source
 		src.IncludeTableRegex = []string{"t_before", "t_after"}
-		setIndexAndForeignKeySteps(&src, false, true)
+		src.ObjectTransferSettings.IndexesAndForeignKeys = provider_mysql.MysqlObjectTransferStagePost
 
 		resetTargetTable(t, "t_before")
 		resetTargetTable(t, "t_after")
@@ -361,10 +345,10 @@ func IndexAndForeignKeyModes(t *testing.T) {
 	})
 
 	t.Run("AfterData_snapshot_only_activate_restores_indexes_and_post_triggers", func(t *testing.T) {
-		src := cloneSource()
+		src := Source
 		src.IncludeTableRegex = []string{"t_trigger"}
-		setIndexAndForeignKeySteps(&src, false, true)
-		src.PostSteps.Trigger = true
+		src.ObjectTransferSettings.IndexesAndForeignKeys = provider_mysql.MysqlObjectTransferStagePost
+		src.ObjectTransferSettings.Trigger = provider_mysql.MysqlObjectTransferStagePost
 
 		resetTargetTable(t, "t_trigger")
 		activateDelivery(t, &src, abstract.TransferTypeSnapshotOnly)
@@ -373,10 +357,10 @@ func IndexAndForeignKeyModes(t *testing.T) {
 	})
 
 	t.Run("AfterData_snapshot_and_increment_activate_defers_post_objects", func(t *testing.T) {
-		src := cloneSource()
+		src := Source
 		src.IncludeTableRegex = []string{"t_trigger"}
-		setIndexAndForeignKeySteps(&src, false, true)
-		src.PostSteps.Trigger = true
+		src.ObjectTransferSettings.IndexesAndForeignKeys = provider_mysql.MysqlObjectTransferStagePost
+		src.ObjectTransferSettings.Trigger = provider_mysql.MysqlObjectTransferStagePost
 
 		resetTargetTable(t, "t_trigger")
 		transfer := makeTransfer(&src, abstract.TransferTypeSnapshotAndIncrement)
@@ -394,9 +378,9 @@ func IndexAndForeignKeyModes(t *testing.T) {
 	})
 
 	t.Run("Cleanup_drop_is_safe_for_foreign_keys", func(t *testing.T) {
-		src := cloneSource()
+		src := Source
 		src.IncludeTableRegex = []string{"fk_same_name_parent", "fk_same_name_child"}
-		setIndexAndForeignKeySteps(&src, true, false)
+		src.ObjectTransferSettings.IndexesAndForeignKeys = provider_mysql.MysqlObjectTransferStagePre
 
 		resetTargetTable(t, "fk_same_name_child")
 		resetTargetTable(t, "fk_same_name_parent")
@@ -404,20 +388,6 @@ func IndexAndForeignKeyModes(t *testing.T) {
 		activateDelivery(t, &src, abstract.TransferTypeSnapshotOnly)
 		require.Equal(t, 1, targetForeignKeyCount(t, "fk_same_name_child", "fk_same_name"))
 	})
-}
-
-func cloneSource() provider_mysql.MysqlSource {
-	src := Source
-	preSteps := *Source.PreSteps
-	postSteps := *Source.PostSteps
-	src.PreSteps = &preSteps
-	src.PostSteps = &postSteps
-	return src
-}
-
-func setIndexAndForeignKeySteps(src *provider_mysql.MysqlSource, pre, post bool) {
-	src.PreSteps.IndexesAndForeignKeys = util.BoolPtr(pre)
-	src.PostSteps.IndexesAndForeignKeys = util.BoolPtr(post)
 }
 
 func makeTransfer(src *provider_mysql.MysqlSource, transferType abstract.TransferType) *model.Transfer {

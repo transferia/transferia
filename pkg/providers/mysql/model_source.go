@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/transferia/transferia/internal/logger"
+	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/pkg/abstract"
 	"github.com/transferia/transferia/pkg/abstract/model"
 	"go.uber.org/zap/zapcore"
@@ -34,16 +35,21 @@ type MysqlSource struct {
 	IsPublic          bool     `log:"true"`
 	Database          string   `log:"true"`
 	TLSFile           string
-	SubNetworkID      string          `log:"true"`
-	SecurityGroupIDs  []string        `log:"true"`
-	Port              int             `log:"true"`
-	Timezone          string          `log:"true"`
-	BufferLimit       uint32          `log:"true"`
-	UseFakePrimaryKey bool            `log:"true"`
-	IsHomo            bool            `json:"-" log:"true"`
-	PreSteps          *MysqlDumpSteps `log:"true"`
-	PostSteps         *MysqlDumpSteps `log:"true"`
-	TrackerDatabase   string          `log:"true"`
+	SubNetworkID      string   `log:"true"`
+	SecurityGroupIDs  []string `log:"true"`
+	Port              int      `log:"true"`
+	Timezone          string   `log:"true"`
+	BufferLimit       uint32   `log:"true"`
+	UseFakePrimaryKey bool     `log:"true"`
+	IsHomo            bool     `json:"-" log:"true"`
+
+	ObjectTransferSettings MysqlObjectTransferSettings `log:"true"`
+	// Deprecated: use ObjectTransferSettings.
+	PreSteps *MysqlDumpSteps `log:"true"`
+	// Deprecated: use ObjectTransferSettings.
+	PostSteps *MysqlDumpSteps `log:"true"`
+
+	TrackerDatabase string `log:"true"`
 
 	ConsistentSnapshot          bool `log:"true"`
 	SnapshotDegreeOfParallelism int  `log:"true"`
@@ -135,7 +141,6 @@ func (s *MysqlSource) GetConnectionID() string {
 
 func (s *MysqlSource) WithDefaults() {
 	s.WithEssentialDefaults()
-	s.WithMysqlDumpDefaults()
 	s.WithSnapshotShardingDefaults()
 }
 
@@ -160,19 +165,6 @@ func (s *MysqlSource) WithSnapshotShardingDefaults() {
 	}
 }
 
-func (s *MysqlSource) WithMysqlDumpDefaults() {
-	if s.PreSteps == nil {
-		s.PreSteps = DefaultMysqlDumpPreSteps()
-	} else {
-		s.PreSteps.WithDefaults(DefaultMysqlDumpPreSteps())
-	}
-	if s.PostSteps == nil {
-		s.PostSteps = DefaultMysqlDumpPostSteps()
-	} else {
-		s.PostSteps.WithDefaults(DefaultMysqlDumpPostSteps())
-	}
-}
-
 func (s *MysqlSource) HasTLS() bool {
 	return s.ClusterID != "" || s.TLSFile != ""
 }
@@ -187,10 +179,32 @@ func (s *MysqlSource) GetProviderType() abstract.ProviderType {
 }
 
 func (s *MysqlSource) Validate() error {
+	_, err := s.SchemaCopySteps(MysqlSchemaPhasePre)
+	if err != nil {
+		return xerrors.Errorf("invalid MySQL schema settings: %w", err)
+	}
 	return nil
 }
 
+// SchemaCopySteps is the runtime entry point for selecting schema objects.
+func (s *MysqlSource) SchemaCopySteps(phase MysqlSchemaPhase) (*MysqlDumpSteps, error) {
+	settings, err := s.ResolveObjectTransferSettings()
+	if err != nil {
+		return nil, xerrors.Errorf("resolve MySQL schema settings: %w", err)
+	}
+	steps, err := settings.DumpSteps(phase)
+	if err != nil {
+		return nil, xerrors.Errorf("select MySQL schema steps: %w", err)
+	}
+	return steps, nil
+}
+
+func (s *MysqlSource) ResolveObjectTransferSettings() (MysqlObjectTransferSettings, error) {
+	return s.ObjectTransferSettings.Resolve(s.PreSteps, s.PostSteps)
+}
+
 func (s *MysqlSource) ToStorageParams() *MysqlStorageParams {
+	settings, _ := s.ResolveObjectTransferSettings()
 	return &MysqlStorageParams{
 		ClusterID:   s.ClusterID,
 		Host:        s.Host,
@@ -207,9 +221,9 @@ func (s *MysqlSource) ToStorageParams() *MysqlStorageParams {
 		ConsistentSnapshot:  s.ConsistentSnapshot,
 		RootCAFiles:         s.RootCAFiles,
 
-		TableFilter:  s,
-		PreSteps:     s.PreSteps,
-		ConnectionID: s.ConnectionID,
+		TableFilter:            s,
+		ObjectTransferSettings: settings,
+		ConnectionID:           s.ConnectionID,
 	}
 }
 

@@ -1,6 +1,7 @@
 package mysql
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -9,43 +10,58 @@ import (
 	"github.com/transferia/transferia/pkg/abstract/model"
 	"github.com/transferia/transferia/pkg/errors/coded"
 	"github.com/transferia/transferia/pkg/errors/codes"
-	"github.com/transferia/transferia/pkg/util"
+	"github.com/transferia/transferia/pkg/providers"
 	"go.ytsaurus.tech/yt/go/schema"
 )
 
-func TestLoadMysqlSchemaRejectsUnknownPhase(t *testing.T) {
-	transfer := &model.Transfer{
-		Src: &MysqlSource{},
-		Dst: &MysqlDestination{},
+func TestActivateRejectsUnknownStageBeforeCleanup(t *testing.T) {
+	p := Provider{transfer: &model.Transfer{
+		Type: abstract.TransferTypeSnapshotOnly,
+		Src:  &MysqlSource{ObjectTransferSettings: MysqlObjectTransferSettings{View: "INVALID"}},
+		Dst:  &MysqlDestination{},
+	}}
+	callbacks := providers.NopActivateCallback
+	callbacks.Cleanup = func(abstract.TableMap) error {
+		t.Fatal("cleanup called with invalid schema settings")
+		return nil
 	}
-
-	err := LoadMysqlSchema(transfer, new(model.TransferOperation), nil, MysqlSchemaPhase("unknown"))
-	require.Error(t, err)
+	require.ErrorContains(t, p.Activate(context.Background(), new(model.TransferOperation), nil, callbacks), "View")
 }
 
-func TestMysqlSchemaLoadRequestForUpdateUsesPreStepsAndTableFilter(t *testing.T) {
-	source := &MysqlSource{
-		PreSteps: &MysqlDumpSteps{
-			View:                  false,
-			Routine:               false,
-			Trigger:               false,
-			Tables:                true,
-			IndexesAndForeignKeys: util.TruePtr(),
-		},
-	}
+func TestLoadMysqlSchemaRejectsInvalidSettings(t *testing.T) {
+	src := new(MysqlSource)
+	transfer := &model.Transfer{Src: src, Dst: &MysqlDestination{}}
+	err := LoadMysqlSchema(transfer, new(model.TransferOperation), nil, "unknown")
+	require.ErrorContains(t, err, "unknown MySQL schema phase")
+
+	src.ObjectTransferSettings.IndexesAndForeignKeys = "INVALID"
+	err = LoadMysqlSchema(transfer, new(model.TransferOperation), nil, MysqlSchemaPhasePre)
+	require.ErrorContains(t, err, "IndexesAndForeignKeys")
+}
+
+func TestMysqlSchemaLoadRequestForUpdateUsesPrePhaseAndTableFilter(t *testing.T) {
+	source := &MysqlSource{ObjectTransferSettings: MysqlObjectTransferSettings{
+		Tables:                MysqlObjectTransferStagePre,
+		View:                  MysqlObjectTransferStageNever,
+		Routine:               MysqlObjectTransferStageNever,
+		Trigger:               MysqlObjectTransferStageNever,
+		IndexesAndForeignKeys: MysqlObjectTransferStagePre,
+	}}
 	transfer := &model.Transfer{Src: source, Dst: &MysqlDestination{}}
 	addedTables := []abstract.TableDescription{{Schema: "db", Name: "added"}}
 
-	request, ok := mysqlSchemaLoadRequestForUpdate(transfer, addedTables)
+	request, ok, err := mysqlSchemaLoadRequestForUpdate(transfer, addedTables)
+	require.NoError(t, err)
 	require.True(t, ok)
 	require.Equal(t, MysqlSchemaPhasePre, request.phase)
-	require.Same(t, source.PreSteps, request.steps)
-	require.True(t, request.steps.IndexesAndForeignKeysEnabled())
+	require.True(t, request.steps.Tables)
+	require.Nil(t, source.PreSteps)
+	require.True(t, request.steps.IndexesAndForeignKeys)
 	require.True(t, request.steps.AnyStepIsTrue())
 	require.Len(t, request.tableFilter, 1)
 	require.True(t, request.tableFilter.includes(abstract.TableID{Namespace: "db", Name: "added"}))
 	require.False(t, request.tableFilter.includes(abstract.TableID{Namespace: "db", Name: "existing"}))
-	require.NotNil(t, source.PostSteps)
+	require.Nil(t, source.PostSteps)
 }
 
 func TestMysqlSchemaTransferDisablesTransactionPushOnCopy(t *testing.T) {

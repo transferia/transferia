@@ -31,12 +31,9 @@ func init() {
 	_ = os.Setenv("YC", "1")                                                               // to not go to vanga
 	transferhelpers.InitSrcDst(transferhelpers.TransferID, &Source, &Target, TransferType) // to WithDefaults() & FillDependentFields(): IsHomo, helpers.TransferID, IsUpdateable
 
-	Source.PreSteps.View = true
-	Source.PreSteps.Routine = true
-	Source.PreSteps.Trigger = false
-	Source.PostSteps.View = false
-	Source.PostSteps.Routine = false
-	Source.PostSteps.Trigger = true
+	Source.ObjectTransferSettings.View = provider_mysql.MysqlObjectTransferStagePre
+	Source.ObjectTransferSettings.Routine = provider_mysql.MysqlObjectTransferStagePre
+	Source.ObjectTransferSettings.Trigger = provider_mysql.MysqlObjectTransferStagePost
 }
 
 func TestGroup(t *testing.T) {
@@ -64,16 +61,9 @@ func Existence(t *testing.T) {
 func SchemaPhases(t *testing.T) {
 	source := Source
 	source.IncludeTableRegex = []string{"^address$", "^city$", "^country$"}
-	preSteps := *source.PreSteps
-	preSteps.View = false
-	preSteps.Routine = false
-	preSteps.Trigger = false
-	source.PreSteps = &preSteps
-	postSteps := *source.PostSteps
-	postSteps.View = false
-	postSteps.Routine = false
-	postSteps.Trigger = false
-	source.PostSteps = &postSteps
+	source.ObjectTransferSettings.View = provider_mysql.MysqlObjectTransferStageNever
+	source.ObjectTransferSettings.Routine = provider_mysql.MysqlObjectTransferStageNever
+	source.ObjectTransferSettings.Trigger = provider_mysql.MysqlObjectTransferStageNever
 	transfer := transferhelpers.MakeTransfer(transferhelpers.TransferID, &source, &Target, TransferType)
 	require.NoError(t, provider_mysql.LoadMysqlSchema(
 		transfer,
