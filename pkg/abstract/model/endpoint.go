@@ -282,10 +282,6 @@ func IsShardeableDestination(dst Destination) bool {
 	}
 }
 
-type MultiYtEnabled interface {
-	MultiYtEnabled()
-}
-
 type SnapshotParallelizationSupport interface {
 	SupportMultiWorkers() bool
 	SupportMultiThreads() bool

@@ -126,10 +126,6 @@ func (w *LocalWorker) initialize() error {
 	}
 	var err error
 	if needPartitionedStrategy(w.transfer) {
-		if !w.transfer.RuntimeForReplication().IsSupportedPartitionedStrategy() {
-			return abstract.NewFatalError(xerrors.New("partitioned replication is not compatible with MultiYTRuntime"))
-		}
-
 		w.strategy, err = replicationstrategy.NewCoordinatedPartitionedStrategy(w.transfer, w.cp, w.registry, w.logger, attemptMetrics)
 		if err != nil {
 			return xerrors.Errorf("failed to initialize partitioned replication strategy: %w", err)

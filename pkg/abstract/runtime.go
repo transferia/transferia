@@ -28,8 +28,6 @@ type Runtime interface {
 	Validate() error
 	Type() RuntimeType
 	SetVersion(runtimeSpecificVersion string, versionProperties *string) error
-
-	IsSupportedPartitionedStrategy() bool
 }
 
 func GetRuntimeType(r Runtime, defaultRuntime RuntimeType) RuntimeType {
@@ -83,11 +81,6 @@ func NewRuntime(runtime RuntimeType, runtimeSpec string) (Runtime, error) {
 // * taxi/atlas/saas/data-transfer/transfer/internal/model
 func RegisterRuntime(r RuntimeType, f func(spec string) (Runtime, error)) {
 	knownRuntimes[r] = f
-}
-
-func KnownRuntime(r RuntimeType) bool {
-	_, ok := knownRuntimes[r]
-	return ok
 }
 
 // Parallelism params

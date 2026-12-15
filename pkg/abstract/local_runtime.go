@@ -12,9 +12,6 @@ func (*LocalRuntime) Type() RuntimeType {
 	return LocalRuntimeType
 }
 
-func (l *LocalRuntime) isRuntime() {
-}
-
 func (l *LocalRuntime) NeedRestart(runtime Runtime) bool {
 	return false
 }
@@ -26,7 +23,6 @@ func (l *LocalRuntime) Validate() error {
 	return nil
 }
 
-func (l *LocalRuntime) isShardingEnabled()               {}
 func (l *LocalRuntime) SnapshotWorkersNum() int          { return l.ShardingUpload.JobCount }
 func (l *LocalRuntime) ReplicationWorkersNum() int       { return 1 }
 func (l *LocalRuntime) SnapshotThreadsNumPerWorker() int { return l.ShardingUpload.ProcessCount }
@@ -35,4 +31,3 @@ func (l *LocalRuntime) SnapshotIsMain() bool             { return l.CurrentJob =
 func (l *LocalRuntime) SetVersion(runtimeSpecificVersion string, versionProperties *string) error {
 	return nil
 }
-func (l *LocalRuntime) IsSupportedPartitionedStrategy() bool { return true }
