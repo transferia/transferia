@@ -3,21 +3,18 @@ package stats
 import (
 	"github.com/transferia/transferia/library/go/core/metrics"
 	pendingmetrics "github.com/transferia/transferia/pkg/stats/replication_pending"
-	"github.com/transferia/transferia/pkg/stats/replication_source_checked_at"
 )
 
 // ReplicationAttemptMetrics shares instrumentation across the sources and sinks of one attempt.
 type ReplicationAttemptMetrics struct {
 	onSuccessfulDataPush func()
 	pending              *pendingmetrics.PendingMeter
-	topicConsumerProbes  sourcecheck.TopicConsumerProbes
 }
 
 func NewReplicationAttemptMetrics(registry metrics.Registry) *ReplicationAttemptMetrics {
 	return &ReplicationAttemptMetrics{
 		onSuccessfulDataPush: nil,
 		pending:              pendingmetrics.NewPendingMeter(registry),
-		topicConsumerProbes:  sourcecheck.TopicConsumerProbes{},
 	}
 }
 

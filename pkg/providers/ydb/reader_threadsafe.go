@@ -8,7 +8,6 @@ import (
 	"sync"
 
 	"github.com/transferia/transferia/library/go/core/xerrors"
-	ydbmetrics "github.com/transferia/transferia/pkg/providers/ydb/metrics"
 	ydb_go_sdk "github.com/ydb-platform/ydb-go-sdk/v3"
 	"github.com/ydb-platform/ydb-go-sdk/v3/topic/topicoptions"
 	"github.com/ydb-platform/ydb-go-sdk/v3/topic/topicreader"
@@ -35,12 +34,6 @@ func (r *readerThreadSafe) ReadMessageBatch(ctx context.Context) (*topicreader.B
 	return r.readerImpl.ReadMessagesBatch(ctx)
 }
 
-func (r *readerThreadSafe) ReadSessionID() string {
-	r.mutex.RLock()
-	defer r.mutex.RUnlock()
-	return r.readerImpl.ReadSessionID()
-}
-
 func (r *readerThreadSafe) Commit(ctx context.Context, batch *topicreader.Batch) error {
 	r.mutex.RLock()
 	defer r.mutex.RUnlock()
@@ -53,7 +46,7 @@ func (r *readerThreadSafe) Close(ctx context.Context) error {
 	return r.readerImpl.Close(ctx)
 }
 
-func newReader(feedName, consumerName, dbname string, tables []string, ydbClient *ydb_go_sdk.Driver, commitMode topicoptions.CommitMode, logger log.Logger, sourceChecksMetrics ydbmetrics.TopicChecks) (*readerThreadSafe, error) {
+func newReader(feedName, consumerName, dbname string, tables []string, ydbClient *ydb_go_sdk.Driver, commitMode topicoptions.CommitMode, logger log.Logger) (*readerThreadSafe, error) {
 	dbname = strings.TrimLeft(dbname, "/")
 	selectors := make([]topicoptions.ReadSelector, len(tables))
 	for i, table := range tables {
@@ -70,7 +63,6 @@ func newReader(feedName, consumerName, dbname string, tables []string, ydbClient
 		topicoptions.WithReaderCommitMode(commitMode),
 		topicoptions.WithReaderBatchMaxCount(sourceBatchMaxLen),
 		topicoptions.WithReaderTrace(trace.Topic{
-			OnReaderPartitionReadStartResponse: sourceChecksMetrics.OnPartitionReadStart,
 			OnReaderError: func(info trace.TopicReaderErrorInfo) {
 				if xerrors.Is(info.Error, io.EOF) {
 					logger.Warnf("topic reader received %s and will reconnect", info.Error)

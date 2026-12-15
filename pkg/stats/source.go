@@ -7,7 +7,7 @@ import (
 	core_metrics "github.com/transferia/transferia/library/go/core/metrics"
 	"github.com/transferia/transferia/pkg/abstract"
 	"github.com/transferia/transferia/pkg/config/env"
-	"github.com/transferia/transferia/pkg/stats/replication_source_checked_at"
+	sourcecheck "github.com/transferia/transferia/pkg/stats/replication_source_checked_at"
 )
 
 type SourceStats struct {
@@ -51,14 +51,6 @@ func (s *SourceStats) SourceChecks() *sourcecheck.Checks {
 		return nil
 	}
 	return s.sourceChecksMetrics
-}
-
-// TopicConsumerProbes shares consumer descriptions between the partition readers of this attempt.
-func (s *SourceStats) TopicConsumerProbes() *sourcecheck.TopicConsumerProbes {
-	if s.SourceChecks() == nil {
-		return nil
-	}
-	return &s.attempt.topicConsumerProbes
 }
 
 func (s *SourceStats) SourceRows(table string, rows uint64) {

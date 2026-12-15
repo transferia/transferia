@@ -2,134 +2,469 @@ package metrics
 
 import (
 	"context"
+	"net"
+	"slices"
+	"strconv"
+	"sync"
+	"sync/atomic"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/transferia/transferia/library/go/core/metrics/solomon"
-	"github.com/transferia/transferia/pkg/stats/replication_source_checked_at"
-	"github.com/ydb-platform/ydb-go-sdk/v3/topic"
+	sourcecheck "github.com/transferia/transferia/pkg/stats/replication_source_checked_at"
+	"github.com/ydb-platform/ydb-go-genproto/Ydb_Topic_V1"
+	"github.com/ydb-platform/ydb-go-genproto/protos/Ydb"
+	"github.com/ydb-platform/ydb-go-genproto/protos/Ydb_Topic"
+	"github.com/ydb-platform/ydb-go-sdk/v3"
+	"github.com/ydb-platform/ydb-go-sdk/v3/balancers"
+	"github.com/ydb-platform/ydb-go-sdk/v3/config"
+	"github.com/ydb-platform/ydb-go-sdk/v3/credentials"
+	"github.com/ydb-platform/ydb-go-sdk/v3/topic/topiclistener"
 	"github.com/ydb-platform/ydb-go-sdk/v3/topic/topicoptions"
-	"github.com/ydb-platform/ydb-go-sdk/v3/topic/topictypes"
+	"github.com/ydb-platform/ydb-go-sdk/v3/topic/topicreader"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/grpc/test/bufconn"
 )
 
-type topicConsumerClientForTest struct {
-	topic.Client
-	calls int
+const (
+	statusTestTopic     = "/Root/orders"
+	statusTestPartition = 3
+	statusTestSession   = 42
+)
+
+type statusTestServer struct {
+	Ydb_Topic_V1.UnimplementedTopicServiceServer
+	topic           string
+	deniedTopic     string
+	statusRequested chan struct{}
+	probeDone       chan struct{}
+	probeContext    chan context.Context
+	partitions      []int64
+	reply           chan struct{}
+	replyToRead     bool
+	describeCalls   atomic.Int64
+	readCalls       atomic.Int64
+	probeCalls      atomic.Int64
 }
 
-var _ topic.Client = (*topicConsumerClientForTest)(nil)
+func (s *statusTestServer) DescribeConsumer(context.Context, *Ydb_Topic.DescribeConsumerRequest) (*Ydb_Topic.DescribeConsumerResponse, error) {
+	s.describeCalls.Add(1)
+	return nil, status.Error(codes.PermissionDenied, "DescribeConsumer denied")
+}
 
-func (c *topicConsumerClientForTest) DescribeTopicConsumer(_ context.Context, path string, consumer string, options ...topicoptions.DescribeConsumerOption) (topictypes.TopicConsumerDescription, error) {
-	c.calls++
-	var description topictypes.TopicConsumerDescription
-	if path == "orders" && consumer == "consumer" && len(options) > 0 {
-		description.Partitions = []topictypes.DescribeConsumerPartitionInfo{
-			{PartitionID: 3, PartitionConsumerStats: topictypes.PartitionConsumerStats{ReadSessionID: "session-a"}},
-			{PartitionID: 7, PartitionConsumerStats: topictypes.PartitionConsumerStats{ReadSessionID: "session-b"}},
+func (s *statusTestServer) StreamRead(stream Ydb_Topic_V1.TopicService_StreamReadServer) error {
+	request, err := stream.Recv()
+	if err != nil {
+		return err
+	}
+	init := request.GetInitRequest()
+	if init == nil {
+		return status.Error(codes.InvalidArgument, "expected read init")
+	}
+	if err := stream.Send(&Ydb_Topic.StreamReadMessage_FromServer{
+		Status: Ydb.StatusIds_SUCCESS,
+		ServerMessage: &Ydb_Topic.StreamReadMessage_FromServer_InitResponse{
+			InitResponse: &Ydb_Topic.StreamReadMessage_InitResponse{SessionId: "read-session"},
+		},
+	}); err != nil {
+		return err
+	}
+	switch init.GetConsumer() {
+	case "":
+		return s.probePartition(stream, init.GetTopicsReadSettings())
+	case "consumer":
+		return s.readPartition(stream)
+	default:
+		return status.Error(codes.PermissionDenied, "unexpected read consumer")
+	}
+}
+
+func (s *statusTestServer) probePartition(stream Ydb_Topic_V1.TopicService_StreamReadServer, selectors []*Ydb_Topic.StreamReadMessage_InitRequest_TopicReadSettings) error {
+	s.probeCalls.Add(1)
+	if s.probeDone != nil {
+		defer close(s.probeDone)
+	}
+	if s.probeContext != nil {
+		s.probeContext <- stream.Context()
+	}
+	for _, selector := range selectors {
+		if selector.GetPath() == s.deniedTopic {
+			return status.Error(codes.PermissionDenied, "probe read denied")
 		}
 	}
-	return description, nil
+	if len(selectors) != 1 || selectors[0].GetPath() != s.topic {
+		return status.Error(codes.InvalidArgument, "unexpected probe topic")
+	}
+	expected := s.partitions
+	if expected == nil {
+		expected = []int64{statusTestPartition}
+	}
+	partitions := slices.Clone(selectors[0].GetPartitionIds())
+	slices.Sort(partitions)
+	if !slices.Equal(partitions, expected) {
+		return status.Error(codes.InvalidArgument, "probe must select the assigned partition")
+	}
+	select {
+	case s.statusRequested <- struct{}{}:
+	case <-stream.Context().Done():
+		return stream.Context().Err()
+	}
+	select {
+	case <-s.reply:
+	case <-stream.Context().Done():
+		return stream.Context().Err()
+	}
+	for index, partition := range partitions {
+		if err := stream.Send(startStatusTestPartition(s.topic, statusTestSession+1+int64(index), partition)); err != nil {
+			return err
+		}
+	}
+	if _, err := stream.Recv(); err != nil {
+		return err
+	}
+	return status.Error(codes.InvalidArgument, "probe should stop before reading data")
 }
 
-func TestPartitionReadersShareConsumerDescription(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		registry := solomon.NewRegistry(nil)
-		first := sourcecheck.New(registry.WithTags(map[string]string{"reader": "first"}))
-		second := sourcecheck.New(registry.WithTags(map[string]string{"reader": "second"}))
-		defer first.Close()
-		defer second.Close()
+func (s *statusTestServer) readPartition(stream Ydb_Topic_V1.TopicService_StreamReadServer) error {
+	s.readCalls.Add(1)
+	if err := stream.Send(startStatusTestPartition(s.topic, statusTestSession, statusTestPartition)); err != nil {
+		return err
+	}
+	for {
+		request, err := stream.Recv()
+		if err != nil {
+			return err
+		}
+		switch request.GetClientMessage().(type) {
+		case *Ydb_Topic.StreamReadMessage_FromClient_StartPartitionSessionResponse:
+		case *Ydb_Topic.StreamReadMessage_FromClient_ReadRequest:
+			if s.replyToRead {
+				err := stream.Send(&Ydb_Topic.StreamReadMessage_FromServer{
+					Status: Ydb.StatusIds_SUCCESS,
+					ServerMessage: &Ydb_Topic.StreamReadMessage_FromServer_ReadResponse{
+						ReadResponse: &Ydb_Topic.StreamReadMessage_ReadResponse{BytesSize: 1},
+					},
+				})
+				if err != nil {
+					return err
+				}
+			}
+		default:
+			return status.Error(codes.InvalidArgument, "unexpected request on replication stream")
+		}
+	}
+}
 
-		var shared sourcecheck.TopicConsumerProbes
-		firstMetrics := NewTopicChecks(first, "consumer").ForPartition(3, &shared)
-		secondMetrics := NewTopicChecks(second, "consumer").ForPartition(7, &shared)
-		key := sourcecheck.TopicConsumer{Endpoint: "endpoint", Database: "db", Topic: "orders", Consumer: "consumer"}
-		firstRow := first.RegisterPartition(topicPartition("", key.Topic, 3))
-		secondPartition := topicPartition("", key.Topic, 7)
-		secondRow := second.RegisterPartition(secondPartition)
-		sessionA := func() string { return "session-a" }
-		sessionB := func() string { return "session-b" }
+func openStatusTestDriver(t *testing.T, ctx context.Context, metrics *TopicChecks, broker *statusTestServer) *ydb.Driver {
+	t.Helper()
+	listener := bufconn.Listen(1024 * 1024)
+	server := grpc.NewServer()
+	Ydb_Topic_V1.RegisterTopicServiceServer(server, broker)
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(server.Stop)
 
-		requireTimestamps := func(firstValue, secondValue float64) {
-			t.Helper()
+	opts := []ydb.Option{
+		ydb.WithBalancer(balancers.SingleConn()),
+		ydb.WithDiscoveryInterval(-1),
+		ydb.With(config.WithGrpcOptions(grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+			return listener.DialContext(ctx)
+		}))),
+	}
+	opts = append(opts, metrics.DriverOptionsForDatabase(func(driver *ydb.Driver) (string, bool) {
+		return "crux", driver.Endpoint() == "test:2135" && driver.Name() == "/Root"
+	})...)
+	driver, err := ydb.Open(ctx, "grpc://test:2135/Root", opts...)
+	require.NoError(t, err)
+	return driver
+}
+
+func startStatusTestPartition(topic string, sessionID int64, partitionID int64) *Ydb_Topic.StreamReadMessage_FromServer {
+	return &Ydb_Topic.StreamReadMessage_FromServer{
+		Status: Ydb.StatusIds_SUCCESS,
+		ServerMessage: &Ydb_Topic.StreamReadMessage_FromServer_StartPartitionSessionRequest{
+			StartPartitionSessionRequest: &Ydb_Topic.StreamReadMessage_StartPartitionSessionRequest{
+				PartitionSession: &Ydb_Topic.StreamReadMessage_PartitionSession{
+					PartitionSessionId: sessionID,
+					Path:               topic,
+					PartitionId:        partitionID,
+				},
+				PartitionOffsets: &Ydb_Topic.OffsetsRange{},
+			},
+		},
+	}
+}
+
+func TestTopicChecksUseIdleReadSession(t *testing.T) {
+	type topicReader interface {
+		WaitInit(context.Context) error
+		Close(context.Context) error
+	}
+	tests := []struct {
+		name  string
+		start func(driver *ydb.Driver, selectors []topicoptions.ReadSelector) (topicReader, error)
+	}{
+		{
+			name: "listener",
+			start: func(driver *ydb.Driver, selectors []topicoptions.ReadSelector) (topicReader, error) {
+				return driver.Topic().StartListener("consumer", topiclistener.BaseHandler{}, selectors)
+			},
+		},
+		{
+			name: "table changefeed reader",
+			start: func(driver *ydb.Driver, selectors []topicoptions.ReadSelector) (topicReader, error) {
+				return driver.Topic().StartReader("consumer", selectors)
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			registry := solomon.NewRegistry(nil)
+			checks := sourcecheck.New(registry)
+			defer checks.Close()
+			metrics := NewTopicChecks(checks)
+
+			broker := &statusTestServer{
+				topic:           statusTestTopic,
+				statusRequested: make(chan struct{}),
+				reply:           make(chan struct{}),
+			}
+			driver := openStatusTestDriver(t, ctx, metrics, broker)
+			defer func() { _ = driver.Close(ctx) }()
+
+			reader, err := test.start(driver, []topicoptions.ReadSelector{{Path: statusTestTopic}})
+			require.NoError(t, err)
+			defer func() { _ = reader.Close(ctx) }()
+			require.NoError(t, reader.WaitInit(ctx))
+			if batchReader, ok := reader.(*topicreader.Reader); ok {
+				// The batch reader confirms assignments while polling for messages.
+				pollCtx, cancelPoll := context.WithTimeout(ctx, 200*time.Millisecond)
+				_, err := batchReader.ReadMessagesBatch(pollCtx)
+				cancelPoll()
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+			}
+
+			partition := sourcecheck.Partition{Database: "crux", Topic: statusTestTopic, Partition: "3"}
+			require.Eventually(t, func() bool {
+				return checks.Partition(partition) != nil
+			}, time.Second, time.Millisecond)
+
+			metrics.Probe()
+			select {
+			case <-broker.statusRequested:
+			case <-ctx.Done():
+				t.Fatal("the broker received no partition probe")
+			}
 			sensors, err := registry.Gather()
 			require.NoError(t, err)
-			values := make(map[string]float64)
-			for _, sensor := range sensors.List() {
-				values[sensor.Labels()["reader"]] = sensor.Value().(float64)
-			}
-			require.Equal(t, map[string]float64{"first": firstValue, "second": secondValue}, values)
-		}
+			require.Len(t, sensors.List(), 1)
+			require.EqualValues(t, 0, sensors.List()[0].Value())
+			close(broker.reply)
+			require.Eventually(t, func() bool {
+				sensors, err := registry.Gather()
+				return err == nil && len(sensors.List()) == 1 && sensors.List()[0].Value().(float64) > 0
+			}, time.Second, time.Millisecond)
+			require.Zero(t, broker.describeCalls.Load())
+			require.EqualValues(t, 1, broker.readCalls.Load())
+			require.EqualValues(t, 1, broker.probeCalls.Load())
 
-		var client topicConsumerClientForTest
-		respondedAt := float64(time.Now().Unix())
-		firstMetrics.probeSharedPartition(t.Context(), key, &client, sessionA, firstRow)
-		time.Sleep(2 * time.Second)
-		secondMetrics.probeSharedPartition(t.Context(), key, &client, sessionA, secondRow)
-		requireTimestamps(respondedAt, 0)
-		secondMetrics.probeSharedPartition(t.Context(), key, &client, sessionB, secondRow)
-		requireTimestamps(respondedAt, respondedAt)
-
-		reassigned := second.ReplacePartition(secondPartition)
-		secondMetrics.probeSharedPartition(t.Context(), key, &client, sessionB, reassigned)
-		requireTimestamps(respondedAt, 0)
-		require.Equal(t, 1, client.calls)
-	})
+			require.NoError(t, reader.Close(ctx))
+			require.Eventually(t, func() bool {
+				return checks.Partition(partition) == nil
+			}, time.Second, time.Millisecond)
+		})
+	}
 }
 
-func TestNewAssignmentRetriesAtSharedSnapshotExpiry(t *testing.T) {
-	for _, cachedSession := range []string{"old-session", "session-b"} {
-		t.Run(cachedSession, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
+func TestTopicProbeTimeoutKeepsReadStream(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	registry := solomon.NewRegistry(nil)
+	checks := sourcecheck.New(registry)
+	defer checks.Close()
+	metrics := NewTopicChecks(checks)
+	broker := &statusTestServer{
+		topic:           statusTestTopic,
+		statusRequested: make(chan struct{}, 1),
+		probeDone:       make(chan struct{}),
+		probeContext:    make(chan context.Context, 1),
+		reply:           make(chan struct{}),
+		replyToRead:     true,
+	}
+	driver := openStatusTestDriver(t, ctx, metrics, broker)
+	defer func() { _ = driver.Close(ctx) }()
+
+	client := Ydb_Topic_V1.NewTopicServiceClient(ydb.GRPCConn(driver))
+	stream, err := client.StreamRead(ctx)
+	require.NoError(t, err)
+	require.NoError(t, stream.Send(&Ydb_Topic.StreamReadMessage_FromClient{
+		ClientMessage: &Ydb_Topic.StreamReadMessage_FromClient_InitRequest{
+			InitRequest: &Ydb_Topic.StreamReadMessage_InitRequest{Consumer: "consumer"},
+		},
+	}))
+	init, err := stream.Recv()
+	require.NoError(t, err)
+	require.NotNil(t, init.GetInitResponse())
+	start, err := stream.Recv()
+	require.NoError(t, err)
+	session := start.GetStartPartitionSessionRequest().GetPartitionSession()
+	require.NotNil(t, session)
+	require.NoError(t, stream.Send(&Ydb_Topic.StreamReadMessage_FromClient{
+		ClientMessage: &Ydb_Topic.StreamReadMessage_FromClient_StartPartitionSessionResponse{
+			StartPartitionSessionResponse: &Ydb_Topic.StreamReadMessage_StartPartitionSessionResponse{
+				PartitionSessionId: session.GetPartitionSessionId(),
+			},
+		},
+	}))
+
+	key := sourcecheck.Partition{Database: "crux", Topic: statusTestTopic, Partition: "3"}
+	row := checks.Partition(key)
+	require.NotNil(t, row)
+
+	probeCtx, cancelProbe := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancelProbe()
+	metrics.probePartitions(probeCtx, map[sourcecheck.Partition]*sourcecheck.Check{key: row})
+	<-probeCtx.Done()
+	require.ErrorIs(t, probeCtx.Err(), context.DeadlineExceeded)
+	require.Len(t, broker.statusRequested, 1)
+	select {
+	case <-broker.probeDone:
+	case <-ctx.Done():
+		t.Fatal("the timed-out probe is still open")
+	}
+	select {
+	case rpcCtx := <-broker.probeContext:
+		_, hasDeadline := rpcCtx.Deadline()
+		require.False(t, hasDeadline, "probe should not send a gRPC deadline")
+		require.ErrorIs(t, rpcCtx.Err(), context.Canceled)
+	default:
+		t.Fatal("broker did not observe the probe context")
+	}
+	require.Same(t, row, checks.Partition(key))
+	sensors, err := registry.Gather()
+	require.NoError(t, err)
+	require.Len(t, sensors.List(), 1)
+	require.EqualValues(t, 0, sensors.List()[0].Value())
+
+	require.NoError(t, stream.Send(&Ydb_Topic.StreamReadMessage_FromClient{
+		ClientMessage: &Ydb_Topic.StreamReadMessage_FromClient_ReadRequest{
+			ReadRequest: &Ydb_Topic.StreamReadMessage_ReadRequest{BytesSize: 1},
+		},
+	}))
+	response, err := stream.Recv()
+	require.NoError(t, err)
+	require.NotNil(t, response.GetReadResponse())
+	require.EqualValues(t, 1, broker.readCalls.Load())
+	require.EqualValues(t, 1, broker.probeCalls.Load())
+}
+
+func TestPartitionReadersBatchProbesByConnection(t *testing.T) {
+	testCredentials := credentials.NewAccessTokenCredentials("test-token")
+	tests := []struct {
+		name              string
+		secondTopic       string
+		secondCredentials credentials.Credentials
+		deniedTopic       string
+		expectedCalls     int64
+	}{
+		{
+			name:              "same topic and credentials",
+			secondTopic:       statusTestTopic,
+			secondCredentials: testCredentials,
+			deniedTopic:       "",
+			expectedCalls:     1,
+		},
+		{
+			name:              "different credentials",
+			secondTopic:       statusTestTopic,
+			secondCredentials: credentials.NewAccessTokenCredentials("another-test-token"),
+			deniedTopic:       "",
+			expectedCalls:     2,
+		},
+		{
+			name:              "different topics with one denied",
+			secondTopic:       "/Root/invoices",
+			secondCredentials: testCredentials,
+			deniedTopic:       statusTestTopic,
+			expectedCalls:     2,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			var batcher PartitionProbeBatcher
+
+			connection := ProbeConnection{
+				Endpoint:         "test:2135",
+				Database:         "/Root",
+				Topic:            statusTestTopic,
+				Credentials:      testCredentials,
+				TLSEnabled:       false,
+				RootCAFiles:      "",
+				TLSCACertificate: "",
+			}
+			var brokers []*statusTestServer
+			var registries []*solomon.Registry
+			var tasks []func()
+			for i, partitionID := range []int64{3, 4} {
+				if i == 1 {
+					connection.Topic = test.secondTopic
+					connection.Credentials = test.secondCredentials
+				}
 				registry := solomon.NewRegistry(nil)
+				registries = append(registries, registry)
 				checks := sourcecheck.New(registry)
 				defer checks.Close()
-				var shared sourcecheck.TopicConsumerProbes
-				consumer := sourcecheck.TopicConsumer{Endpoint: "endpoint", Database: "db", Topic: "orders", Consumer: "consumer"}
-				cached := shared.Sessions(t.Context(), consumer, func(context.Context) map[int64]string {
-					return map[int64]string{7: cachedSession}
+				metrics := NewPartitionTopicChecks(checks, &batcher, connection)
+				expected := []int64{partitionID}
+				if test.expectedCalls == 1 {
+					expected = []int64{3, 4}
+				}
+				broker := &statusTestServer{
+					topic:           connection.Topic,
+					deniedTopic:     test.deniedTopic,
+					statusRequested: make(chan struct{}, 1),
+					reply:           make(chan struct{}),
+					partitions:      expected,
+				}
+				close(broker.reply)
+				brokers = append(brokers, broker)
+				driver := openStatusTestDriver(t, ctx, metrics, broker)
+				defer func() { _ = driver.Close(ctx) }()
+
+				streamCtx, cancelStream := context.WithCancel(ctx)
+				defer cancelStream()
+				stream := metrics.observeStream(streamCtx, cancelStream, nil, driver, "crux")
+				stream.observeAssignment(startStatusTestPartition(connection.Topic, statusTestSession, partitionID))
+				stream.confirmPartition(statusTestSession)
+				key := sourcecheck.Partition{Database: "crux", Topic: connection.Topic, Partition: strconv.FormatInt(partitionID, 10)}
+				tasks = append(tasks, func() {
+					metrics.probePartitions(ctx, map[sourcecheck.Partition]*sourcecheck.Check{key: checks.Partition(key)})
 				})
-				expiresAt := time.Now().Add(sourcecheck.ProbeInterval)
-				time.Sleep(50 * time.Second)
-
-				partition := topicPartition("", consumer.Topic, 7)
-				row := checks.RegisterPartition(partition)
-				reader := NewTopicChecks(checks, consumer.Consumer).ForPartition(7, &shared)
-				var client topicConsumerClientForTest
-				scan := func() time.Time {
-					next := checks.ProbeIdlePartitions(t.Context(), func(ctx context.Context, due map[sourcecheck.Partition]*sourcecheck.Check) {
-						reader.probeSharedPartition(ctx, consumer, &client, func() string { return "session-b" }, due[partition])
-					})
-					synctest.Wait()
-					return next
+			}
+			var probes sync.WaitGroup
+			for _, task := range tasks {
+				probes.Go(task)
+			}
+			probes.Wait()
+			for i, registry := range registries {
+				sensors, err := registry.Gather()
+				require.NoError(t, err)
+				require.Len(t, sensors.List(), 1)
+				timestamp := sensors.List()[0].Value().(float64)
+				if brokers[i].topic == test.deniedTopic {
+					require.Zero(t, timestamp)
+				} else {
+					require.Positive(t, timestamp)
 				}
-				timestamp := func() float64 {
-					t.Helper()
-					sensors, err := registry.Gather()
-					require.NoError(t, err)
-					require.Len(t, sensors.List(), 1)
-					return sensors.List()[0].Value().(float64)
-				}
-
-				scan()
-				time.Sleep(9 * time.Second)
-				require.Equal(t, expiresAt, scan())
-				require.Zero(t, timestamp())
-				require.Zero(t, client.calls)
-
-				time.Sleep(time.Until(expiresAt))
-				scan()
-				require.Equal(t, float64(expiresAt.Unix()), timestamp())
-				require.Equal(t, 1, client.calls)
-
-				// A late stale result cannot shorten the interval after the fresh response.
-				cached.RecordPartitionResponse(row, 7, "session-b")
-				require.False(t, row.ReserveProbe(time.Now()))
-				require.Equal(t, expiresAt.Add(sourcecheck.ProbeInterval), scan())
-				require.Equal(t, float64(expiresAt.Unix()), timestamp())
-				require.Equal(t, 1, client.calls)
-			})
+			}
+			calls := brokers[0].probeCalls.Load() + brokers[1].probeCalls.Load()
+			require.Equal(t, test.expectedCalls, calls)
 		})
 	}
 }

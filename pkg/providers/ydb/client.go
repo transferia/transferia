@@ -23,18 +23,18 @@ func newYDBDriver(
 	database, instance string,
 	credentials ydb_credentials.Credentials,
 	tlsConfig *tls.Config,
+	additionalOpts ...ydb_go_sdk.Option,
 ) (*ydb_go_sdk.Driver, error) {
 	secure := tlsConfig != nil
 
 	// TODO: it would be nice to handle some common errors such as unauthenticated one
 	// but YDB driver error design makes this task extremely painful
-	d, err := ydb_go_sdk.Open(
-		ctx,
-		sugar.DSN(instance, database, sugar.WithSecure(secure)),
+	opts := append([]ydb_go_sdk.Option{
 		ydb_go_sdk.WithCredentials(credentials),
 		ydb_go_sdk.WithTLSConfig(tlsConfig),
 		logadapter.WithTraces(logger.Log, trace.DetailsAll),
-	)
+	}, additionalOpts...)
+	d, err := ydb_go_sdk.Open(ctx, sugar.DSN(instance, database, sugar.WithSecure(secure)), opts...)
 	if err != nil {
 		if s, ok := grpc_status.FromError(err); ok && s.Code() == grpc_codes.NotFound {
 			return nil, coded.Errorf(error_codes.YDBNotFound, "Cannot create YDB driver: %w", err)
@@ -44,7 +44,7 @@ func newYDBDriver(
 	return d, nil
 }
 
-func newYDBSourceDriver(ctx context.Context, cfg *YdbSource) (*ydb_go_sdk.Driver, error) {
+func newYDBSourceDriver(ctx context.Context, cfg *YdbSource, opts ...ydb_go_sdk.Option) (*ydb_go_sdk.Driver, error) {
 	creds, err := ResolveCredentials(
 		cfg.UserdataAuth,
 		string(cfg.Token),
@@ -72,5 +72,5 @@ func newYDBSourceDriver(ctx context.Context, cfg *YdbSource) (*ydb_go_sdk.Driver
 			return nil, xerrors.Errorf("cannot create TLS config: %w", err)
 		}
 	}
-	return newYDBDriver(ctx, cfg.Database, cfg.Instance, creds, tlsConfig)
+	return newYDBDriver(ctx, cfg.Database, cfg.Instance, creds, tlsConfig, opts...)
 }

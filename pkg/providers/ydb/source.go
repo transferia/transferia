@@ -45,7 +45,7 @@ type Source struct {
 	memThrottler throttler.Throttler
 	ydbClient    *ydb_go_sdk.Driver
 
-	sourceChecksMetrics ydbmetrics.TopicChecks
+	sourceChecksMetrics *ydbmetrics.TopicChecks
 }
 
 func (s *Source) Run(sink abstract.AsyncSink) error {
@@ -103,7 +103,7 @@ func (s *Source) run(parseQ *parsequeue.WaitableParseQueue[[]batchWithSize]) err
 		if err != nil && !xerrors.Is(err, context.DeadlineExceeded) {
 			return xerrors.Errorf("read returned error, err: %w", err)
 		}
-		s.sourceChecksMetrics.ProbeReader(s.ctx, s.ydbClient, s.reader.ReadSessionID)
+		s.sourceChecksMetrics.Probe()
 		if ydbBatch != nil {
 			pendingID++
 			if len(ydbBatch.Messages) > 0 {
@@ -313,7 +313,9 @@ func NewSource(transferID string, cfg *YdbSource, logger log.Logger, sourceStats
 	defer rb.Do()
 	rb.Add(cancelFunc)
 
-	ydbClient, err := newYDBSourceDriver(clientCtx, cfg)
+	sourceChecksMetrics := ydbmetrics.NewTopicChecks(sourceStats.SourceChecks())
+	rb.Add(sourceStats.SourceChecks().Close)
+	ydbClient, err := newYDBSourceDriver(clientCtx, cfg, sourceChecksMetrics.DriverOptions("")...)
 	if err != nil {
 		return nil, xerrors.Errorf("unable to create ydb, err: %w", err)
 	}
@@ -334,9 +336,7 @@ func NewSource(transferID string, cfg *YdbSource, logger log.Logger, sourceStats
 		commitMode = topicoptions.CommitModeSync
 	}
 
-	sourceChecksMetrics := ydbmetrics.NewTopicChecks(sourceStats.SourceChecks(), cfg.customConsumerOrDefault())
-	rb.Add(sourceStats.SourceChecks().Close)
-	reader, err := newReader(feedName, cfg.customConsumerOrDefault(), cfg.Database, cfg.Tables, ydbClient, commitMode, logger, sourceChecksMetrics)
+	reader, err := newReader(feedName, cfg.customConsumerOrDefault(), cfg.Database, cfg.Tables, ydbClient, commitMode, logger)
 	if err != nil {
 		return nil, xerrors.Errorf("failed to create stream reader: %w", err)
 	}

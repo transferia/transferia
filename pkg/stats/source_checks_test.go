@@ -19,24 +19,14 @@ func TestSourceChecksOnlyInInternalInstallation(t *testing.T) {
 		env.Set(installation)
 		preview := NewSourceStats(registry)
 		require.Nil(t, preview.SourceChecks())
-		require.Nil(t, preview.TopicConsumerProbes())
 		require.Nil(t, preview.WithTags(map[string]string{"preview": "1"}).SourceChecks())
 		childPreview := preview.WithSourceCheckTags(map[string]string{"sample": "1"})
 		require.Nil(t, childPreview.SourceChecks())
-		require.Nil(t, childPreview.TopicConsumerProbes())
 		require.Same(t, preview.Count, childPreview.Count)
 		source := NewReplicationAttemptMetrics(registry).BuildSourceStats(registry)
 		tagged := source.WithTags(map[string]string{"partition": "1"})
 		require.Equal(t, installation == env.EnvironmentInternal, source.SourceChecks() != nil)
 		require.Equal(t, installation == env.EnvironmentInternal, tagged.SourceChecks() != nil)
-		if installation == env.EnvironmentInternal {
-			require.NotNil(t, source.TopicConsumerProbes())
-			require.Same(t, source.TopicConsumerProbes(), tagged.TopicConsumerProbes())
-			another := NewReplicationAttemptMetrics(registry).BuildSourceStats(registry)
-			require.NotSame(t, source.TopicConsumerProbes(), another.TopicConsumerProbes())
-		} else {
-			require.Nil(t, source.TopicConsumerProbes())
-		}
 	}
 }
 
