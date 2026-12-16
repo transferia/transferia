@@ -5,6 +5,46 @@
 ### Подключение
 Для подключения лучше использовать TNS connection string, выданный вам администратором базы данных. Или вы можете написать его сами.
 
+Пользовательские настройки подключения допускают только сетевые протоколы `TCP` и `TCPS`.
+Проверка выполняется при валидации endpoint и повторно перед созданием подключения в worker,
+включая endpoint, сохранённые до введения этой проверки. Локальные транспорты, включая `BEQ`
+и `IPC`, параметры запуска программ (`PROGRAM`, `ARGV0`, `ARGS`, `ENVS`), команды listener
+и непроверенные параметры аутентификационных провайдеров отклоняются до вызова Oracle Client.
+
+Поддерживаются:
+
+- TNS descriptor с `DESCRIPTION` или `DESCRIPTION_LIST`, адресами `ADDRESS`/`ADDRESS_LIST`,
+  `SID`/`SERVICE_NAME`, `INSTANCE_NAME`, настройками failover, load balancing, timeout/retry,
+  включая `RECV_TIMEOUT`, `COMPRESSION` и `COMPRESSION_LEVELS=(LEVEL=low)(LEVEL=high)`;
+- `RECV_BUF_SIZE` и `SEND_BUF_SIZE` внутри `DESCRIPTION` или `ADDRESS`, `SOURCE_ROUTE`
+  внутри `DESCRIPTION_LIST`, `DESCRIPTION` или `ADDRESS_LIST`;
+- TLS-параметры `SSL_SERVER_DN_MATCH`, `SSL_SERVER_CERT_DN`, `SSL_VERSION` и
+  `SSL_CIPHER_SUITES` (список имён шифров в круглых скобках) внутри `SECURITY`;
+- сетевой Easy Connect: `host:port/service`, `//host/service`, `tcp://...`, `tcps://...`,
+  IPv6 в квадратных скобках, несколько хостов, суффикс `/service:server/instance`.
+  Имя сервиса можно опустить (`//host/`, `host:port/`, `host//instance`), если на listener
+  настроен сервис по умолчанию;
+- Easy Connect параметры `connect_timeout`, `transport_connect_timeout`, `retry_count`,
+  `retry_delay`, `expire_time`, `load_balance`, `failover`, `sdu`, `enable`,
+  `recv_buf_size`, `send_buf_size`, `source_route`, `ssl_server_dn_match`,
+  `ssl_server_cert_dn`, `ssl_version`. Значения следуют синтаксису Oracle (возможны двойные
+  кавычки), а не URL form encoding: `+` и `%` передаются буквально.
+
+При преобразовании Easy Connect сохраняются общий порт для группы хостов, включённая по
+умолчанию балансировка для нескольких адресов и проверка имени TLS-сервера для `TCPS`.
+Регистр ключей и обычные пробелы между элементами descriptor не влияют на проверку.
+Проверяются все адреса в списках; небезопасный резервный адрес запрещает всё подключение.
+Допускается одна полная запись `NAME = (DESCRIPTION=...)` или `NAME = (DESCRIPTION_LIST=...)`:
+имя из ASCII-букв, цифр и `._$#-` удаляется, весь descriptor проходит обычную проверку.
+Имя без descriptor не разрешается через `tnsnames.ora` или LDAP.
+
+Пустые строки, непрозрачные имена из `tnsnames.ora`/LDAP, `FAILOVER_MODE.BACKUP` с непроверенным
+именем, локальные wallet/provider-настройки и другие параметры вне разрешённого набора
+не поддерживаются: укажите явный сетевой descriptor. Неоднозначные повторы параметров,
+экранирование обратной косой чертой внутри descriptor и повреждённый синтаксис также
+отклоняются. Размер подключения ограничен 64 КиБ, глубина вложенности — 16 уровнями.
+Логин и пароль кодируются отдельно и могут содержать кавычки и обратные косые черты.
+
 ### Копирование
 Копирование запоминает текущий SCN базы. Потом выполняет выборку данных из таблиц запросом вроде: `select <все колонки> from <таблицы> as of scn < текущий SCN>`. То есть для достижения консистентности используется `flashback`. По умолчанию копирование параллелиться потаблично. Дополнительно вы можете выбирать параллельно и данные внутри таблицы - об этом ниже.
 

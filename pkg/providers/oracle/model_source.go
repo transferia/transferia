@@ -115,7 +115,8 @@ func (oracle *OracleSource) GetProviderType() abstract.ProviderType {
 }
 
 func (oracle *OracleSource) Validate() error {
-	return nil
+	_, err := oracle.ConnectionString()
+	return err
 }
 
 func (oracle *OracleSource) SupportMultiWorkers() bool {

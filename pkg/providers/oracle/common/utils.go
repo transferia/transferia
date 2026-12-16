@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/godror/godror/dsn"
 	"github.com/jmoiron/sqlx"
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	provider_oracle "github.com/transferia/transferia/pkg/providers/oracle"
@@ -109,29 +110,27 @@ func ConvertOracleName(oracleName string) string {
 }
 
 func GetConnectionString(config *provider_oracle.OracleSource) (string, error) {
-	oracleConnectionString := ""
-	switch config.ConnectionType {
-	case provider_oracle.OracleSIDConnection:
-		oracleConnectionString = fmt.Sprintf("%s:%d/%s", config.Host, config.Port, config.SID)
-	case provider_oracle.OracleServiceNameConnection:
-		oracleConnectionString = fmt.Sprintf("%s:%d/%s", config.Host, config.Port, config.ServiceName)
-	case provider_oracle.OracleTNSConnection:
-		oracleConnectionString = config.TNSConnectString
-		toDeleteSubStrings := []string{"\n", "\r", "\t"}
-		for _, subString := range toDeleteSubStrings {
-			oracleConnectionString = strings.ReplaceAll(oracleConnectionString, subString, "")
+	oracleConnectionString, err := config.ConnectionString()
+	if err != nil {
+		return "", err
+	}
+	var result strings.Builder
+	for _, field := range []struct{ key, value string }{
+		{"user", config.User},
+		{"password", string(config.Password)},
+		{"connectString", oracleConnectionString},
+		{"timezone", "UTC"},
+	} {
+		if err := dsn.AppendLogfmt(&result, field.key, field.value); err != nil {
+			return "", xerrors.New("cannot encode Oracle connection parameters")
 		}
-	default:
-		return "", xerrors.Errorf("Unsupported connection type '%v'", config.ConnectionType)
 	}
-	if strings.Contains(oracleConnectionString, "\"") {
-		return "", xerrors.Errorf("Invalid connections string format '%s'", oracleConnectionString)
+	encoded := result.String()
+	if _, err := dsn.Parse(encoded); err != nil {
+		// Driver parse errors can include the entire DSN, including credentials.
+		return "", xerrors.New("cannot parse encoded Oracle connection parameters")
 	}
-	godrorConnectionString := fmt.Sprintf(
-		`user="%s" password="%s" connectString="%s" timezone="UTC"`,
-		config.User, config.Password, oracleConnectionString)
-
-	return godrorConnectionString, nil
+	return encoded, nil
 }
 
 func getStringsInContent(values []string) (string, error) {
