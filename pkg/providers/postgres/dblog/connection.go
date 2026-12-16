@@ -23,6 +23,21 @@ func SnapshotConnectionConfig(part Part) func(*pgx.ConnConfig) *pgx.ConnConfig {
 		config = ReaderConnectionConfig(config, requireUTF8)
 		// Stored chunk cursors use ordinary SQL string literals.
 		config.RuntimeParams["standard_conforming_strings"] = "on"
+		// This pgconn hook runs before the pool's separate AfterConnect initializes codecs.
+		previous := config.Config.AfterConnect
+		config.Config.AfterConnect = func(ctx context.Context, conn *pgconn.PgConn) error {
+			if previous != nil {
+				if err := previous(ctx, conn); err != nil {
+					return err
+				}
+			}
+			// Use ISO output for text cursors only after PostgreSQL applies the role's
+			// and database's date order, which also affects snapshot filter literals.
+			if _, err := conn.Exec(ctx, "SET SESSION DateStyle TO ISO").ReadAll(); err != nil {
+				return xerrors.Errorf("set DBLog snapshot DateStyle: %w", err)
+			}
+			return nil
+		}
 		return config
 	}
 }

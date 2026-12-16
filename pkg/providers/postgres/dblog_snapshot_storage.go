@@ -109,6 +109,11 @@ func (s *snapshotBackend) OpenSnapshotReader(ctx context.Context, tables []strin
 	return reader, nil
 }
 
+// WithDBLogSnapshotPart configures each physical connection used to scan the part.
+func WithDBLogSnapshotPart(part postgres_dblog.Part) StorageOpt {
+	return withConnectionConfigOption(postgres_dblog.SnapshotConnectionConfig(part))
+}
+
 func (s *snapshotBackend) LoadSnapshotPart(
 	ctx context.Context,
 	part postgres_dblog.Part,
@@ -119,7 +124,7 @@ func (s *snapshotBackend) LoadSnapshotPart(
 	params := s.src.ToStorageParams(p.transfer)
 	params.CollapseInheritTables = false
 	params.TableFilter = nil
-	storage, err := NewStorage(params, WithMetrics(p.registry), WithTypeMapping(s.typeNameToOID), withConnectionConfigOption(postgres_dblog.SnapshotConnectionConfig(part)))
+	storage, err := NewStorage(params, WithMetrics(p.registry), WithTypeMapping(s.typeNameToOID), WithDBLogSnapshotPart(part))
 	if err != nil {
 		return xerrors.Errorf("open DBLog part storage: %w", err)
 	}
@@ -184,15 +189,11 @@ func (s *snapshotBackend) LoadSnapshotPart(
 		return xerrors.Errorf("initialize DBLog loader: %w", err)
 	}
 	partID := table.GeneratePartID()
-	predicate, err := part.Predicate()
-	if err != nil {
-		return xerrors.Errorf("build DBLog part predicate: %w", err)
-	}
-	// Keep the initial cursor out of the plan and WAL ownership.
+	// The loader applies the part bounds. Replace the saved descriptor with scan-only filters.
+	table.Filter = abstract.NoFilter
 	if regular := p.transfer.RegularSnapshot; regular != nil {
-		predicate = abstract.FiltersIntersection(predicate, initialCursorFilter(table.ID(), regular.Incremental))
+		table.Filter = initialCursorFilter(table.ID(), regular.Incremental)
 	}
-	table.Filter = predicate
 	if err := loader.LoadTable(ctx, table, func(items []abstract.ChangeItem) error {
 		for i := range items {
 			items[i].PartID = partID

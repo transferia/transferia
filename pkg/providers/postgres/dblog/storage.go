@@ -17,6 +17,41 @@ type queriableStorage interface {
 	tablequery.TableQueryable
 }
 
+var _ tablequery.TableQueryable = (*partQueryStorage)(nil)
+
+type partQueryStorage struct {
+	tablequery.TableQueryable
+	lower, baseFilter abstract.WhereStatement
+}
+
+func newPartQueryStorage(storage tablequery.TableQueryable, part Part, filter abstract.WhereStatement) (tablequery.TableQueryable, error) {
+	lowerPart, upperPart := part, part
+	lowerPart.Upper, upperPart.Lower = nil, nil
+	lower, err := lowerPart.Predicate()
+	if err != nil {
+		return nil, xerrors.Errorf("build lower bound: %w", err)
+	}
+	upper, err := upperPart.Predicate()
+	if err != nil {
+		return nil, xerrors.Errorf("build upper bound: %w", err)
+	}
+	return partQueryStorage{
+		TableQueryable: storage,
+		lower:          lower,
+		baseFilter:     abstract.FiltersIntersection(upper, filter),
+	}, nil
+}
+
+func (s partQueryStorage) LoadQueryTable(ctx context.Context, query tablequery.TableQuery, pusher abstract.Pusher) error {
+	// The iterator supplies only the cursor. With both lower bounds PostgreSQL
+	// may rescan a composite index from the start of the part on every chunk.
+	if query.Filter == dblog.AlwaysTrueWhereStatement || query.Filter == abstract.NoFilter {
+		query.Filter = s.lower
+	}
+	query.Filter = abstract.FiltersIntersection(s.baseFilter, query.Filter)
+	return s.TableQueryable.LoadQueryTable(ctx, query, pusher)
+}
+
 type storageCallbacks struct {
 	onProgressReset         func()
 	chunkCompletionCallback func(uint64)
@@ -43,6 +78,7 @@ type Storage struct {
 // StorageOption configures optional DBLog callbacks.
 type StorageOption func(*Storage)
 
+// WithPart applies the range to snapshot reads and WAL. Table filters should only add scan restrictions.
 func WithPart(part Part, signal *PartSignalTable) StorageOption {
 	return func(s *Storage) {
 		s.part = &part
@@ -167,7 +203,13 @@ func (s *Storage) LoadTable(ctx context.Context, tableDescr abstract.TableDescri
 	}
 
 	tableQuery := tablequery.NewTableQuery(tableDescr.ID(), true, tableDescr.Filter, 0, chunkSize)
+	var queryStorage tablequery.TableQueryable = s.pgStorage
 	if s.part != nil {
+		queryStorage, err = newPartQueryStorage(s.pgStorage, *s.part, tableQuery.Filter)
+		if err != nil {
+			return err
+		}
+		tableQuery.Filter = abstract.NoFilter
 		for _, name := range pkColNames {
 			tableQuery.QuotedPrimaryKey = append(tableQuery.QuotedPrimaryKey, pgx.Identifier{name}.Sanitize())
 		}
@@ -184,7 +226,7 @@ func (s *Storage) LoadTable(ctx context.Context, tableDescr abstract.TableDescri
 
 	iterator, err := dblog.NewIncrementalIterator(
 		s.logger,
-		s.pgStorage,
+		queryStorage,
 		tableQuery,
 		pgSignalTable,
 		s.represent,

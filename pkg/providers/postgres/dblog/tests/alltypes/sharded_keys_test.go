@@ -22,6 +22,39 @@ import (
 	"github.com/transferia/transferia/tests/helpers/testmetrics"
 )
 
+func TestDBLogSnapshotDateStyle(t *testing.T) {
+	admin, err := provider_postgres.NewStorage(Source.ToStorageParams(nil))
+	require.NoError(t, err)
+	defer admin.Close()
+	_, err = admin.Conn.Exec(t.Context(), `CREATE ROLE dblog_dmy LOGIN PASSWORD 'dblog_dmy'`)
+	require.NoError(t, err)
+	defer func() {
+		_, err := admin.Conn.Exec(t.Context(), `DROP ROLE dblog_dmy`)
+		require.NoError(t, err)
+	}()
+	_, err = admin.Conn.Exec(t.Context(), `ALTER ROLE dblog_dmy SET DateStyle TO 'SQL, DMY'`)
+	require.NoError(t, err)
+
+	params := Source.ToStorageParams(nil)
+	params.User, params.Password = "dblog_dmy", "dblog_dmy"
+	storage, err := provider_postgres.NewStorage(params, provider_postgres.WithDBLogSnapshotPart(postgres_dblog.Part{}))
+	require.NoError(t, err)
+	defer storage.Close()
+	conn, err := storage.Conn.Acquire(t.Context())
+	require.NoError(t, err)
+	defer conn.Release()
+
+	var raw string
+	var isMarchFourth bool
+	err = conn.QueryRow(t.Context(), `SELECT timestamptz '2026-01-21 12:34:56+00'::text,
+		'04/03/2026'::date = DATE '2026-03-04'`).Scan(&raw, &isMarchFourth)
+	require.NoError(t, err)
+	require.True(t, isMarchFourth, "snapshot filters must retain the role's DMY date order")
+	ts := provider_postgres.NewTimestamptz()
+	require.NoError(t, ts.DecodeText(conn.Conn().ConnInfo(), []byte(raw)))
+	require.Equal(t, time.Date(2026, 1, 21, 12, 34, 56, 0, time.UTC), ts.Time.UTC(), "raw timestamp: %s", raw)
+}
+
 func TestShardedDBLogKeyTypes(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
@@ -116,8 +149,7 @@ func TestShardedDBLogKeyTypes(t *testing.T) {
 				part, err := postgres_dblog.DecodePart(description)
 				require.NoError(t, err)
 				// Match the snapshot backend: the saved descriptor includes a planning marker, not SQL.
-				description.Filter, err = part.Predicate()
-				require.NoError(t, err)
+				description.Filter = abstract.NoFilter
 				reader := source
 				reader.SlotID = slots[i]
 				reader.DBTables = []string{table.Fqtn(), postgres_dblog.SignalTableTableID(schema).Fqtn()}

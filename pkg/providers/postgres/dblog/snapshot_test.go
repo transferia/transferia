@@ -1,6 +1,7 @@
 package dblog
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 
@@ -10,6 +11,8 @@ import (
 	"github.com/transferia/transferia/pkg/abstract"
 	"github.com/transferia/transferia/pkg/abstract/coordinator"
 	"github.com/transferia/transferia/pkg/abstract/model"
+	"github.com/transferia/transferia/pkg/dblog"
+	"github.com/transferia/transferia/pkg/dblog/tablequery"
 )
 
 func TestSnapshotReusesRegisteredParts(t *testing.T) {
@@ -61,4 +64,63 @@ func TestSnapshotReusesRegisteredParts(t *testing.T) {
 	after, err := cp.GetOperationTablesParts(operationID)
 	require.NoError(t, err)
 	require.Equal(t, saved, after)
+}
+
+type chunkQueryFunc func(context.Context, tablequery.TableQuery, abstract.Pusher) error
+
+func (f chunkQueryFunc) LoadQueryTable(ctx context.Context, query tablequery.TableQuery, push abstract.Pusher) error {
+	return f(ctx, query, push)
+}
+
+func TestPartQueryStorageCursorReplacesLowerBound(t *testing.T) {
+	part := Part{
+		Mode: TableModeRanges,
+		PrimaryKey: []KeyColumn{
+			{TypeOID: pgtype.Int4OID, Schema: abstract.ColSchema{ColumnName: "a", OriginalType: "pg:integer"}},
+			{TypeOID: pgtype.Int4OID, Schema: abstract.ColSchema{ColumnName: "b", OriginalType: "pg:integer"}},
+		},
+		Lower: []BoundValue{{TypeOID: pgtype.Int4OID, Value: "1:10"}, {TypeOID: pgtype.Int4OID, Value: "1:0"}},
+		Upper: []BoundValue{{TypeOID: pgtype.Int4OID, Value: "1:90"}, {TypeOID: pgtype.Int4OID, Value: "1:0"}},
+	}
+	const (
+		lower = abstract.WhereStatement(`ROW("a", "b") >= ROW(E'10'::integer, E'0'::integer)`)
+		upper = abstract.WhereStatement(`ROW("a", "b") < ROW(E'90'::integer, E'0'::integer)`)
+	)
+	base := abstract.FiltersIntersection(upper, "active")
+	keys := []string{"a", "b"}
+	var filters []abstract.WhereStatement
+	reader := chunkQueryFunc(func(_ context.Context, query tablequery.TableQuery, push abstract.Pusher) error {
+		filters = append(filters, query.Filter)
+		if len(filters) != 1 {
+			return nil
+		}
+		return push([]abstract.ChangeItem{{
+			Kind: abstract.InsertKind, ColumnNames: keys, ColumnValues: []any{"20", "3"},
+			TableSchema: abstract.NewTableSchema([]abstract.ColSchema{{ColumnName: "a", PrimaryKey: true}, {ColumnName: "b", PrimaryKey: true}}),
+		}})
+	})
+	storage, err := newPartQueryStorage(reader, part, "active")
+	require.NoError(t, err)
+	newIterator := func(cursor []string) *dblog.IncrementalIterator {
+		query := tablequery.NewTableQuery(abstract.TableID{Name: "items"}, true, abstract.NoFilter, 0, 1)
+		query.QuotedPrimaryKey = []string{`"a"`, `"b"`}
+		represent := func(value any, _ abstract.ColSchema) (string, error) { return value.(string), nil }
+		iter, err := dblog.NewIncrementalIterator(logger.Log, storage, query, dblog.NewMockSignalTable(), represent, keys, cursor, 1)
+		require.NoError(t, err)
+		iter.IsPartScan = true
+		return iter
+	}
+
+	iter := newIterator(nil)
+	_, err = iter.Next(t.Context())
+	require.NoError(t, err)
+	_, err = iter.Next(t.Context())
+	require.NoError(t, err)
+	_, err = newIterator([]string{"50", "7"}).Next(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, []abstract.WhereStatement{
+		abstract.FiltersIntersection(base, lower),
+		abstract.FiltersIntersection(base, `("a","b") > (20,3)`),
+		abstract.FiltersIntersection(base, `("a","b") > (50,7)`),
+	}, filters)
 }
