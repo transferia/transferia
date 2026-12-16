@@ -5,11 +5,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgtype"
 	"github.com/stretchr/testify/require"
 	"github.com/transferia/transferia/pkg/abstract"
+	"github.com/transferia/transferia/pkg/abstract/changeitem"
 )
 
 var (
@@ -254,6 +256,45 @@ func TestWal2JsonLineByLine(t *testing.T) {
 		items, err := parser.Parse(scanner.Bytes())
 		require.NoError(t, err, "Cannot parse data after line 95")
 		require.Equal(t, []*Wal2JSONItem(nil), items, "Expected no items after line 95")
+	}
+}
+
+func TestWal2JsonTransactionPositionsAcrossChunks(t *testing.T) {
+	chunks := []string{
+		`{"xid":7,"nextlsn":"0/`,
+		`120","change":[`,
+		`{"kind":"insert","table":"copy_rows","columnvalues":[1]}`,
+		`,{"kind":"insert","table":"copy_rows","columnvalues":[2]}`,
+		`]}`,
+		`{"xid":8,"nextlsn":"0/200","change":[{"kind":"insert","table":"copy_rows","columnvalues":[3]}]}`,
+	}
+	want := []changeitem.QueuePosition{
+		{Offset: 0x120, Index: 0},
+		{Offset: 0x120, Index: 1},
+		{Offset: 0x200, Index: 0},
+	}
+	for _, tc := range []struct {
+		name  string
+		input []string
+	}{
+		{name: "single chunk", input: []string{strings.Join(chunks, "")}},
+		{name: "split header and rows", input: chunks},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parser := newWal2JSONParser(true)
+			defer parser.Close()
+			var positions []changeitem.QueuePosition
+			for _, chunk := range tc.input {
+				items, err := parser.Parse([]byte(chunk))
+				require.NoError(t, err)
+				for _, item := range items {
+					position := item.toChangeItem().QueueMessageMeta.SourcePositionV2
+					require.NotNil(t, position)
+					positions = append(positions, *position)
+				}
+			}
+			require.Equal(t, want, positions)
+		})
 	}
 }
 

@@ -574,6 +574,7 @@ func newReplicationPublisher(
 	lgr log.Logger,
 	cp coordinator.Coordinator,
 	objects *model.DataObjects,
+	includeTransactionPosition bool,
 ) (abstract.Source, error) {
 	var rb util.Rollbacks
 	defer rb.Do()
@@ -618,7 +619,7 @@ func newReplicationPublisher(
 		conn:            connPool,
 		replConn:        replConn,
 		metrics:         stats.BuildRegisteredSourceStats(),
-		wal2jsonParser:  NewWal2JsonParser(),
+		wal2jsonParser:  newWal2JSONParser(includeTransactionPosition),
 		error:           make(chan error, 1),
 		once:            sync.Once{},
 		config:          source,

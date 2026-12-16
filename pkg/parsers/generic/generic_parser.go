@@ -256,7 +256,7 @@ func (p *GenericParser) makeChangeItem(item map[string]interface{}, idx int, lin
 		Size:             abstract.RawEventSize(uint64(len(line))),
 		TxID:             "",
 		Query:            "",
-		QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0},
+		QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0, SourcePositionV2: nil},
 	}
 	if p.auxOpts.AddSystemColumns {
 		item["_lb_ctime"] = msg.CreateTime

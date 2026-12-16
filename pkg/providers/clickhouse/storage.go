@@ -321,7 +321,7 @@ func (s *Storage) readRowsAndPushByChunks(reader *rowsReader, pusher abstract.Pu
 			Size:             abstract.RawEventSize(bytes),
 			TxID:             "",
 			Query:            "",
-			QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0},
+			QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0, SourcePositionV2: nil},
 		})
 		rowsCount++
 		inflightBytes += bytes

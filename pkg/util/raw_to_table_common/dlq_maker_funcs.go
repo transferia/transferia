@@ -36,7 +36,7 @@ func BuildChangeItem(
 		Size:             abstract.RawEventSize(uint64(len(msg.Value))),
 		TxID:             "",
 		Query:            "",
-		QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: partition.Topic, PartitionNum: int(partition.Partition), Offset: msg.Offset, Index: 0},
+		QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: partition.Topic, PartitionNum: int(partition.Partition), Offset: msg.Offset, Index: 0, SourcePositionV2: nil},
 	}
 }
 

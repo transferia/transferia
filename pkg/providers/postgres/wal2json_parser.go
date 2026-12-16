@@ -6,9 +6,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pglogrepl"
 	"github.com/transferia/transferia/internal/logger"
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/pkg/abstract"
+	"github.com/transferia/transferia/pkg/abstract/changeitem"
 	"github.com/transferia/transferia/pkg/util"
 	"github.com/transferia/transferia/pkg/util/jsonx"
 	"go.ytsaurus.tech/library/go/core/log"
@@ -21,6 +23,8 @@ type Wal2JsonParser struct {
 	outCh        chan *Wal2JSONItem
 	reader       *util.ChannelReader
 	readerClosed bool
+
+	includeTransactionPosition bool
 }
 
 func (p *Wal2JsonParser) Close() {
@@ -179,6 +183,8 @@ func (p *Wal2JsonParser) parseLoop() {
 
 		var id uint32
 		var timestamp uint64
+		var transactionEndLSN pglogrepl.LSN
+		var eventIndex int
 		for p.decoder.More() {
 			key, err := p.readKey()
 			if err != nil {
@@ -214,6 +220,11 @@ func (p *Wal2JsonParser) parseLoop() {
 					readRawBytes := uint64(p.decoder.InputOffset() - decoderPositionBefore)
 					item.ID = id
 					item.CommitTime = timestamp
+					// Standalone logical messages have no nextlsn.
+					if transactionEndLSN != 0 {
+						item.sourcePositionV2 = &changeitem.QueuePosition{Offset: uint64(transactionEndLSN), Index: eventIndex}
+						eventIndex++
+					}
 
 					// for toast values to avoid missing values in columnValues, we fill them from oldKeys
 					if item.Kind == abstract.UpdateKind {
@@ -225,6 +236,25 @@ func (p *Wal2JsonParser) parseLoop() {
 				}
 				if err := p.readDelim(']'); err != nil {
 					p.err = xerrors.Errorf("Cannot parse change array end: %w", err)
+					return
+				}
+			case "nextlsn":
+				if !p.includeTransactionPosition {
+					var scratch interface{}
+					if err := p.decoder.Decode(&scratch); err != nil {
+						p.err = xerrors.Errorf("Cannot decode changeset field at key %s: %w", key, err)
+						return
+					}
+					continue
+				}
+				var rawLSN string
+				if err := p.decoder.Decode(&rawLSN); err != nil {
+					p.err = xerrors.Errorf("Cannot decode transaction end LSN: %w", err)
+					return
+				}
+				transactionEndLSN, err = pglogrepl.ParseLSN(rawLSN)
+				if err != nil {
+					p.err = xerrors.Errorf("Cannot parse transaction end LSN: %w", err)
 					return
 				}
 			default:
@@ -243,15 +273,20 @@ func (p *Wal2JsonParser) parseLoop() {
 }
 
 func NewWal2JsonParser() *Wal2JsonParser {
+	return newWal2JSONParser(false)
+}
+
+func newWal2JSONParser(includeTransactionPosition bool) *Wal2JsonParser {
 	reader := util.NewChannelReader()
 	decoder := jsonx.NewDefaultDecoder(reader)
 	p := &Wal2JsonParser{
-		outCh:        make(chan *Wal2JSONItem),
-		reader:       reader,
-		decoder:      decoder,
-		err:          nil,
-		mutex:        sync.Mutex{},
-		readerClosed: false,
+		outCh:                      make(chan *Wal2JSONItem),
+		reader:                     reader,
+		decoder:                    decoder,
+		err:                        nil,
+		mutex:                      sync.Mutex{},
+		readerClosed:               false,
+		includeTransactionPosition: includeTransactionPosition,
 	}
 	go p.parseLoop()
 	return p

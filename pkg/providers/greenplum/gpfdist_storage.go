@@ -187,7 +187,7 @@ func itemTemplate(table abstract.TableDescription, schema *abstract.TableSchema)
 		Size:             abstract.EmptyEventSize(),
 		TxID:             "",
 		Query:            "",
-		QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0},
+		QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0, SourcePositionV2: nil},
 	}
 }
 

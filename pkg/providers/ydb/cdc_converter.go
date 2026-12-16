@@ -227,7 +227,7 @@ func makeUpdateChangeItem(
 		Size:             abstract.RawEventSize(msgSize),
 		TxID:             "",
 		Query:            "",
-		QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0},
+		QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0, SourcePositionV2: nil},
 	}
 
 	// If VIRTUAL_TIMESTAMP is enabled on pre created CHANGEFEED this field will have data
@@ -339,7 +339,7 @@ func makeDeleteChangeItem(
 		Size:             abstract.RawEventSize(msgSize),
 		TxID:             "",
 		Query:            "",
-		QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0},
+		QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0, SourcePositionV2: nil},
 	}
 
 	// If VIRTUAL_TIMESTAMP is enabled on pre created CHANGEFEED this field will have data

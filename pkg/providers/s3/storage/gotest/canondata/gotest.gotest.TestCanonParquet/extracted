@@ -149,7 +149,7 @@ file: yellow_taxi/yellow_tripdata_2022-07.parquet
     },
     "QueueMessageMeta": {
         "type": "changeitem.QueueMessageMeta",
-        "value": "{\"TopicName\":\"\",\"PartitionNum\":0,\"Offset\":0,\"Index\":0}"
+        "value": "{\"TopicName\":\"\",\"PartitionNum\":0,\"Offset\":0,\"Index\":0,\"SourcePositionV2\":null}"
     },
     "Schema": {
         "type": "string",
@@ -579,7 +579,7 @@ file: yellow_taxi/yellow_tripdata_2022-12.parquet
     },
     "QueueMessageMeta": {
         "type": "changeitem.QueueMessageMeta",
-        "value": "{\"TopicName\":\"\",\"PartitionNum\":0,\"Offset\":0,\"Index\":0}"
+        "value": "{\"TopicName\":\"\",\"PartitionNum\":0,\"Offset\":0,\"Index\":0,\"SourcePositionV2\":null}"
     },
     "Schema": {
         "type": "string",
@@ -1009,7 +1009,7 @@ file: yellow_taxi/yellow_tripdata_2023-01.parquet
     },
     "QueueMessageMeta": {
         "type": "changeitem.QueueMessageMeta",
-        "value": "{\"TopicName\":\"\",\"PartitionNum\":0,\"Offset\":0,\"Index\":0}"
+        "value": "{\"TopicName\":\"\",\"PartitionNum\":0,\"Offset\":0,\"Index\":0,\"SourcePositionV2\":null}"
     },
     "Schema": {
         "type": "string",
@@ -1439,7 +1439,7 @@ file: yellow_taxi/yellow_tripdata_2023-02.parquet
     },
     "QueueMessageMeta": {
         "type": "changeitem.QueueMessageMeta",
-        "value": "{\"TopicName\":\"\",\"PartitionNum\":0,\"Offset\":0,\"Index\":0}"
+        "value": "{\"TopicName\":\"\",\"PartitionNum\":0,\"Offset\":0,\"Index\":0,\"SourcePositionV2\":null}"
     },
     "Schema": {
         "type": "string",

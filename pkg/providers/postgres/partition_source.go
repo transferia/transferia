@@ -68,7 +68,7 @@ func (s *PartitionSource) Run(sink abstract.QueueToS3Sink) error {
 }
 
 func (s *PartitionSource) runQueueToS3(sink abstract.QueueToS3Sink) error {
-	return s.runPublisher(sink, func(publisher abstract.Source) error {
+	return s.runPublisher(sink, true, func(publisher abstract.Source) error {
 		replicationPublisher, ok := publisher.(*replication)
 		if !ok {
 			publisher.Stop()

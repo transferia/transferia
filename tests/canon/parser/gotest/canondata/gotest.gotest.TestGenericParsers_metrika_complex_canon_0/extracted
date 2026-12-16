@@ -114,7 +114,7 @@
         },
         "QueueMessageMeta": {
             "type": "changeitem.QueueMessageMeta",
-            "value": "{\"TopicName\":\"maps-adv-statistics/raw_metrika_log\",\"PartitionNum\":0,\"Offset\":123,\"Index\":0}"
+            "value": "{\"TopicName\":\"maps-adv-statistics/raw_metrika_log\",\"PartitionNum\":0,\"Offset\":123,\"Index\":0,\"SourcePositionV2\":null}"
         },
         "Schema": {
             "type": "string",

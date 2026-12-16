@@ -239,7 +239,7 @@ func (h *binlogHandler) OnRow(event *RowsEvent) error {
 					Size:             abstract.RawEventSize(rawItemEtaSize),
 					TxID:             gtidStr,
 					Query:            event.Query,
-					QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0},
+					QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0, SourcePositionV2: nil},
 				})
 			} else {
 				cs := abstract.ChangeItem{
@@ -258,7 +258,7 @@ func (h *binlogHandler) OnRow(event *RowsEvent) error {
 					Size:             abstract.RawEventSize(rawItemEtaSize),
 					TxID:             gtidStr,
 					Query:            event.Query,
-					QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0},
+					QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0, SourcePositionV2: nil},
 				}
 				cols := make([]string, 0)
 				vals := make([]interface{}, 0)
@@ -311,7 +311,7 @@ func (h *binlogHandler) OnRow(event *RowsEvent) error {
 				Size:             abstract.RawEventSize(rawItemEtaSize),
 				Query:            event.Query,
 				TxID:             gtidStr,
-				QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0},
+				QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0, SourcePositionV2: nil},
 			}
 			keys := make([]string, 0)
 			keyTypes := make([]string, 0)
@@ -348,7 +348,7 @@ func (h *binlogHandler) OnRow(event *RowsEvent) error {
 				Size:             abstract.RawEventSize(rawItemEtaSize),
 				TxID:             gtidStr,
 				Query:            event.Query,
-				QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0},
+				QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0, SourcePositionV2: nil},
 			})
 		}
 	default:

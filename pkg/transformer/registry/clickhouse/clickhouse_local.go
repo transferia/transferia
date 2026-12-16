@@ -258,7 +258,7 @@ func (s *ClickhouseTransformer) parseOutput(input []abstract.ChangeItem, output 
 			Size:             abstract.EventSize{Read: 0, Values: 0},
 			TxID:             "",
 			Query:            "",
-			QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0},
+			QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0, SourcePositionV2: nil},
 		}
 		k := strings.Join(keyVals, ",")
 		origIdx, ok := keyIdxs[k]

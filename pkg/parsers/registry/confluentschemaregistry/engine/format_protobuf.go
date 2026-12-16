@@ -84,7 +84,7 @@ func makeChangeItemsFromMessageWithProtobuf(
 		Size:             abstract.RawEventSize(uint64(len(buf))),
 		TxID:             "",
 		Query:            "",
-		QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0},
+		QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0, SourcePositionV2: nil},
 	}
 	return []abstract.ChangeItem{changeItem}, nil
 }

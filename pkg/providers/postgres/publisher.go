@@ -223,6 +223,7 @@ func newWalSource(
 	slot AbstractSlot,
 	cp coordinator.Coordinator,
 	dbLogSnapshot bool,
+	includeTransactionPosition bool,
 ) (abstract.Source, error) {
 	connConfig, err := MakeConnConfigFromSrc(lgr, config)
 	if err != nil {
@@ -247,7 +248,11 @@ func newWalSource(
 	// There should be no such cases for managed clusters
 	canFallbackToPolling := config.ClusterID == ""
 	if !config.UsePolling {
-		publisher, err := newReplicationPublisher(version, connConfig, slot, wal2jsonArgs, registry, config, transferID, lgr, cp, objects)
+		replicationArgs := wal2jsonArgs
+		if includeTransactionPosition {
+			replicationArgs = append(slices.Clone(wal2jsonArgs), argument{name: "include-lsn", value: "1"})
+		}
+		publisher, err := newReplicationPublisher(version, connConfig, slot, replicationArgs, registry, config, transferID, lgr, cp, objects, includeTransactionPosition)
 		if err == nil {
 			return publisher, nil
 		}

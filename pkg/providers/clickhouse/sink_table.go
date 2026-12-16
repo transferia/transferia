@@ -556,7 +556,7 @@ func normalizeColumnNamesOrder(changeItems []abstract.ChangeItem) ([]abstract.Ch
 				Size:             changeItems[i].Size,
 				TxID:             changeItems[i].TxID,
 				Query:            changeItems[i].Query,
-				QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0},
+				QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0, SourcePositionV2: nil},
 			}
 		}
 	}

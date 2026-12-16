@@ -1,13 +1,13 @@
 {
     "mysql.mysql.TestCanonSource/date_types/canon_0#01": {
-        "checksum": "72f684f53230f3b382c11538a947330d",
-        "size": 379660,
-        "uri": "https://storage.yandex-team.ru/get-devtools/937458/ed109eb8bde1b0d5626b85cd313638316703d465/resource.tar.gz#mysql.mysql.TestCanonSource_date_types_canon_0#01/extracted"
+        "checksum": "626fc81c815bc369a3afe2804ff31994",
+        "size": 380206,
+        "uri": "sbr://14546409816/mysql.mysql.TestCanonSource_date_types_canon_0#01/extracted"
     },
     "mysql.mysql.TestCanonSource/date_types/canon_0#03": {
-        "checksum": "40e941c99202b033d446c8edc7402d34",
-        "size": 379434,
-        "uri": "https://storage.yandex-team.ru/get-devtools/937458/ed109eb8bde1b0d5626b85cd313638316703d465/resource.tar.gz#mysql.mysql.TestCanonSource_date_types_canon_0#03/extracted"
+        "checksum": "dec538bf6b6ca563059a85b54a0d7f5f",
+        "size": 379980,
+        "uri": "sbr://14546409816/mysql.mysql.TestCanonSource_date_types_canon_0#03/extracted"
     },
     "mysql.mysql.TestCanonSource/initial/canon_0#01": {
         "uri": "file://mysql.mysql.TestCanonSource_initial_canon_0#01/extracted"
@@ -52,14 +52,14 @@
         "uri": "file://mysql.mysql.TestCanonSource_numeric_types_int_canon_0#03/extracted"
     },
     "mysql.mysql.TestCanonSource/string_types/canon_0#01": {
-        "checksum": "bc1161eb9e03813251e6ac2150258b29",
-        "size": 418262,
-        "uri": "https://storage.yandex-team.ru/get-devtools/937458/ed109eb8bde1b0d5626b85cd313638316703d465/resource.tar.gz#mysql.mysql.TestCanonSource_string_types_canon_0#01/extracted"
+        "checksum": "3f7981043c460eda61859a2cb65044e8",
+        "size": 419198,
+        "uri": "sbr://14546409816/mysql.mysql.TestCanonSource_string_types_canon_0#01/extracted"
     },
     "mysql.mysql.TestCanonSource/string_types/canon_0#03": {
-        "checksum": "5310a11f16d249db6676c0972de13f0e",
-        "size": 418182,
-        "uri": "https://storage.yandex-team.ru/get-devtools/937458/ed109eb8bde1b0d5626b85cd313638316703d465/resource.tar.gz#mysql.mysql.TestCanonSource_string_types_canon_0#03/extracted"
+        "checksum": "026d47c5e1efe17c031a430476cd792d",
+        "size": 419118,
+        "uri": "sbr://14546409816/mysql.mysql.TestCanonSource_string_types_canon_0#03/extracted"
     },
     "mysql.mysql.TestCanonSource/string_types_emoji/canon_0#01": {
         "uri": "file://mysql.mysql.TestCanonSource_string_types_emoji_canon_0#01/extracted"

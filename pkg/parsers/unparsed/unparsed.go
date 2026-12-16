@@ -119,6 +119,6 @@ func NewUnparsed(partition abstract.Partition, name string, line []byte, reason 
 		Size:             abstract.RawEventSize(uint64(len(line))),
 		TxID:             "",
 		Query:            "",
-		QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0},
+		QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0, SourcePositionV2: nil},
 	}
 }

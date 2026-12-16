@@ -99,7 +99,7 @@
         },
         "QueueMessageMeta": {
             "type": "changeitem.QueueMessageMeta",
-            "value": "{\"TopicName\":\"\",\"PartitionNum\":0,\"Offset\":123,\"Index\":0}"
+            "value": "{\"TopicName\":\"\",\"PartitionNum\":0,\"Offset\":123,\"Index\":0,\"SourcePositionV2\":null}"
         },
         "Schema": {
             "type": "string",
@@ -358,7 +358,7 @@
         },
         "QueueMessageMeta": {
             "type": "changeitem.QueueMessageMeta",
-            "value": "{\"TopicName\":\"\",\"PartitionNum\":0,\"Offset\":123,\"Index\":1}"
+            "value": "{\"TopicName\":\"\",\"PartitionNum\":0,\"Offset\":123,\"Index\":1,\"SourcePositionV2\":null}"
         },
         "Schema": {
             "type": "string",
@@ -617,7 +617,7 @@
         },
         "QueueMessageMeta": {
             "type": "changeitem.QueueMessageMeta",
-            "value": "{\"TopicName\":\"\",\"PartitionNum\":0,\"Offset\":123,\"Index\":2}"
+            "value": "{\"TopicName\":\"\",\"PartitionNum\":0,\"Offset\":123,\"Index\":2,\"SourcePositionV2\":null}"
         },
         "Schema": {
             "type": "string",
@@ -876,7 +876,7 @@
         },
         "QueueMessageMeta": {
             "type": "changeitem.QueueMessageMeta",
-            "value": "{\"TopicName\":\"\",\"PartitionNum\":0,\"Offset\":123,\"Index\":3}"
+            "value": "{\"TopicName\":\"\",\"PartitionNum\":0,\"Offset\":123,\"Index\":3,\"SourcePositionV2\":null}"
         },
         "Schema": {
             "type": "string",

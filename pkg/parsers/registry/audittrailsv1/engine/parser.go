@@ -200,7 +200,7 @@ func (p *AuditTrailsV1ParserImpl) Do(msg parsers.Message, partition abstract.Par
 			Size:             abstract.RawEventSize(uint64(len(line))),
 			TxID:             "",
 			Query:            "",
-			QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0},
+			QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0, SourcePositionV2: nil},
 		}
 		changeItem.FillQueueMessageMeta(partition.Topic, int(partition.Partition), msg.Offset, i)
 

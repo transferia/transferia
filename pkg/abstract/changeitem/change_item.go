@@ -443,7 +443,7 @@ func ChangeItemFromMap(input map[string]interface{}, schema *TableSchema, table 
 		Size:             EmptyEventSize(),
 		TxID:             "",
 		Query:            "",
-		QueueMessageMeta: QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0},
+		QueueMessageMeta: QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0, SourcePositionV2: nil},
 	}
 }
 

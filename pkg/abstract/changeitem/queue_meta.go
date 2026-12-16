@@ -8,4 +8,12 @@ type QueueMessageMeta struct {
 	// yds - offset is uint64
 	Offset uint64
 	Index  int
+
+	// SourcePositionV2 is optional. Offset and Index remain the active queue position.
+	SourcePositionV2 *QueuePosition
+}
+
+type QueuePosition struct {
+	Offset uint64 `json:"offset"`
+	Index  int    `json:"index"`
 }

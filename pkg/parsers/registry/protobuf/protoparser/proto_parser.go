@@ -134,7 +134,7 @@ func (p *ProtoParser) processScanned(iterSt *iterState, sc protoscanner.ProtoSca
 		Size:             abstract.RawEventSize(uint64(sc.ApxDataLen())),
 		TxID:             "",
 		Query:            "",
-		QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0},
+		QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0, SourcePositionV2: nil},
 	}
 
 	values, err := p.makeValues(iterSt, protoMsg)
@@ -182,7 +182,7 @@ func unparsedChangeItem(iterSt *iterState, data []byte, err error) abstract.Chan
 		Size:             abstract.RawEventSize(uint64(len(data))),
 		TxID:             "",
 		Query:            "",
-		QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0},
+		QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0, SourcePositionV2: nil},
 	}
 }
 

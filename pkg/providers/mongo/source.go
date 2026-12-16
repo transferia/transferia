@@ -433,7 +433,7 @@ func (s *mongoSource) makeChangeItem(readEvent *puChangeEvent) (abstract.ChangeI
 			Size:             abstract.RawEventSize(rawEventSize),
 			TxID:             "",
 			Query:            "",
-			QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0},
+			QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0, SourcePositionV2: nil},
 		}, nil
 	case OperationTypeDelete:
 		key, err := s.extractKey(chgEvent.DocumentKey.ID)
@@ -460,7 +460,7 @@ func (s *mongoSource) makeChangeItem(readEvent *puChangeEvent) (abstract.ChangeI
 			Size:             abstract.RawEventSize(rawEventSize),
 			TxID:             "",
 			Query:            "",
-			QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0},
+			QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0, SourcePositionV2: nil},
 		}, nil
 	case OperationTypeUpdate, OperationTypeReplace:
 		key, err := s.extractKey(chgEvent.DocumentKey.ID)
@@ -494,7 +494,7 @@ func (s *mongoSource) makeChangeItem(readEvent *puChangeEvent) (abstract.ChangeI
 				Size:             abstract.RawEventSize(rawEventSize),
 				TxID:             "",
 				Query:            "",
-				QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0},
+				QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0, SourcePositionV2: nil},
 			}, nil
 		}
 		item := DExt(chgEvent.FullDocument)
@@ -522,7 +522,7 @@ func (s *mongoSource) makeChangeItem(readEvent *puChangeEvent) (abstract.ChangeI
 			Size:             abstract.RawEventSize(rawEventSize),
 			TxID:             "",
 			Query:            "",
-			QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0},
+			QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0, SourcePositionV2: nil},
 		}, nil
 	case OperationTypeCreate:
 		return abstract.ChangeItem{
@@ -541,7 +541,7 @@ func (s *mongoSource) makeChangeItem(readEvent *puChangeEvent) (abstract.ChangeI
 			Size:             abstract.RawEventSize(rawEventSize),
 			TxID:             "",
 			Query:            "",
-			QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0},
+			QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0, SourcePositionV2: nil},
 		}, nil
 	case OperationTypeDrop:
 		return abstract.ChangeItem{
@@ -560,7 +560,7 @@ func (s *mongoSource) makeChangeItem(readEvent *puChangeEvent) (abstract.ChangeI
 			Size:             abstract.RawEventSize(rawEventSize),
 			TxID:             "",
 			Query:            "",
-			QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0},
+			QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0, SourcePositionV2: nil},
 		}, nil
 	case OperationTypeRename:
 		return abstract.ChangeItem{
@@ -585,7 +585,7 @@ func (s *mongoSource) makeChangeItem(readEvent *puChangeEvent) (abstract.ChangeI
 			Size:             abstract.RawEventSize(rawEventSize),
 			TxID:             "",
 			Query:            "",
-			QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0},
+			QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0, SourcePositionV2: nil},
 		}, nil
 	case OperationTypeDropDatabase:
 		return abstract.ChangeItem{
@@ -604,7 +604,7 @@ func (s *mongoSource) makeChangeItem(readEvent *puChangeEvent) (abstract.ChangeI
 			Size:             abstract.RawEventSize(rawEventSize),
 			TxID:             "",
 			Query:            "",
-			QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0},
+			QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0, SourcePositionV2: nil},
 		}, nil
 	case OperationTypeNoop:
 		return abstract.ChangeItem{
@@ -623,7 +623,7 @@ func (s *mongoSource) makeChangeItem(readEvent *puChangeEvent) (abstract.ChangeI
 			Size:             abstract.RawEventSize(rawEventSize),
 			TxID:             "",
 			Query:            "",
-			QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0},
+			QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0, SourcePositionV2: nil},
 		}, nil
 	default:
 		return abstract.ChangeItem{}, xerrors.New(fmt.Sprintf("unsupported operation type: %v", chgEvent.OperationType))

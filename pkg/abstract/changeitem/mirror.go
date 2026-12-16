@@ -62,7 +62,7 @@ func MakeRawMessageWithMeta(sequenceKey []byte, table string, commitTime time.Ti
 		Size:             RawEventSize(uint64(len(data))),
 		TxID:             "",
 		Query:            "",
-		QueueMessageMeta: QueueMessageMeta{TopicName: topic, PartitionNum: shard, Offset: uint64(offset), Index: 0},
+		QueueMessageMeta: QueueMessageMeta{TopicName: topic, PartitionNum: shard, Offset: uint64(offset), Index: 0, SourcePositionV2: nil},
 	}
 }
 

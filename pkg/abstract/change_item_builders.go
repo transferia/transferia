@@ -57,7 +57,7 @@ func MakeTxDone(txSequence uint32, lsn uint64, execTS time.Time, lastPushedGTID,
 		Size:             RawEventSize(0),
 		TxID:             gtidStr,
 		Query:            "",
-		QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0},
+		QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0, SourcePositionV2: nil},
 	}
 }
 
@@ -78,7 +78,7 @@ func MakeSynchronizeEvent() ChangeItem {
 		Size:             EmptyEventSize(),
 		TxID:             "",
 		Query:            "",
-		QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0},
+		QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0, SourcePositionV2: nil},
 	}
 }
 

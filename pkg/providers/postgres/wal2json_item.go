@@ -37,6 +37,8 @@ type Wal2JSONItem struct {
 	Transactional bool   `json:"transactional" yson:"transactional"`
 	Prefix        string `json:"prefix" yson:"prefix"`
 	Content       string `json:"content" yson:"content"`
+
+	sourcePositionV2 *changeitem.QueuePosition
 }
 
 type OldKeysType struct {
@@ -61,6 +63,6 @@ func (w *Wal2JSONItem) toChangeItem() abstract.ChangeItem {
 		Size:             w.Size,
 		TxID:             w.TxID,
 		Query:            w.Query,
-		QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0},
+		QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0, SourcePositionV2: w.sourcePositionV2},
 	}
 }

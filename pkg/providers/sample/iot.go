@@ -130,7 +130,7 @@ func (i *IotData) ToChangeItem(offset int64) abstract.ChangeItem {
 		Size:             abstract.RawEventSize(util.SizeOfStruct(*i) - uint64(len(i.table))),
 		TxID:             "",
 		Query:            "",
-		QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0},
+		QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0, SourcePositionV2: nil},
 	}
 }
 

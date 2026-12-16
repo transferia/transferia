@@ -245,7 +245,7 @@ func fetchToastedRows(table *sinkTable, changeItems []abstract.ChangeItem) ([]ab
 			Size:             abstract.RawEventSize(util.DeepSizeof(rowValues)),
 			TxID:             "",
 			Query:            "",
-			QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0},
+			QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0, SourcePositionV2: nil},
 		}
 
 		hashK := pKHash(table, changeItem, keyCols)

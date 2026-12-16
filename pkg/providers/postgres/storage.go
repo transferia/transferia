@@ -868,7 +868,7 @@ func (s *Storage) loadSample(
 		Size:             abstract.EmptyEventSize(),
 		TxID:             "",
 		Query:            "",
-		QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0},
+		QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0, SourcePositionV2: nil},
 	}, s.metrics).WithUnmarshallerData(MakeUnmarshallerData(s.IsHomo, tx.Conn())).WithLimitCount(2000)
 
 	logger.Log.Info("extracting data from the source table...", log.String("fqtn", table.Fqtn()))
@@ -1515,7 +1515,7 @@ func (s *Storage) loadTable(
 		Size:             abstract.EmptyEventSize(),
 		TxID:             "",
 		Query:            "",
-		QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0},
+		QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0, SourcePositionV2: nil},
 	}, s.metrics).WithUnmarshallerData(MakeUnmarshallerData(s.IsHomo, conn))
 
 	totalRowsRead := uint64(0)

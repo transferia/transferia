@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v4"
 	"github.com/stretchr/testify/require"
 	"github.com/transferia/transferia/internal/logger"
 	dt_metrics "github.com/transferia/transferia/internal/metrics"
@@ -45,8 +46,11 @@ func TestPartitionSourceQueueToS3(t *testing.T) {
 		_ = provider_postgres.DropReplicationSlot(src)
 	}()
 
-	_, err = conn.Exec(ctx, `INSERT INTO public.q2s3_test (id, val) VALUES (1, 'a'), (2, 'b');`)
+	copied, err := conn.CopyFrom(ctx, pgx.Identifier{"public", "q2s3_test"}, []string{"id", "val"}, pgx.CopyFromRows([][]any{
+		{int32(1), "a"}, {int32(2), "b"},
+	}))
 	require.NoError(t, err)
+	require.Equal(t, int64(2), copied)
 	_, err = conn.Exec(ctx, `INSERT INTO public.q2s3_test (id, val) VALUES (3, 'c');`)
 	require.NoError(t, err)
 
@@ -80,6 +84,16 @@ func TestPartitionSourceQueueToS3(t *testing.T) {
 		require.Equal(t, 0, item.QueueMessageMeta.PartitionNum)
 		require.Equal(t, item.LSN, item.QueueMessageMeta.Offset)
 		require.Equal(t, item.Counter, item.QueueMessageMeta.Index)
+		require.NotNil(t, item.QueueMessageMeta.SourcePositionV2)
+		require.Greater(t, item.QueueMessageMeta.SourcePositionV2.Offset, item.LSN)
 		require.False(t, item.IsSystemTable())
 	}
+	first := items[0].QueueMessageMeta.SourcePositionV2
+	second := items[1].QueueMessageMeta.SourcePositionV2
+	third := items[2].QueueMessageMeta.SourcePositionV2
+	require.Equal(t, first.Offset, second.Offset, "COPY rows must share the transaction end LSN")
+	require.Zero(t, first.Index)
+	require.Equal(t, 1, second.Index)
+	require.Greater(t, third.Offset, second.Offset)
+	require.Zero(t, third.Index, "the next transaction must start at index zero")
 }

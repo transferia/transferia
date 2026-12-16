@@ -59,12 +59,12 @@ func (w *Worker) Run(sink abstract.AsyncSink) error {
 }
 
 func (w *Worker) run(sink abstract.AsyncSink) error {
-	return w.runPublisher(sink, func(publisher abstract.Source) error {
+	return w.runPublisher(sink, false, func(publisher abstract.Source) error {
 		return publisher.Run(sink)
 	})
 }
 
-func (w *Worker) runPublisher(sink io.Closer, run func(abstract.Source) error) error {
+func (w *Worker) runPublisher(sink io.Closer, includeTransactionPosition bool, run func(abstract.Source) error) error {
 	var lockCh chan bool
 	for {
 		l, err := w.keeper.Lock(w.src.SlotID)
@@ -92,6 +92,7 @@ func (w *Worker) runPublisher(sink io.Closer, run func(abstract.Source) error) e
 		w.slot,
 		w.cp,
 		w.dbLogSnapshot,
+		includeTransactionPosition,
 	)
 	if err != nil {
 		//nolint:descriptiveerrors
