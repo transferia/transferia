@@ -409,7 +409,7 @@ replace k8s.io/kube-proxy => k8s.io/kube-proxy v0.26.1
 
 replace k8s.io/kube-scheduler => k8s.io/kube-scheduler v0.26.1
 
-replace k8s.io/kubelet => k8s.io/kubelet v0.26.1
+replace k8s.io/kubelet => k8s.io/kubelet v0.36.3
 
 replace k8s.io/legacy-cloud-providers => k8s.io/legacy-cloud-providers v0.26.1
 
