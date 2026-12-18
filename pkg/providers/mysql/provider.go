@@ -10,7 +10,6 @@ import (
 	"github.com/transferia/transferia/pkg/abstract"
 	"github.com/transferia/transferia/pkg/abstract/coordinator"
 	"github.com/transferia/transferia/pkg/abstract/model"
-	debezium_parameters "github.com/transferia/transferia/pkg/debezium/parameters"
 	"github.com/transferia/transferia/pkg/middlewares"
 	"github.com/transferia/transferia/pkg/providers"
 	"github.com/transferia/transferia/pkg/stats"
@@ -140,19 +139,9 @@ func (p *Provider) Storage() (abstract.Storage, error) {
 }
 
 func (p *Provider) storage(ctx context.Context) (*Storage, error) {
-	src, ok := p.transfer.Src.(*MysqlSource)
-	if !ok {
-		return nil, xerrors.Errorf("unexpected target type: %T", p.transfer.Dst)
-	}
-	if !src.IsHomo {
-		src.IsHomo = p.transfer.DstType() == ProviderType && !src.PlzNoHomo
-	}
-	if serializer, ok := p.transfer.Dst.(model.Serializable); ok {
-		serializationFormat, _ := serializer.Serializer()
-		if serializationFormat.Name == model.SerializationFormatDebezium {
-			timeZone := debezium_parameters.GetMysqlTimeZone(serializationFormat.Settings)
-			src.Timezone = timeZone
-		}
+	src, err := p.prepareReadSource()
+	if err != nil {
+		return nil, err
 	}
 	res, err := newStorage(ctx, src.ToStorageParams(), p.registry)
 	if err != nil {
@@ -173,33 +162,23 @@ func (p *Provider) ListTables(ctx context.Context) (abstract.TableMap, error) {
 
 func (p *Provider) Source(attemptMetrics *stats.ReplicationAttemptMetrics) (abstract.Source, error) {
 	var res abstract.Source
-	src, ok := p.transfer.Src.(*MysqlSource)
-	if !ok {
-		return nil, xerrors.Errorf("unexpected target type: %T", p.transfer.Dst)
-	}
-	if !src.IsHomo {
-		src.IsHomo = p.transfer.DstType() == ProviderType && !src.PlzNoHomo
+	src, err := p.prepareReadSource()
+	if err != nil {
+		return nil, err
 	}
 	src.InitServerID(p.transfer.ID)
 	// See TM-4581
 	failOnDecimal := isFailOnDecimal(p.transfer)
-	if serializer, ok := p.transfer.Dst.(model.Serializable); ok {
-		serializationFormat, _ := serializer.Serializer()
-		if serializationFormat.Name == model.SerializationFormatDebezium {
-			timeZone := debezium_parameters.GetMysqlTimeZone(serializationFormat.Settings)
-			src.Timezone = timeZone
-		}
-	}
 	if err := backoff.Retry(func() error {
 		sourceStats := attemptMetrics.BuildSourceStats(p.registry)
 		if source, err := NewSource(src, p.transfer.ID, p.transfer.DataObjects, p.logger, p.registry, p.cp, failOnDecimal, sourceStats); err != nil {
-			return xerrors.Errorf("unable to create new mysql source: %w", err)
+			return err
 		} else {
 			res = source
 		}
 		return nil
 	}, backoff.WithMaxRetries(backoff.NewExponentialBackOff(), 3)); err != nil {
-		return nil, err
+		return nil, xerrors.Errorf("unable to create new mysql source: %w", err)
 	}
 	return res, nil
 }

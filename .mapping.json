@@ -1824,6 +1824,7 @@
   "pkg/providers/mysql/queries_builder.go":"transfer_manager/go/pkg/providers/mysql/queries_builder.go",
   "pkg/providers/mysql/queries_builder_test.go":"transfer_manager/go/pkg/providers/mysql/queries_builder_test.go",
   "pkg/providers/mysql/queries_test.go":"transfer_manager/go/pkg/providers/mysql/queries_test.go",
+  "pkg/providers/mysql/read_settings.go":"transfer_manager/go/pkg/providers/mysql/read_settings.go",
   "pkg/providers/mysql/rows.go":"transfer_manager/go/pkg/providers/mysql/rows.go",
   "pkg/providers/mysql/rows_test.go":"transfer_manager/go/pkg/providers/mysql/rows_test.go",
   "pkg/providers/mysql/sampleable_storage.go":"transfer_manager/go/pkg/providers/mysql/sampleable_storage.go",

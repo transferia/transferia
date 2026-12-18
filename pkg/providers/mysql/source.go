@@ -617,12 +617,31 @@ func (p *publisher) flusher() {
 }
 
 func NewSource(src *MysqlSource, transferID string, objects *model.DataObjects, logger log.Logger, registry core_metrics.Registry, cp coordinator.Coordinator, failOnDecimal bool, sourceStats *stats.SourceStats) (abstract.Source, error) {
+	return newSourceWithLocation(src, transferID, objects, logger, registry, cp, failOnDecimal, sourceStats, nil)
+}
+
+// An override applies only to this binlog reader. SQL filters keep the source time zone.
+func newSourceWithLocation(
+	src *MysqlSource,
+	transferID string,
+	objects *model.DataObjects,
+	logger log.Logger,
+	registry core_metrics.Registry,
+	cp coordinator.Coordinator,
+	failOnDecimal bool,
+	sourceStats *stats.SourceStats,
+	location *time.Location,
+) (abstract.Source, error) {
 	var rollbacks util.Rollbacks
 	defer rollbacks.Do()
 
 	connectionParams, err := NewConnectionParams(src.ToStorageParams())
 	if err != nil {
 		return nil, xerrors.Errorf("failed to create connection params: %w", err)
+	}
+
+	if location != nil {
+		connectionParams.Location = location
 	}
 
 	storage, err := NewStorage(src.ToStorageParams(), registry)
