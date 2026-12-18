@@ -177,7 +177,7 @@ func (s *Storage) loadSample(
 		colNameToColTypeName,
 		2000,
 		0,
-		s.IsHomo,
+		s.snapshotRowDecoder(),
 		nil,
 		pusher,
 	)

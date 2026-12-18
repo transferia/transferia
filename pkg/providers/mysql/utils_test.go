@@ -429,7 +429,7 @@ func Test_readRowsAndPushByChunks_00(t *testing.T) {
 		colNameToColTypeName,
 		1,
 		0,
-		false,
+		(&Storage{}).snapshotRowDecoder(),
 		sourceStats,
 		func(input []abstract.ChangeItem) error {
 			pusherCalls++
@@ -469,7 +469,7 @@ func TestReadRowsAndPushByChunksEmptyResultDoesNotChangeMetrics(t *testing.T) {
 		map[string]string{"value": "int"},
 		1,
 		0,
-		false,
+		(&Storage{}).snapshotRowDecoder(),
 		sourceStats,
 		func(input []abstract.ChangeItem) error {
 			require.Empty(t, input)
@@ -521,7 +521,7 @@ func Test_readRowsAndPushByChunks_01(t *testing.T) {
 		colNameToColTypeName,
 		2,
 		0,
-		false,
+		(&Storage{}).snapshotRowDecoder(),
 		nil,
 		func(input []abstract.ChangeItem) error {
 			pusherCalls++
@@ -574,7 +574,7 @@ func Test_readRowsAndPushByChunks_BySize(t *testing.T) {
 		colNameToColTypeName,
 		200,
 		0,
-		false,
+		(&Storage{}).snapshotRowDecoder(),
 		sourceStats,
 		func(input []abstract.ChangeItem) error {
 			pusherCalls++
@@ -606,7 +606,7 @@ func TestReadRowsAndPushByChunksCountsChangeItemsBeforePush(t *testing.T) {
 		map[string]string{"value": "int"},
 		1,
 		0,
-		false,
+		(&Storage{}).snapshotRowDecoder(),
 		sourceStats,
 		func(input []abstract.ChangeItem) error {
 			return expectedErr

@@ -13,11 +13,7 @@ import (
 	"github.com/transferia/transferia/internal/logger"
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/pkg/abstract"
-	"github.com/transferia/transferia/pkg/abstract/changeitem"
 	mysql_unmarshaller_snapshot "github.com/transferia/transferia/pkg/providers/mysql/unmarshaller/snapshot"
-	"github.com/transferia/transferia/pkg/stats"
-	"github.com/transferia/transferia/pkg/util"
-	"github.com/transferia/transferia/pkg/util/size"
 	"go.ytsaurus.tech/library/go/core/log"
 )
 
@@ -244,94 +240,6 @@ func CalculateLSN(file string, pos uint64) uint64 {
 	}
 	fIdx, _ := strconv.Atoi(parts[1])
 	return uint64(fIdx*fileOffset) + pos
-}
-
-func readRowsAndPushByChunks(
-	location *time.Location,
-	rows sqlRows,
-	st time.Time,
-	table abstract.TableDescription,
-	tableSchema *abstract.TableSchema,
-	colNameToColTypeName map[string]string,
-	chunkSize uint64,
-	lsn uint64,
-	isHomo bool,
-	metrics *stats.SourceStats,
-	pusher abstract.Pusher) error {
-
-	colsNames := makeArrColsNames(tableSchema.Columns())
-
-	values, err := prepareArrayWithTypes(rows, colNameToColTypeName, location)
-	if err != nil {
-		return xerrors.Errorf("unable to prepare row values: %w", err)
-	}
-
-	inflight := make([]abstract.ChangeItem, 0)
-	globalIdx := uint64(0)
-	inflightSize := uint64(0)
-	for rows.Next() {
-		err := rows.Scan(values...)
-		if err != nil {
-			msg := "unable to scan row values"
-			logger.Log.Error(msg, log.Error(err))
-			return xerrors.Errorf("%v: %w", msg, err)
-		}
-		readValuesSize := util.DeepSizeof(values)
-		inflightSize += readValuesSize
-		if metrics != nil {
-			metrics.Size.Add(int64(readValuesSize))
-		}
-
-		var columnValues []any
-		if isHomo {
-			columnValues, err = mysql_unmarshaller_snapshot.UnmarshalHomo(values, tableSchema.Columns())
-		} else {
-			columnValues, err = mysql_unmarshaller_snapshot.UnmarshalHetero(values, tableSchema.Columns())
-		}
-		if err != nil {
-			return xerrors.Errorf("failed to unmarshal a row from MySQL resultset for table %s: %w", table.Fqtn(), err)
-		}
-
-		inflight = append(inflight, abstract.ChangeItem{
-			ID:               0,
-			LSN:              lsn,
-			CommitTime:       uint64(st.UnixNano()),
-			Counter:          0,
-			Kind:             abstract.InsertKind,
-			Schema:           table.Schema,
-			Table:            table.Name,
-			PartID:           "",
-			ColumnNames:      colsNames,
-			ColumnValues:     columnValues,
-			TableSchema:      tableSchema,
-			OldKeys:          abstract.EmptyOldKeys(),
-			Size:             abstract.RawEventSize(readValuesSize),
-			TxID:             "",
-			Query:            "",
-			QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0, SourcePositionV2: nil},
-		})
-		globalIdx++
-		if uint64(len(inflight)) >= chunkSize || inflightSize >= 16*size.MiB {
-			if metrics != nil {
-				metrics.ChangeItems.Add(int64(len(inflight)))
-			}
-			if err := pusher(inflight); err != nil {
-				return xerrors.Errorf("unable to push changes: %w", err)
-			}
-			inflight = make([]abstract.ChangeItem, 0)
-			inflightSize = 0
-		}
-	}
-	if uint64(len(inflight)) > 0 {
-		if metrics != nil {
-			metrics.ChangeItems.Add(int64(len(inflight)))
-		}
-		if err := pusher(inflight); err != nil {
-			return xerrors.Errorf("unable to push changes: %w", err)
-		}
-	}
-
-	return nil
 }
 
 func beginROTransaction(s *Storage) (tx *sql.Tx, closeFunc func(), err error) {

@@ -278,15 +278,8 @@ func (s *Storage) LoadTable(ctx context.Context, table abstract.TableDescription
 
 	logger.Log.Info("Storage read table", log.String("table", table.Fqtn()), log.String("query", querySelect))
 
-	if _, err := tx.ExecContext(ctx, "set net_read_timeout=3600;"); err != nil {
-		return xerrors.Errorf("Unable to set net_read_timeout=3600: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx, "set net_write_timeout=3600;"); err != nil {
-		return xerrors.Errorf("Unable to set net_write_timeout=3600: %w", err)
-	}
-	timezone := timezoneOffset(s.ConnectionParams.Location)
-	if _, err := tx.ExecContext(ctx, fmt.Sprintf("set time_zone = '%s';", timezone)); err != nil {
-		return xerrors.Errorf("unable to set session timezone %s: %w", timezone, err)
+	if err := configureReadSession(ctx, tx, s.ConnectionParams.Location); err != nil {
+		return err
 	}
 
 	tableRowsCount, tableDataSizeInBytes, err := getTableRowsCountTableDataSizeInBytes(ctx, tx, table)
@@ -325,7 +318,7 @@ func (s *Storage) LoadTable(ctx context.Context, table abstract.TableDescription
 		colNameToColTypeName,
 		chunkSize,
 		pos.LSN,
-		s.IsHomo,
+		s.snapshotRowDecoder(),
 		s.metrics,
 		pusher,
 	)
