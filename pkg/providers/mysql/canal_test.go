@@ -184,3 +184,17 @@ func TestWithoutSchemeExp(t *testing.T) {
 		}
 	}
 }
+
+func TestBinlogRequirements(t *testing.T) {
+	for _, image := range []string{"FULL", "NOBLOB", ""} {
+		if err := checkHomogeneousRowImage(image); err != nil {
+			t.Fatalf("unexpected rejection of %q: %v", image, err)
+		}
+	}
+	if checkHomogeneousRowImage("Minimal") == nil {
+		t.Fatal("expected MINIMAL to be rejected")
+	}
+	if requireRowFormat("ROW") != nil || requireRowFormat("STATEMENT") == nil {
+		t.Fatal("only ROW is supported")
+	}
+}

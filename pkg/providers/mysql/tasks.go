@@ -16,34 +16,6 @@ import (
 	"github.com/transferia/transferia/pkg/sink_factory"
 )
 
-func CheckMySQLBinlogRowImageFormat(source *MysqlSource, registry core_metrics.Registry) error {
-	storage, err := NewStorage(source.ToStorageParams(), registry)
-	if err != nil {
-		return xerrors.Errorf("Cannot connect to the source database: %w", err)
-	}
-	defer func() { _ = storage.DB.Close() }()
-
-	rows, err := storage.DB.Query("SELECT @@GLOBAL.binlog_row_image;")
-	if err != nil {
-		return xerrors.Errorf("Unable to check 'binlog_row_image': %w", err)
-	}
-	defer rows.Close()
-
-	if !rows.Next() {
-		return xerrors.Errorf("Unable to check 'binlog_row_image': %w", err)
-	}
-
-	var binlogRowImageFormat string
-	if err := rows.Scan(&binlogRowImageFormat); err != nil {
-		return xerrors.Errorf("Unable to parse 'binlog_row_image': %w", err)
-	}
-	if strings.ToLower(binlogRowImageFormat) == "minimal" {
-		return xerrors.Errorf("Unsupported 'binlog_row_image': '%v', preferred value is 'full'", binlogRowImageFormat)
-	}
-
-	return nil
-}
-
 func RemoveTracker(src *MysqlSource, id string, cp coordinator.Coordinator, registry core_metrics.Registry) error {
 	tracker, err := NewTracker(src, id, cp)
 	if err != nil {

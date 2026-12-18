@@ -1796,6 +1796,7 @@
   "pkg/providers/mongo/version.go":"transfer_manager/go/pkg/providers/mongo/version.go",
   "pkg/providers/mongo/write_models.go":"transfer_manager/go/pkg/providers/mongo/write_models.go",
   "pkg/providers/mongo/write_models_test.go":"transfer_manager/go/pkg/providers/mongo/write_models_test.go",
+  "pkg/providers/mysql/binlog_requirements.go":"transfer_manager/go/pkg/providers/mysql/binlog_requirements.go",
   "pkg/providers/mysql/canal.go":"transfer_manager/go/pkg/providers/mysql/canal.go",
   "pkg/providers/mysql/canal_test.go":"transfer_manager/go/pkg/providers/mysql/canal_test.go",
   "pkg/providers/mysql/cast.go":"transfer_manager/go/pkg/providers/mysql/cast.go",

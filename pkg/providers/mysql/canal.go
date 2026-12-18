@@ -23,7 +23,7 @@ import (
 	"github.com/transferia/transferia/internal/logger"
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/pkg/abstract"
-	"github.com/transferia/transferia/pkg/stats/replication_source_checked_at"
+	sourcecheck "github.com/transferia/transferia/pkg/stats/replication_source_checked_at"
 	"github.com/transferia/transferia/pkg/util"
 	"go.ytsaurus.tech/library/go/core/log"
 )
@@ -97,7 +97,7 @@ func NewCanal(cfg *Config, sourceChecksMetrics *sourcecheck.Checks) (*Canal, err
 		return nil, xerrors.Errorf("failed to prepare syncer: %w", err)
 	}
 
-	if err := c.checkBinlogRowFormat(); err != nil {
+	if err := c.checkBinlogRowFormat(requireRowFormat); err != nil {
 		return nil, xerrors.Errorf("failed to check bin log row format: %w", err)
 	}
 	if c.cfg.Include == nil {
@@ -384,35 +384,6 @@ func (c *Canal) ClearTableCache(db []byte, table []byte) {
 		delete(c.errorTablesGetTime, key)
 	}
 	c.tableLock.Unlock()
-}
-
-// CheckBinlogRowImage checks MySQL binlog row image, must be in FULL, MINIMAL, NOBLOB
-func (c *Canal) CheckBinlogRowImage(image string) error {
-	// need to check MySQL binlog row image? full, minimal or noblob?
-	// now only log
-	if c.cfg.Flavor == mysql_driver.MySQLFlavor {
-		if res, err := c.Execute(`SHOW GLOBAL VARIABLES LIKE "binlog_row_image"`); err != nil {
-			return xerrors.Errorf("failed to execute SQL SHOW GLOBAL VARIABLES: %w", err)
-		} else {
-			// MySQL has binlog row image from 5.6, so older will return empty
-			rowImage, _ := res.GetString(0, 1)
-			if rowImage != "" && !strings.EqualFold(rowImage, image) {
-				return xerrors.Errorf("MySQL uses %s binlog row image, but we want %s", rowImage, image)
-			}
-		}
-	}
-
-	return nil
-}
-
-func (c *Canal) checkBinlogRowFormat() error {
-	res, err := c.Execute(`SHOW GLOBAL VARIABLES LIKE "binlog_format";`)
-	if err != nil {
-		return err
-	} else if f, _ := res.GetString(0, 1); f != "ROW" {
-		return abstract.NewFatalError(xerrors.Errorf("Expected binlog_format to be 'ROW' but got '%s'", f))
-	}
-	return nil
 }
 
 func (c *Canal) prepareSyncer() error {
