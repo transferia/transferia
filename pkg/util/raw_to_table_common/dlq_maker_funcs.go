@@ -4,6 +4,7 @@ import (
 	"github.com/transferia/transferia/pkg/abstract"
 	"github.com/transferia/transferia/pkg/abstract/changeitem"
 	"github.com/transferia/transferia/pkg/parsers"
+	"github.com/transferia/transferia/pkg/util"
 	"github.com/transferia/transferia/pkg/util/jsonx"
 	ytschema "go.ytsaurus.tech/yt/go/schema"
 )
@@ -82,7 +83,13 @@ func BuildColumnValues(
 	if IsKeyEnabled {
 		columnValues = appendProperType(keyType, msg.Key, columnValues)
 	}
-	columnValues = appendProperType(valueType, msg.Value, columnValues)
+
+	if valueType == String && msg.Value != nil { // do not copy string
+		columnValues = append(columnValues, util.UnsafeBytesToString(msg.Value))
+	} else {
+		columnValues = appendProperType(valueType, msg.Value, columnValues)
+	}
+
 	return columnValues
 }
 
