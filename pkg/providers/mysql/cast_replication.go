@@ -1,6 +1,7 @@
 package mysql
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -67,7 +68,7 @@ func castSetInPlace(event *RowsEvent, columnIndex int) {
 }
 
 func castCommonInPlace(event *RowsEvent, columnIndex int, originalType string, location *time.Location, f UnmarshallerF) error {
-	unmarshalSchema := abstract.NewColSchema(event.GetColumnName(columnIndex), TypeToYt(originalType), false)
+	unmarshalSchema := abstract.NewColSchema(event.GetColumnName(columnIndex), TypeToYt(originalType), slices.Contains(event.Table.PKColumns, columnIndex))
 	unmarshalSchema.OriginalType = originalType
 	for rowIndex := range event.Data.Rows {
 		value := event.Data.Rows[rowIndex][columnIndex]

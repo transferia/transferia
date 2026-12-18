@@ -16,7 +16,6 @@ import (
 	core_metrics "github.com/transferia/transferia/library/go/core/metrics"
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/pkg/abstract"
-	"github.com/transferia/transferia/pkg/abstract/changeitem"
 	"github.com/transferia/transferia/pkg/abstract/coordinator"
 	"github.com/transferia/transferia/pkg/abstract/model"
 	"github.com/transferia/transferia/pkg/errors/coded"
@@ -34,6 +33,7 @@ func init() {
 }
 
 type binlogHandler struct {
+	decodeValue      UnmarshallerF
 	inflight         []abstract.ChangeItem
 	logger           log.Logger
 	metrics          stats.RegisteredSourceStats
@@ -169,35 +169,16 @@ func (h *binlogHandler) OnRow(event *RowsEvent) error {
 	h.logger.Debugf("input row %v", event.Header)
 	h.metrics.Size.Add(int64(event.Header.EventSize))
 	h.metrics.Count.Inc()
-	// base value for canal.DeleteAction or canal.InsertAction or canal.UpdateAction
-	n := 0
-	k := 1
-
-	if event.Action == UpdateAction {
-		n = 1
-		k = 2
-	}
-
 	start := time.Now()
-
-	if !h.config.IsHomo {
-		if err := CastRowsToDT(event, h.connectionParams.Location, mysql_unmarshaller_replication.UnmarshalHetero); err != nil {
-			return xerrors.Errorf("failed to cast mysql binlog event to YT rows: %w", err)
-		}
-	} else {
-		if err := CastRowsToDT(event, h.connectionParams.Location, mysql_unmarshaller_replication.UnmarshalHomo); err != nil {
-			return xerrors.Errorf("failed to cast mysql binlog event to Mysql rows: %w", err)
-		}
+	if err := CastRowsToDT(event, h.connectionParams.Location, h.decodeValue); err != nil {
+		return xerrors.Errorf("failed to cast mysql binlog event: %w", err)
 	}
 
-	res := make([]abstract.ChangeItem, 0)
 	reqCols, err := h.getRequiredCols(event.Table.Schema, event.Table.Name)
 	if err != nil {
 		return xerrors.Errorf("failed to get required columns: %w", err)
 	}
 	schEvent := newSchematizedRowsEvent(event, h.expressions, reqCols)
-	colNames := schEvent.ColumnNames()
-	sch := schEvent.Schema()
 
 	lsn := CalculateLSN(h.nextPos.Name, uint64(event.Header.LogPos))
 	txSequence := event.Header.Timestamp
@@ -210,150 +191,10 @@ func (h *binlogHandler) OnRow(event *RowsEvent) error {
 		h.logger.Debugf("on row for TX:%v (%v) with %v changes", gtid.String(), txSequence, len(event.Data.Rows))
 	}
 
-	rowsPerItem := k
-	itemsNumber := len(event.Data.Rows) / rowsPerItem
-	rawItemEtaSize := uint64(int(event.Header.EventSize) / itemsNumber)
-
-	switch event.Action {
-	case UpdateAction:
-		// supports all variants of binlog_row_image
-		for i := n; i < len(event.Data.Rows); i += k {
-			if event.IsAllColumnsPresent1() && event.IsAllColumnsPresent2() {
-				res = append(res, abstract.ChangeItem{
-					ID:           txSequence,
-					LSN:          lsn,
-					CommitTime:   uint64(time.Unix(int64(event.Header.Timestamp), 0).UnixNano()),
-					Counter:      i,
-					Kind:         abstract.UpdateKind,
-					Schema:       event.Table.Schema,
-					Table:        event.Table.Name,
-					PartID:       "",
-					ColumnNames:  colNames,
-					ColumnValues: schEvent.GetRowValues(i),
-					TableSchema:  sch,
-					OldKeys: abstract.OldKeysType{
-						KeyNames:  colNames,
-						KeyTypes:  nil,
-						KeyValues: schEvent.GetRowValues(i - 1), // it's contract of mysql; even line - old values for full line. odd line - new values
-					},
-					Size:             abstract.RawEventSize(rawItemEtaSize),
-					TxID:             gtidStr,
-					Query:            event.Query,
-					QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0, SourcePositionV2: nil},
-				})
-			} else {
-				cs := abstract.ChangeItem{
-					ID:               txSequence,
-					LSN:              lsn,
-					CommitTime:       uint64(time.Unix(int64(event.Header.Timestamp), 0).UnixNano()),
-					Counter:          i,
-					Kind:             abstract.UpdateKind,
-					Schema:           event.Table.Schema,
-					Table:            event.Table.Name,
-					PartID:           "",
-					ColumnNames:      nil,
-					ColumnValues:     nil,
-					TableSchema:      sch,
-					OldKeys:          *new(abstract.OldKeysType),
-					Size:             abstract.RawEventSize(rawItemEtaSize),
-					TxID:             gtidStr,
-					Query:            event.Query,
-					QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0, SourcePositionV2: nil},
-				}
-				cols := make([]string, 0)
-				vals := make([]interface{}, 0)
-				oldCols := make([]string, 0)
-				oldVals := make([]interface{}, 0)
-				for _, col := range colNames {
-					hasOldValue := schEvent.HasOldValue(col)
-					hasNewValue := schEvent.HasNewValue(col)
-					if !hasOldValue && !hasNewValue {
-						continue
-					}
-					cols = append(cols, col)
-					vals = append(vals, nil)
-					if hasOldValue {
-						vals[len(vals)-1] = schEvent.GetColumnValue(i-1, col)
-						oldCols = append(oldCols, col)
-						oldVals = append(oldVals, schEvent.GetColumnValue(i-1, col))
-					}
-					if hasNewValue {
-						vals[len(vals)-1] = schEvent.GetColumnValue(i, col)
-					}
-				}
-				cs.ColumnNames = cols
-				cs.ColumnValues = vals
-				cs.OldKeys.KeyNames = oldCols
-				cs.OldKeys.KeyValues = oldVals
-				res = append(res, cs)
-			}
-		}
-	case DeleteAction:
-		for i := n; i < len(event.Data.Rows); i += k {
-			vals := schEvent.GetRowValues(i)
-			c := &abstract.ChangeItem{
-				ID:           txSequence,
-				LSN:          lsn,
-				CommitTime:   uint64(time.Unix(int64(event.Header.Timestamp), 0).UnixNano()),
-				Counter:      i,
-				Kind:         abstract.DeleteKind,
-				Schema:       event.Table.Schema,
-				Table:        event.Table.Name,
-				PartID:       "",
-				ColumnNames:  colNames,
-				ColumnValues: vals,
-				TableSchema:  sch,
-				OldKeys: abstract.OldKeysType{
-					KeyNames:  colNames,
-					KeyTypes:  nil,
-					KeyValues: vals,
-				},
-				Size:             abstract.RawEventSize(rawItemEtaSize),
-				Query:            event.Query,
-				TxID:             gtidStr,
-				QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0, SourcePositionV2: nil},
-			}
-			keys := make([]string, 0)
-			keyTypes := make([]string, 0)
-			keyVals := make([]interface{}, 0)
-			for i, col := range sch.Columns() {
-				if col.PrimaryKey {
-					keys = append(keys, col.ColumnName)
-					keyVals = append(keyVals, c.ColumnValues[i])
-					keyTypes = append(keyTypes, col.DataType)
-				}
-			}
-			c.OldKeys = abstract.OldKeysType{
-				KeyNames:  keys,
-				KeyTypes:  keyTypes,
-				KeyValues: keyVals,
-			}
-			res = append(res, *c)
-		}
-	case InsertAction:
-		for i := n; i < len(event.Data.Rows); i += k {
-			res = append(res, abstract.ChangeItem{
-				ID:               txSequence,
-				LSN:              lsn,
-				CommitTime:       uint64(time.Unix(int64(event.Header.Timestamp), 0).UnixNano()),
-				Counter:          i,
-				Kind:             abstract.InsertKind,
-				Schema:           event.Table.Schema,
-				Table:            event.Table.Name,
-				PartID:           "",
-				ColumnNames:      colNames,
-				ColumnValues:     schEvent.GetRowValues(i),
-				TableSchema:      sch,
-				OldKeys:          *new(abstract.OldKeysType),
-				Size:             abstract.RawEventSize(rawItemEtaSize),
-				TxID:             gtidStr,
-				Query:            event.Query,
-				QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0, SourcePositionV2: nil},
-			})
-		}
-	default:
+	res, err := schEvent.changes(txSequence, lsn, gtidStr)
+	if err != nil {
 		h.metrics.Unparsed.Add(int64(len(event.Data.Rows)))
-		return xerrors.Errorf("unknown canal action %q", event.Action)
+		return err
 	}
 
 	if err := abstract.ValidateChangeItems(res); err != nil {
@@ -713,7 +554,12 @@ func newSourceWithLocation(
 	if err != nil {
 		return nil, xerrors.Errorf("failed to create tracker: %w", err)
 	}
+	decodeValue := mysql_unmarshaller_replication.UnmarshalHetero
+	if src.IsHomo {
+		decodeValue = mysql_unmarshaller_replication.UnmarshalHomo
+	}
 	handler := &binlogHandler{
+		decodeValue:      decodeValue,
 		inflight:         make([]abstract.ChangeItem, 0),
 		logger:           logger,
 		metrics:          sourceStats.BuildRegisteredSourceStats(),
