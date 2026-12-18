@@ -3,10 +3,12 @@ package mysql
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"github.com/transferia/transferia/pkg/abstract"
+	"github.com/transferia/transferia/pkg/abstract/coordinator"
 	"github.com/transferia/transferia/pkg/abstract/model"
 	"github.com/transferia/transferia/pkg/errors/coded"
 	"github.com/transferia/transferia/pkg/errors/codes"
@@ -128,4 +130,23 @@ func (s *schemaTestAsyncSink) AsyncPush(_ []abstract.ChangeItem) chan error {
 func (s *schemaTestAsyncSink) Close() error {
 	s.closed = true
 	return s.closeErr
+}
+
+func TestTrackedPositionKeepsLow32Bits(t *testing.T) {
+	for _, tc := range []struct {
+		offset   int64
+		expected uint32
+	}{
+		{0, 0},
+		{math.MaxUint32, math.MaxUint32},
+		{math.MaxUint32 + 1, 0},
+		{math.MaxUint32 + 2, 1},
+		{-1, math.MaxUint32},
+	} {
+		state := &coordinator.MysqlBinlogPositionState{File: "bin.000001", Position: tc.offset}
+		name, pos, err := parseTrackedPosition(&coordinator.TransferStateData{MysqlBinlogPosition: state})
+		require.NoError(t, err)
+		require.Equal(t, state.File, name)
+		require.Equal(t, tc.expected, pos, "offset %d", tc.offset)
+	}
 }

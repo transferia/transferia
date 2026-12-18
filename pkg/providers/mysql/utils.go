@@ -3,6 +3,7 @@ package mysql
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"fmt"
 	"strconv"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/cenkalti/backoff/v4"
 	mysql_driver "github.com/go-mysql-org/go-mysql/mysql"
+	"github.com/go-sql-driver/mysql"
 	"github.com/transferia/transferia/internal/logger"
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/pkg/abstract"
@@ -277,29 +279,43 @@ func beginROTransaction(s *Storage) (tx *sql.Tx, closeFunc func(), err error) {
 }
 
 func IsGtidModeEnabled(storage *Storage, flavor string) (bool, error) {
+	return isGtidModeEnabled(context.Background(), storage.DB, flavor)
+}
+
+func isGtidModeEnabled(ctx context.Context, tx Queryable, flavor string) (bool, error) {
 	if flavor == mysql_driver.MariaDBFlavor {
 		return true, nil
 	}
 
 	var gtidMode string
-	if err := storage.DB.QueryRow("SELECT @@GLOBAL.GTID_MODE;").Scan(&gtidMode); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT @@GLOBAL.GTID_MODE;").Scan(&gtidMode); err != nil {
 		return false, xerrors.Errorf("Can't select gtid mode: %w", err)
 	}
 	return strings.ToLower(gtidMode) == "on", nil
 }
 
-func CheckMySQLVersion(storage *Storage) (string, string, error) {
-	flavor := mysql_driver.MySQLFlavor
-	var version string
+const versionQuery = "SHOW VARIABLES LIKE '%version%';"
 
-	var rows *sql.Rows
-	err := backoff.RetryNotify(
-		func() error {
-			var err error
-			rows, err = storage.DB.Query("SHOW VARIABLES LIKE '%version%';")
-			return err
+func CheckMySQLVersion(storage *Storage) (string, string, error) {
+	return readMySQLVersion(context.Background(), storage.DB)
+}
+
+// DBLog reads the version on the session holding the schema's metadata locks.
+// Only the pool can replace a broken connection. A pinned session must return
+// the original error so the caller can restart the transaction.
+func readMySQLVersion(ctx context.Context, q Queryable) (string, string, error) {
+	_, pooled := q.(*sql.DB)
+	rows, err := backoff.RetryNotifyWithData(
+		func() (*sql.Rows, error) {
+			rows, err := q.QueryContext(ctx, versionQuery)
+			lostConnection := xerrors.Is(err, driver.ErrBadConn) || xerrors.Is(err, mysql.ErrInvalidConn) ||
+				xerrors.Is(err, mysql.ErrPktSync) || xerrors.Is(err, mysql.ErrPktSyncMul)
+			if xerrors.Is(err, sql.ErrTxDone) || xerrors.Is(err, sql.ErrConnDone) || (!pooled && lostConnection) {
+				err = backoff.Permanent(err)
+			}
+			return rows, err
 		},
-		backoff.NewExponentialBackOff(backoff.WithMaxElapsedTime(time.Minute)),
+		backoff.WithContext(backoff.NewExponentialBackOff(backoff.WithMaxElapsedTime(time.Minute)), ctx),
 		func(err error, d time.Duration) {
 			msg := fmt.Sprintf("Unable to check version, will retry after %s", d.String())
 			logger.Log.Warn(msg, log.Error(err))
@@ -308,7 +324,10 @@ func CheckMySQLVersion(storage *Storage) (string, string, error) {
 	if err != nil {
 		return "", "", xerrors.Errorf("unable to check version: %w", err)
 	}
+	return scanMySQLVersion(rows)
+}
 
+func scanMySQLVersion(rows *sql.Rows) (string, string, error) {
 	defer rows.Close()
 	for rows.Next() {
 		var name, val string
@@ -318,12 +337,14 @@ func CheckMySQLVersion(storage *Storage) (string, string, error) {
 		if name == "version" {
 			logger.Log.Infof("MySQL version is %v", val)
 			val = strings.ToLower(val)
-			if strings.Contains(strings.ToLower(val), "mariadb") {
+			if strings.Contains(val, "mariadb") {
 				return mysql_driver.MariaDBFlavor, val, nil
 			}
-			version = val
-			break
+			return mysql_driver.MySQLFlavor, val, nil
 		}
 	}
-	return flavor, version, nil
+	if err := rows.Err(); err != nil {
+		return "", "", xerrors.Errorf("unable to read version: %w", err)
+	}
+	return mysql_driver.MySQLFlavor, "", nil
 }

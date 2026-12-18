@@ -34,6 +34,9 @@ func (e NotMasterError) Is(err error) bool {
 }
 
 func (e NotMasterError) Error() string {
+	if e.connParams == nil {
+		return "Binlog status query returned no rows"
+	}
 	return fmt.Sprintf("Storage %v:%v is not master", e.connParams.Host, e.connParams.Port)
 }
 
@@ -221,40 +224,25 @@ func (s *Storage) Position(ctx context.Context) (*abstract.LogPosition, error) {
 	}
 	defer rollbacks.Do()
 
-	isSlave := false
-	file, pos, err := s.getBinlogPosition(ctx, tx)
+	coords, err := readBinlogCoordinates(ctx, tx, s.ConnectionParams)
 	if err != nil {
-		notMaster := new(NotMasterError)
-		if xerrors.As(err, &notMaster) || xerrors.As(err, notMaster) {
-			isSlave = true
-			logger.Log.Info(notMaster.Error())
-			err = nil
-		} else {
-			return nil, xerrors.Errorf("unable to get binlog position: %w", err)
+		if xerrors.Is(err, NotMasterError{connParams: s.ConnectionParams}) {
+			logger.Log.Info(err.Error())
+			return &abstract.LogPosition{ID: 0, LSN: 0, TxID: ""}, nil
 		}
+		return nil, err
 	}
-	var lsn uint64
-	var gtid string
-	var txSequence uint32
-
-	if !isSlave {
-		lsn = CalculateLSN(file, pos)
-		txSequence = uint32(lsn)
-		gtid, err = s.getGtid(ctx, tx)
-		if err != nil {
-			return nil, xerrors.Errorf("unable to get gtid: %w", err)
-		}
-
-		if gtid != "" {
-			hash := fnv.New32()
-			_, _ = hash.Write([]byte(gtid))
-			txSequence = hash.Sum32()
-		}
+	lsn := CalculateLSN(coords.file, coords.pos)
+	txSequence := uint32(lsn)
+	if coords.gtid != "" {
+		hash := fnv.New32()
+		_, _ = hash.Write([]byte(coords.gtid))
+		txSequence = hash.Sum32()
 	}
 	return &abstract.LogPosition{
 		ID:   txSequence,
 		LSN:  lsn,
-		TxID: gtid,
+		TxID: coords.gtid,
 	}, nil
 }
 
@@ -336,13 +324,8 @@ func (s *Storage) LoadTable(ctx context.Context, table abstract.TableDescription
 	return nil
 }
 
-func (s *Storage) getBinlogPosition(ctx context.Context, tx Queryable) (string, uint64, error) {
+func readBinlogPosition(ctx context.Context, tx Queryable, version string, params *ConnectionParams) (string, uint64, error) {
 	masterStatusQuery := "show master status;"
-	_, version, err := CheckMySQLVersion(s)
-	if err != nil {
-		return "", 0, xerrors.Errorf("unable to check MySQL version: %w", err)
-	}
-
 	if strings.HasPrefix(version, "8.4") {
 		masterStatusQuery = " SHOW BINARY LOG STATUS;"
 	}
@@ -356,6 +339,7 @@ func (s *Storage) getBinlogPosition(ctx context.Context, tx Queryable) (string, 
 	if err != nil {
 		return "", 0, xerrors.Errorf("unable to get master status: %w", err)
 	}
+	defer binlogStatus.Close()
 	var file string
 	var pos uint64
 	filesCount := 0
@@ -387,9 +371,12 @@ func (s *Storage) getBinlogPosition(ctx context.Context, tx Queryable) (string, 
 			}
 		}
 	}
+	if err := binlogStatus.Err(); err != nil {
+		return "", 0, xerrors.Errorf("unable to read binlog status: %w", err)
+	}
 	if filesCount == 0 {
 		logger.Log.Info("there is not master: show master status returns empty result")
-		return file, pos, &NotMasterError{connParams: s.ConnectionParams}
+		return file, pos, &NotMasterError{connParams: params}
 	}
 	logger.Log.Infof("Snapshot position: %v:%v", file, pos)
 	return file, pos, nil
@@ -501,12 +488,9 @@ func (s *Storage) LoadSchema() (schema abstract.DBSchema, err error) {
 	return LoadSchema(context.Background(), s.DB, s.useFakePrimaryKey, true, s.database)
 }
 
-func (s *Storage) getGtid(ctx context.Context, tx Queryable) (string, error) {
+func readGTID(ctx context.Context, tx Queryable, flavor string) (string, error) {
 	var gtidSet string
-	flavor, _, err := CheckMySQLVersion(s)
-	if err != nil {
-		return "", xerrors.Errorf("unable to check MySQL version: %w", err)
-	}
+	var err error
 	if flavor == mysql_driver.MariaDBFlavor {
 		err = tx.QueryRowContext(ctx, "select @@global.gtid_current_pos;").Scan(&gtidSet)
 	} else {

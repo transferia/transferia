@@ -52,6 +52,10 @@ func (n *Tracker) GetGtidset() (mysql_driver.GTIDSet, error) {
 	if !ok {
 		return nil, xerrors.Errorf("state not contains %s key", gtidsetKey)
 	}
+	return parseTrackedGTID(value)
+}
+
+func parseTrackedGTID(value *coordinator.TransferStateData) (mysql_driver.GTIDSet, error) {
 	gtidsetV := value.GetMysqlGtid()
 	if gtidsetV == nil {
 		return nil, xerrors.Errorf("unexpected state type %v", value)
@@ -92,10 +96,15 @@ func (n *Tracker) Get() (file string, pos uint32, err error) {
 	if !ok {
 		return "", 0, xerrors.Errorf("state not contains %s key", binlogPosKey)
 	}
+	return parseTrackedPosition(value)
+}
+
+func parseTrackedPosition(value *coordinator.TransferStateData) (string, uint32, error) {
 	position := value.GetMysqlBinlogPosition()
 	if position == nil {
 		return "", 0, xerrors.Errorf("unexpected state type %v", value)
 	}
+	// Keep the low 32 bits for compatibility with existing binlog checkpoints.
 	return position.File, uint32(position.Position), nil
 }
 

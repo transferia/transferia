@@ -3,14 +3,18 @@ package mysql
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"fmt"
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unsafe"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	mysql_driver "github.com/go-mysql-org/go-mysql/mysql"
+	"github.com/go-sql-driver/mysql"
 	"github.com/stretchr/testify/require"
 	"github.com/transferia/transferia/internal/logger"
 	metrics_mock "github.com/transferia/transferia/library/go/core/metrics/mock"
@@ -617,4 +621,95 @@ func TestReadRowsAndPushByChunksCountsChangeItemsBeforePush(t *testing.T) {
 	changeItemsMetric, ok := registry.GetCounter("publisher.data.changeitems")
 	require.True(t, ok)
 	require.Equal(t, int64(1), changeItemsMetric.Value.Load())
+}
+
+func TestReadMySQLVersionInTx(t *testing.T) {
+	interrupted := &mysql.MySQLError{Number: mysql_driver.ER_QUERY_INTERRUPTED}
+	for _, tc := range []struct {
+		name     string
+		firstErr error
+		rowErr   error
+		wantErr  error
+	}{
+		{name: "retry interrupted query", firstErr: interrupted},
+		{name: "retry quota error", firstErr: &mysql.MySQLError{Number: mysql_driver.ER_USER_LIMIT_REACHED}},
+		{name: "retry non-MySQL error", firstErr: xerrors.New("temporary error")},
+		{name: "deadline during backoff", firstErr: interrupted, wantErr: context.DeadlineExceeded},
+		{name: "bad connection", firstErr: driver.ErrBadConn, wantErr: driver.ErrBadConn},
+		{name: "invalid connection", firstErr: mysql.ErrInvalidConn, wantErr: mysql.ErrInvalidConn},
+		{name: "return row error without retry", rowErr: interrupted, wantErr: interrupted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				db, mock, err := sqlmock.New()
+				require.NoError(t, err)
+				defer db.Close()
+				db.SetMaxOpenConns(1)
+				mock.ExpectBegin()
+				tx, err := db.Begin()
+				require.NoError(t, err)
+				defer func() { _ = tx.Rollback() }()
+
+				if tc.firstErr != nil {
+					mock.ExpectQuery("SHOW VARIABLES").WillReturnError(tc.firstErr)
+				}
+				if tc.wantErr == nil || tc.rowErr != nil {
+					rows := sqlmock.NewRows([]string{"Variable_name", "Value"}).AddRow("version", "8.4.0")
+					if tc.rowErr != nil {
+						rows.RowError(0, tc.rowErr)
+					}
+					mock.ExpectQuery("SHOW VARIABLES").WillReturnRows(rows).RowsWillBeClosed()
+				}
+				mock.ExpectRollback()
+
+				ctx := t.Context()
+				const deadline = 100 * time.Millisecond
+				if tc.wantErr != nil {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(ctx, deadline)
+					defer cancel()
+				}
+				start := time.Now()
+				flavor, version, err := readMySQLVersion(ctx, tx)
+				require.ErrorIs(t, err, tc.wantErr)
+				switch tc.wantErr {
+				case nil:
+					require.Equal(t, mysql_driver.MySQLFlavor, flavor)
+					require.Equal(t, "8.4.0", version)
+					require.Positive(t, time.Since(start))
+				case context.DeadlineExceeded:
+					require.Equal(t, deadline, time.Since(start))
+				default:
+					require.Zero(t, time.Since(start))
+				}
+				require.NoError(t, tx.Rollback())
+				require.NoError(t, mock.ExpectationsWereMet())
+			})
+		})
+	}
+}
+
+func TestCheckMySQLVersionRetriesThroughPool(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer db.Close()
+		// Keep sqlmock registered while database/sql discards bad connections.
+		conn, err := db.Conn(t.Context())
+		require.NoError(t, err)
+		defer conn.Close()
+		// Exhaust database/sql's internal attempts so ErrBadConn reaches our retry loop.
+		for i := 0; i < 3; i++ {
+			mock.ExpectQuery("SHOW VARIABLES").WillReturnError(driver.ErrBadConn)
+			mock.ExpectClose()
+		}
+		mock.ExpectQuery("SHOW VARIABLES").WillReturnError(xerrors.New("temporary error"))
+		rows := sqlmock.NewRows([]string{"Variable_name", "Value"}).AddRow("version", "10.11-MariaDB")
+		mock.ExpectQuery("SHOW VARIABLES").WillReturnRows(rows).RowsWillBeClosed()
+		flavor, version, err := CheckMySQLVersion(&Storage{DB: db})
+		require.NoError(t, err)
+		require.Equal(t, mysql_driver.MariaDBFlavor, flavor)
+		require.Equal(t, "10.11-mariadb", version)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
 }

@@ -19,7 +19,7 @@ import (
 func RemoveTracker(src *MysqlSource, id string, cp coordinator.Coordinator, registry core_metrics.Registry) error {
 	tracker, err := NewTracker(src, id, cp)
 	if err != nil {
-		return err
+		return xerrors.Errorf("failed to create MySQL binlog tracker: %w", err)
 	}
 
 	storage, err := NewStorage(src.ToStorageParams(), registry)
@@ -28,29 +28,11 @@ func RemoveTracker(src *MysqlSource, id string, cp coordinator.Coordinator, regi
 	}
 	defer func() { _ = storage.DB.Close() }()
 
-	flavor, _, err := CheckMySQLVersion(storage)
+	checkpoint, err := detectCheckpoint(storage, tracker)
 	if err != nil {
-		return xerrors.Errorf("unable to check MySQL version: %w", err)
+		return xerrors.Errorf("failed to detect binlog checkpoint type: %w", err)
 	}
-
-	enabled, err := IsGtidModeEnabled(storage, flavor)
-	if err != nil {
-		return xerrors.Errorf("Unable to check gtid mode: %w", err)
-	}
-	if enabled {
-		gtid, _ := tracker.GetGtidset()
-		logger.Log.Infof("Last gtid: %v", gtid)
-		if err := tracker.RemoveGtidset(); err != nil {
-			return xerrors.Errorf("unable to remove gtidset tracker: %w", err)
-		}
-	} else {
-		file, pos, _ := tracker.Get()
-		logger.Log.Infof("Last binlog position: %v:%v", file, pos)
-		if err := tracker.Remove(); err != nil {
-			return xerrors.Errorf("unable to remove binlog tracker: %w", err)
-		}
-	}
-	return nil
+	return checkpoint.remove()
 }
 
 type mysqlSchemaLoadRequest struct {

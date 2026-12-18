@@ -286,56 +286,23 @@ func (p *publisher) Run(sink abstract.AsyncSink) error {
 	}
 	p.handler.sink = sink
 
-	if p.gtidReplication {
-		gtid, err := p.tracker.GetGtidset()
-		if err != nil || gtid == nil {
-			return xerrors.Errorf("Cannot get gtidset: %w", err)
+	checkpoint := checkpointFor(p.tracker, p.canal.cfg.Flavor, p.gtidReplication)
+	start, err := checkpoint.readStart()
+	if err != nil {
+		return err
+	}
+	if err := start(p.canal); err != nil {
+		var mErr *mysql_driver.MyError
+		if xerrors.As(util.Unwrap(err), &mErr) && mErr.Code == mysql_driver.ER_MASTER_FATAL_ERROR_READING_BINLOG {
+			p.logger.Error("fatal canal error", log.Error(mErr))
+			return coded.Errorf(error_codes.MySQLBinlogFirstFileMissing, "fatal canal error (binlog): %w", abstract.NewFatalError(err))
 		}
-
-		p.logger.Infof("Init reader from gtidset: %v", gtid)
-		if err := p.canal.StartFromGTID(gtid); err != nil {
-			cErr := util.Unwrap(err)
-			var mErr *mysql_driver.MyError
-			if xerrors.As(cErr, &mErr) {
-				if mErr.Code == mysql_driver.ER_MASTER_FATAL_ERROR_READING_BINLOG {
-					p.logger.Error("fatal canal error", log.Error(mErr))
-					return coded.Errorf(error_codes.MySQLBinlogFirstFileMissing, "fatal canal error (binlog): %w", abstract.NewFatalError(err))
-				}
-			}
-			p.logger.Error("canal run failed", log.Error(err))
-			return xerrors.Errorf("failed to run canal: %w", err)
+		if !p.gtidReplication && p.stopped {
+			p.logger.Info("publisher was stopped, exiting...")
+			return nil
 		}
-	} else {
-		name, pos, err := p.tracker.Get()
-		if err != nil {
-			return xerrors.Errorf("failed to get binlog tracker: %w", err)
-		}
-		if name == "" && pos == 0 {
-			p.logger.Errorf("Mysql tracker has no binlog position for server_id: %v:%v", p.storage.ConnectionParams.Host, p.config.ServerID)
-			return xerrors.Errorf("MySQL tracker has no binlog position: %w", abstract.NewFatalError(xerrors.New("Binlog position not found in binlog tracker")))
-		}
-
-		p.logger.Infof("Init reader from filename %v:%v", name, pos)
-		if err := p.canal.RunFrom(mysql_driver.Position{
-			Name: name,
-			Pos:  pos,
-		}); err != nil {
-			cErr := util.Unwrap(err)
-			var mErr *mysql_driver.MyError
-			if xerrors.As(cErr, &mErr) {
-				if mErr.Code == mysql_driver.ER_MASTER_FATAL_ERROR_READING_BINLOG {
-					p.logger.Error("fatal canal error", log.Error(mErr))
-					return coded.Errorf(error_codes.MySQLBinlogFirstFileMissing, "fatal canal error (binlog): %w", abstract.NewFatalError(err))
-				}
-			}
-			if p.stopped {
-				p.logger.Info("publisher was stopped, exiting...")
-				return nil
-			}
-			p.logger.Warn("unable to start canal from position", log.Error(err))
-			p.logger.Error("canal run failed", log.Error(err))
-			return xerrors.Errorf("failed to run canal: %w", err)
-		}
+		p.logger.Error("canal run failed", log.Error(err))
+		return xerrors.Errorf("failed to run canal: %w", err)
 	}
 	if p.flusherErr != nil {
 		return xerrors.Errorf("flusher error: %w", p.flusherErr)

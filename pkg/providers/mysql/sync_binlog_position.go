@@ -2,8 +2,8 @@ package mysql
 
 import (
 	"context"
+	"database/sql"
 
-	mysql_driver "github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/transferia/transferia/internal/logger"
 	core_metrics "github.com/transferia/transferia/library/go/core/metrics"
 	"github.com/transferia/transferia/library/go/core/xerrors"
@@ -17,19 +17,56 @@ func GetLogFilePosition(storage *Storage) (string, uint64, string, error) {
 		return "", 0, "", xerrors.Errorf("Can't get table read transaction: %w", err)
 	}
 	defer rollbacks.Do()
-
-	file, pos, err := storage.getBinlogPosition(ctx, tx)
+	coords, err := readBinlogCoordinates(ctx, tx, storage.ConnectionParams)
 	if err != nil {
-		return "", 0, "", xerrors.Errorf("unable to get binlog position: %w", err)
+		return "", 0, "", err
 	}
+	return coords.file, coords.pos, coords.gtid, nil
+}
 
-	gtid, err := storage.getGtid(ctx, tx)
+type binlogCoordinates struct {
+	file   string
+	pos    uint64
+	gtid   string
+	flavor string
+}
+
+// DBLog holds metadata locks in the transaction that captured the schema.
+// Even the version query must use that session: the transaction may already
+// own the only connection in the pool.
+func readBinlogCoordinates(ctx context.Context, tx Queryable, params *ConnectionParams) (*binlogCoordinates, error) {
+	flavor, version, err := readMySQLVersion(ctx, tx)
 	if err != nil {
-		return "", 0, "", xerrors.Errorf("unable to get gtid: %w", err)
+		return nil, xerrors.Errorf("unable to check MySQL version: %w", err)
 	}
+	file, pos, err := readBinlogPosition(ctx, tx, version, params)
+	if err != nil {
+		return nil, xerrors.Errorf("unable to get binlog position: %w", err)
+	}
+	gtid, err := readGTID(ctx, tx, flavor)
+	if err != nil {
+		return nil, xerrors.Errorf("unable to get gtid: %w", err)
+	}
+	return &binlogCoordinates{file: file, pos: pos, gtid: gtid, flavor: flavor}, nil
+}
 
-	logger.Log.Infof("Last binlog position: %v:%v", file, pos)
-	return file, pos, gtid, nil
+// SyncBinlogPositionInTx lets DBLog save its starting position while tx still
+// holds the metadata locks protecting the captured schema. It uses tx for all
+// MySQL reads, including GTID mode, so it never waits for a second connection.
+// The caller owns tx. Rolling it back does not undo the tracker write.
+func SyncBinlogPositionInTx(ctx context.Context, tx *sql.Tx, tracker *Tracker) error {
+	coords, err := readBinlogCoordinates(ctx, tx, nil)
+	if err != nil {
+		return xerrors.Errorf("failed to get log file position: %w", err)
+	}
+	enabled, err := isGtidModeEnabled(ctx, tx, coords.flavor)
+	if err != nil {
+		return xerrors.Errorf("failed to check GTID mode: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return xerrors.Errorf("cannot save starting binlog position: %w", err)
+	}
+	return checkpointFor(tracker, coords.flavor, enabled).saveInitial(coords.file, coords.pos, coords.gtid)
 }
 
 func SyncBinlogPosition(src *MysqlSource, id string, cp coordinator.Coordinator, registry core_metrics.Registry) error {
@@ -50,32 +87,9 @@ func SyncBinlogPosition(src *MysqlSource, id string, cp coordinator.Coordinator,
 		return xerrors.Errorf("failed to get log file position: %w", err)
 	}
 
-	flavor, _, err := CheckMySQLVersion(storage)
+	checkpoint, err := detectCheckpoint(storage, tracker)
 	if err != nil {
-		return xerrors.Errorf("unable to check MySQL version: %w", err)
+		return xerrors.Errorf("failed to detect binlog checkpoint type: %w", err)
 	}
-
-	gtidModeEnabled, err := IsGtidModeEnabled(storage, flavor)
-	if err != nil {
-		return xerrors.Errorf("Unable to check gtid mode: %w", err)
-	}
-
-	if gtidModeEnabled {
-		logger.Log.Infof("GTID mode is ON, trying to parse gtid: [%s]", gtid)
-
-		gtidSet, err := mysql_driver.ParseGTIDSet(flavor, gtid)
-		if err != nil {
-			return xerrors.Errorf("failed to parse gtidset: %w", err)
-		}
-		logger.Log.Infof("Store GTID: %v", gtidSet.String())
-		if err := tracker.StoreGtidset(gtidSet); err != nil {
-			return xerrors.Errorf("failed to save GTIDSet in the tracker: %w", err)
-		}
-	} else {
-		if err := tracker.Store(file, pos); err != nil {
-			return xerrors.Errorf("failed to save binlog position in the tracker: %w", err)
-		}
-	}
-
-	return nil
+	return checkpoint.saveInitial(file, pos, gtid)
 }
