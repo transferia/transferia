@@ -17,7 +17,7 @@
 |Float64|double|
 |FixedString<br/>String|string|
 |Enum16<br/>Enum8<br/>IPv4<br/>IPv6|utf8|
-|—|boolean|
+|Bool|boolean|
 |Date|date|
 |DateTime|datetime|
 |DateTime64|timestamp|

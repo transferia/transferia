@@ -25,7 +25,7 @@ func init() {
 		ytschema.TypeFloat64:   {"Float64"},
 		ytschema.TypeBytes:     {"FixedString", "String"},
 		ytschema.TypeString:    {"IPv4", "IPv6", "Enum8", "Enum16"},
-		ytschema.TypeBoolean:   {},
+		ytschema.TypeBoolean:   {"Bool"},
 		ytschema.TypeAny:       {typesystem.RestPlaceholder},
 		ytschema.TypeDate:      {"Date"},
 		ytschema.TypeDatetime:  {"DateTime"},
