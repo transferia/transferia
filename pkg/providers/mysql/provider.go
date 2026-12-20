@@ -133,6 +133,43 @@ func (p *Provider) ListTables(ctx context.Context) (abstract.TableMap, error) {
 	return storage.tableList(ctx, nil)
 }
 
+var _ providers.ReplicationTableLister = (*Provider)(nil)
+
+func (p *Provider) NewReplicationTableLister() (providers.TableListFunc, error) {
+	src, ok := p.transfer.Src.(*MysqlSource)
+	if !ok {
+		return nil, xerrors.Errorf("unexpected source type: %T", p.transfer.Src)
+	}
+	filter, err := abstract.BuildIncludeableFromObjects(p.transfer.DataObjects.GetIncludeObjects(), ProviderType)
+	if err != nil {
+		return nil, xerrors.Errorf("invalid MySQL table filter: %w", err)
+	}
+	cfg := *src
+	return func(ctx context.Context) (abstract.TableMap, error) {
+		params, err := NewConnectionParams(cfg.ToStorageParams())
+		if err != nil {
+			return nil, xerrors.Errorf("unable to get MySQL connection params: %w", err)
+		}
+		db, err := ConnectContext(ctx, params, nil)
+		if err != nil {
+			return nil, xerrors.Errorf("unable to connect to MySQL: %w", err)
+		}
+		defer db.Close()
+
+		schemas, err := LoadSchema(ctx, db, cfg.UseFakePrimaryKey, false, cfg.Database)
+		if err != nil {
+			return nil, xerrors.Errorf("unable to load MySQL schemas: %w", err)
+		}
+		tables := make(abstract.TableMap)
+		for id, schema := range schemas {
+			if !isSystemTable(id.Name) && filter.Include(id) && cfg.Include(id) {
+				tables[id] = abstract.TableInfo{Schema: schema, EtaRow: 0, IsView: false}
+			}
+		}
+		return tables, nil
+	}, nil
+}
+
 func (p *Provider) Source(attemptMetrics *stats.ReplicationAttemptMetrics) (abstract.Source, error) {
 	var res abstract.Source
 	src, err := p.prepareReadSource()

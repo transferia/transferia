@@ -20,6 +20,7 @@ import (
 	"github.com/transferia/transferia/pkg/runtime/shared"
 	"github.com/transferia/transferia/pkg/stats"
 	blockagemetrics "github.com/transferia/transferia/pkg/stats/replication_blocked_since"
+	"github.com/transferia/transferia/pkg/worker/tasks"
 	"go.ytsaurus.tech/library/go/core/log"
 )
 
@@ -102,6 +103,10 @@ func runReplication(ctx context.Context, cp coordinator.Coordinator, transfer *m
 		log.Object("transfer", transfer),
 	)
 	transfer.LogTrasformersChain(logger.Log)
+
+	schemaCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	tasks.LogReplicationSchemas(schemaCtx, transfer, lgr)
 
 	var previousAttemptErr error = nil
 	retryCount := int64(1)

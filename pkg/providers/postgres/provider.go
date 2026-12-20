@@ -457,14 +457,37 @@ func (p *Provider) ListTables(ctx context.Context) (abstract.TableMap, error) {
 	if err != nil {
 		return nil, xerrors.Errorf("error getting src storage params from transfer: %w", err)
 	}
-	params := src.ToStorageParams(p.transfer)
+	return p.listTables(ctx, src.ToStorageParams(p.transfer), src.IsHomo)
+}
+
+var _ providers.ReplicationTableLister = (*Provider)(nil)
+
+func (p *Provider) NewReplicationTableLister() (providers.TableListFunc, error) {
+	src, err := p.srcParamsFromTransfer()
+	if err != nil {
+		return nil, xerrors.Errorf("error getting replication source: %w", err)
+	}
+	filter, err := abstract.BuildIncludeableFromObjects(p.transfer.DataObjects.GetIncludeObjects(), ProviderType)
+	if err != nil {
+		return nil, xerrors.Errorf("invalid PostgreSQL table filter: %w", err)
+	}
+	params := src.ToStorageParams(nil)
+	params.TableFilter = abstract.IncludeableFunc(func(id abstract.TableID) bool {
+		return !(id.Namespace == src.KeeperSchema && id.IsSystemTable()) && filter.Include(id) && src.Include(id)
+	})
+	return func(ctx context.Context) (abstract.TableMap, error) {
+		return p.listTables(ctx, params, src.IsHomo)
+	}, nil
+}
+
+func (p *Provider) listTables(ctx context.Context, params *PgStorageParams, homo bool) (abstract.TableMap, error) {
 	params.PreferReplica = false // the replica lookup is not bound to ctx
 	storage, err := newStorage(ctx, params, WithMetrics(p.registry))
 	if err != nil {
 		return nil, xerrors.Errorf("failed to create a PostgreSQL storage: %w", err)
 	}
 	defer storage.Close()
-	storage.IsHomo = src.IsHomo
+	storage.IsHomo = homo
 	return storage.tableList(ctx, nil, true)
 }
 

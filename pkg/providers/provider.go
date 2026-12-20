@@ -32,6 +32,15 @@ type TableLister interface {
 	ListTables(ctx context.Context) (abstract.TableMap, error)
 }
 
+type TableListFunc func(context.Context) (abstract.TableMap, error)
+
+// ReplicationTableLister captures the source settings before the reader starts.
+// The returned function can run concurrently with replication.
+type ReplicationTableLister interface {
+	Provider
+	NewReplicationTableLister() (TableListFunc, error)
+}
+
 // Replication add to provider `abstract.Source` factory to provider.
 // this means that provider can do data replication
 type Replication interface {

@@ -2,6 +2,7 @@ package ydb
 
 import (
 	"context"
+	"strings"
 
 	core_metrics "github.com/transferia/transferia/library/go/core/metrics"
 	"github.com/transferia/transferia/library/go/core/xerrors"
@@ -57,6 +58,38 @@ func (p *Provider) Storage() (abstract.Storage, error) {
 	}
 	p.fillIncludedTables(src)
 	return NewStorage(src.ToStorageParams(), p.registry)
+}
+
+var _ providers.ReplicationTableLister = (*Provider)(nil)
+
+func (p *Provider) NewReplicationTableLister() (providers.TableListFunc, error) {
+	src, ok := p.transfer.Src.(*YdbSource)
+	if !ok {
+		return nil, xerrors.Errorf("unexpected source type: %T", p.transfer.Src)
+	}
+	cfg := *src
+	p.fillIncludedTables(&cfg)
+	return func(ctx context.Context) (abstract.TableMap, error) {
+		if len(cfg.Tables) == 0 {
+			return nil, nil
+		}
+		db, err := newYDBSourceDriver(ctx, &cfg)
+		if err != nil {
+			return nil, xerrors.Errorf("unable to create YDB client: %w", err)
+		}
+		defer func() { _ = db.Close(context.Background()) }()
+
+		tables := make(abstract.TableMap, len(cfg.Tables))
+		for _, name := range cfg.Tables {
+			id := abstract.TableID{Namespace: "", Name: strings.TrimLeft(name, "/")}
+			schema, err := tableSchema(ctx, db, cfg.Database, id)
+			if err != nil {
+				return nil, xerrors.Errorf("unable to get schema for %s: %w", name, err)
+			}
+			tables[id] = abstract.TableInfo{Schema: schema, EtaRow: 0, IsView: false}
+		}
+		return tables, nil
+	}, nil
 }
 
 func (p *Provider) fillIncludedTables(src *YdbSource) {

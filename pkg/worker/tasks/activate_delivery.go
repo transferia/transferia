@@ -2,7 +2,6 @@ package tasks
 
 import (
 	"context"
-	"encoding/json"
 
 	"github.com/transferia/transferia/internal/logger"
 	core_metrics "github.com/transferia/transferia/library/go/core/metrics"
@@ -188,9 +187,6 @@ func ListSourceTables(srcStorage abstract.Storage, transfer *model.Transfer) (ab
 		model.ExcludeViews(result)
 	}
 
-	for tableID, tableInfo := range result {
-		jsonSchema, _ := json.Marshal(tableInfo.Schema.Columns())
-		logger.Log.Info("got table schema", log.String("table", tableID.Fqtn()), log.ByteString("table_schema", jsonSchema))
-	}
+	logTableSchemas(logger.Log, result)
 	return result, nil
 }
