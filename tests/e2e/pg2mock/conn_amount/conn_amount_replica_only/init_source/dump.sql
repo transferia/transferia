@@ -1,4 +1,5 @@
 create user conn_test WITH REPLICATION LOGIN ENCRYPTED password 'aA_12345' connection limit 5;
+create user pool_test password 'aA_12345' connection limit 1;
 create user writer password 'aA_12345';
 
 

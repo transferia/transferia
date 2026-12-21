@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"net"
 	"strconv"
 	"time"
@@ -545,22 +546,43 @@ func NewPgConnPoolConfig(ctx context.Context, poolConfig *pgxpool.Config) (*pgxp
 		}
 		return nil, xerrors.Errorf("failed to connect to a PostgreSQL instance: %w", pgerrors.Wrap(err))
 	}
-	defer func() {
-		closeCtx, cancel := context.WithTimeout(context.Background(), 1*time.Minute)
-		defer cancel()
-		if err := pgxConn.Close(closeCtx); err != nil {
-			logger.Log.Error("Failed to close connection used to obtain timeout", log.Error(err))
-		}
-	}()
 	statementTimeout, err := pgStatementTimeout(basicCtx, pgxConn)
+	cancel()
+
+	// The role may have only one free connection slot.
+	closeCtx, cancelClose := context.WithTimeout(context.Background(), time.Minute)
+	if closeErr := pgxConn.Close(closeCtx); closeErr != nil {
+		logger.Log.Error("Failed to close connection used to obtain timeout", log.Error(closeErr))
+	}
+	cancelClose()
 	if err != nil {
 		return nil, xerrors.Errorf("failed to get statement timeout from a PostgreSQL instance: %w", pgerrors.Wrap(err))
 	}
-	cancel()
 
-	goodTimeoutCtx, cancel := context.WithTimeout(ctx, 5*statementTimeout)
-	defer cancel()
-	result, err := pgxpool.ConnectConfig(goodTimeoutCtx, poolConfig)
+	return connectPoolWithRetry(ctx, poolConfig, 5*statementTimeout)
+}
+
+func connectPoolWithRetry(
+	ctx context.Context, poolConfig *pgxpool.Config, attemptTimeout time.Duration,
+) (*pgxpool.Pool, error) {
+	// The server may still count the probe after the client has closed its socket.
+	retries := backoff.WithMaxRetries(backoff.NewConstantBackOff(100*time.Millisecond), 2)
+	var lastLimitErr error
+	result, err := backoff.RetryWithData(func() (*pgxpool.Pool, error) {
+		attemptCtx, cancel := context.WithTimeout(ctx, attemptTimeout)
+		defer cancel()
+
+		pool, err := pgxpool.ConnectConfig(attemptCtx, poolConfig)
+		if pgerrors.IsPgError(err, pgerrors.ErrcTooManyConnections) {
+			lastLimitErr = err
+		} else if err != nil {
+			err = backoff.Permanent(err)
+		}
+		return pool, err
+	}, backoff.WithContext(retries, ctx))
+	if err == context.DeadlineExceeded && lastLimitErr != nil {
+		err = errors.Join(lastLimitErr, err)
+	}
 	if err != nil {
 		if util.ContainsAnySubstrings(err.Error(), "certificate verify failed", "SSL error: certificate verify failed") {
 			return nil, coded.Errorf(error_codes.PostgresSSLVerifyFailed, "failed to connect to a PostgreSQL instance: %w", err)

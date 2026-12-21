@@ -6,9 +6,13 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/jackc/pgconn"
+	"github.com/jackc/pgx/v4"
 	"github.com/jackc/pgx/v4/pgxpool"
 	"github.com/stretchr/testify/require"
 	"github.com/transferia/transferia/internal/logger"
@@ -634,4 +638,41 @@ func TestNewPgConnPoolConfig_DNSError(t *testing.T) {
 
 	// Check that the error message contains the original DNS error
 	require.Contains(t, err.Error(), "failed to connect to a PostgreSQL instance")
+}
+
+func TestConnectPoolRetryDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		callerTimeout  time.Duration
+		attemptTimeout time.Duration
+		wantAttempts   int32
+	}{
+		{"during backoff", 50 * time.Millisecond, time.Second, 1},
+		{"during retry", 150 * time.Millisecond, time.Second, 2},
+		{"short attempt timeout", time.Second, 50 * time.Millisecond, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				cfg, err := pgxpool.ParseConfig("host=localhost")
+				require.NoError(t, err)
+				limitErr := &pgconn.PgError{Severity: "FATAL", Code: "53300"}
+				var attempts atomic.Int32
+				cfg.BeforeConnect = func(context.Context, *pgx.ConnConfig) error {
+					if attempts.Add(1) == 1 {
+						return limitErr
+					}
+					time.Sleep(200 * time.Millisecond)
+					return xerrors.New("slow connection")
+				}
+
+				ctx, cancel := context.WithTimeout(t.Context(), tc.callerTimeout)
+				defer cancel()
+				_, err = connectPoolWithRetry(ctx, cfg, tc.attemptTimeout)
+				require.Equal(t, tc.wantAttempts, attempts.Load())
+				require.ErrorIs(t, err, limitErr)
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				require.True(t, codes.PostgresTooManyConnections.Contains(err))
+			})
+		})
+	}
 }
