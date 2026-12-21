@@ -275,25 +275,25 @@ func TestPartitionSourcesShareBrokerProbe(t *testing.T) {
 	}
 	first := start(0)
 	start(1)
-	timestamps := func() map[string]float64 {
-		result := make(map[string]float64)
+	timestamps := func() []float64 {
+		var result []float64
 		metrics, err := registry.Gather()
 		if err != nil {
-			return result
+			return nil
 		}
 		for _, metric := range metrics.List() {
-			if metric.Name() == "replication.source_checked_at" && metric.Labels()["topic"] == topic {
-				result[metric.Labels()["partition"]] = metric.Value().(float64)
+			if metric.Name() == "replication.source_checked_at" {
+				result = append(result, metric.Value().(float64))
 			}
 		}
 		return result
 	}
 	require.Eventually(t, func() bool {
 		values := timestamps()
-		return values["0"] > 0 && values["1"] > 0
+		return len(values) == 1 && values[0] > 0
 	}, sourcecheck.ProbeInterval+15*time.Second, 100*time.Millisecond)
 	first.Stop()
 	values := timestamps()
-	require.NotContains(t, values, "0")
-	require.Positive(t, values["1"])
+	require.Len(t, values, 1)
+	require.Positive(t, values[0])
 }

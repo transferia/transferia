@@ -6,7 +6,6 @@ import (
 
 	core_metrics "github.com/transferia/transferia/library/go/core/metrics"
 	"github.com/transferia/transferia/pkg/abstract"
-	"github.com/transferia/transferia/pkg/config/env"
 	sourcecheck "github.com/transferia/transferia/pkg/stats/replication_source_checked_at"
 )
 
@@ -34,16 +33,6 @@ type SourceStats struct {
 	tableStat     map[string]*TableStat
 
 	sourceChecksMetrics *sourcecheck.Checks
-}
-
-func (s *SourceStats) enableSourceChecks(tags map[string]string) {
-	if env.In(env.EnvironmentInternal) {
-		registry := s.registry
-		if len(tags) > 0 {
-			registry = registry.WithTags(tags)
-		}
-		s.sourceChecksMetrics = sourcecheck.New(registry)
-	}
 }
 
 func (s *SourceStats) SourceChecks() *sourcecheck.Checks {
@@ -79,9 +68,9 @@ func (s *SourceStats) WithTags(tags map[string]string) *SourceStats {
 	return s.attempt.BuildSourceStats(s.registry.WithTags(tags))
 }
 
-// WithSourceCheckTags creates independent checks for a child reader that shares the source counters.
-func (s *SourceStats) WithSourceCheckTags(tags map[string]string) *SourceStats {
-	return s.attempt.BuildSourceStatsWithCheckTags(s.registry, tags)
+// NewReaderStats creates independent checks for a child reader that shares the source counters.
+func (s *SourceStats) NewReaderStats() *SourceStats {
+	return s.attempt.BuildSourceStats(s.registry)
 }
 
 // RegisteredSourceStats pairs source metrics with the pending reader

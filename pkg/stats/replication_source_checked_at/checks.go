@@ -25,8 +25,7 @@ var unpartitionedSource Partition
 type Check struct {
 	owner              *Checks
 	key                Partition
-	gauge              coremetrics.Gauge
-	vector             coremetrics.GaugeVec
+	meter              *Meter
 	assignedAt         time.Time
 	lastResponseAt     time.Time
 	nextProbe          time.Time
@@ -35,6 +34,7 @@ type Check struct {
 
 // Checks owns the active metric rows for one reader.
 type Checks struct {
+	meter       *Meter
 	registry    coremetrics.Registry
 	mu          sync.Mutex
 	readers     map[Partition]*Check
@@ -46,8 +46,15 @@ type Checks struct {
 	probeNewAssignments func()
 }
 
+// New exports individual partitions for a standalone reader. Replication
+// attempts share a Meter across all their readers instead.
 func New(registry coremetrics.Registry) *Checks {
+	return newChecks(registry, nil)
+}
+
+func newChecks(registry coremetrics.Registry, meter *Meter) *Checks {
 	return &Checks{
+		meter:       meter,
 		registry:    registry,
 		mu:          sync.Mutex{},
 		readers:     make(map[Partition]*Check),
@@ -63,6 +70,9 @@ func New(registry coremetrics.Registry) *Checks {
 func (s *Checks) WithTags(tags map[string]string) *Checks {
 	if s == nil {
 		return nil
+	}
+	if s.meter != nil {
+		return s.meter.NewChecks()
 	}
 	return New(s.registry.WithTags(tags))
 }
@@ -97,26 +107,29 @@ func (s *Checks) register(key Partition) *Check {
 	if s.readers == nil {
 		return nil
 	}
-	registry := s.registry
-	if key != unpartitionedSource {
-		tags := map[string]string{"topic": key.Topic, "partition": key.Partition}
-		if key.Database != "" {
-			tags["database"] = key.Database
+	meter := s.meter
+	if meter == nil {
+		registry := s.registry
+		if key != unpartitionedSource {
+			tags := map[string]string{"topic": key.Topic, "partition": key.Partition}
+			if key.Database != "" {
+				tags["database"] = key.Database
+			}
+			registry = registry.WithTags(tags)
 		}
-		registry = registry.WithTags(tags)
+		// A standalone meter has only one assignment.
+		meter = newMeter(registry.GaugeVec(checkedAtName, nil), nil)
 	}
-	vector := registry.GaugeVec(checkedAtName, nil)
 	sourceCheckMetrics := &Check{
 		owner:              s,
 		key:                key,
-		gauge:              vector.With(nil),
-		vector:             vector,
+		meter:              meter,
 		assignedAt:         time.Now(),
 		lastResponseAt:     time.Time{},
 		nextProbe:          time.Time{},
 		stopPartitionWatch: nil,
 	}
-	sourceCheckMetrics.gauge.Set(0)
+	meter.update(unassigned, 0)
 	s.readers[key] = sourceCheckMetrics
 	s.nextScan = time.Time{}
 	return sourceCheckMetrics
@@ -127,7 +140,7 @@ func (s *Checks) remove(key Partition) {
 		if row.stopPartitionWatch != nil {
 			row.stopPartitionWatch()
 		}
-		row.vector.Reset()
+		row.meter.update(responseSecond(row.lastResponseAt), unassigned)
 		delete(s.readers, key)
 	}
 }
@@ -209,8 +222,8 @@ func (row *Check) recordResponse(at time.Time) {
 	if !at.After(row.lastResponseAt) {
 		return
 	}
+	row.meter.update(responseSecond(row.lastResponseAt), at.Unix())
 	row.lastResponseAt = at
-	row.gauge.Set(float64(at.Unix()))
 	row.nextProbe = at.Add(ProbeInterval)
 	if row.nextProbe.Before(row.owner.nextScan) {
 		row.owner.nextScan = row.nextProbe

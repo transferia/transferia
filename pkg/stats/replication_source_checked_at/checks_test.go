@@ -2,6 +2,7 @@ package sourcecheck
 
 import (
 	"context"
+	"strconv"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -113,6 +114,54 @@ func TestCheckPartitionContextReassignment(t *testing.T) {
 	require.False(t, current.nextProbe.IsZero())
 	cancelNew()
 	require.Eventually(t, func() bool { return sourceChecksMetrics.Partition(key) == nil }, time.Second, time.Millisecond)
+}
+
+func TestWorkerMeterReportsOldestAndFirstResponseSeparately(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		registry := solomon.NewRegistry(nil)
+		meter := NewMeter(registry)
+		first, second := meter.NewChecks(), meter.NewChecks()
+		snapshot := func() map[string]float64 {
+			values, err := registry.Gather()
+			require.NoError(t, err)
+			got := make(map[string]float64)
+			for _, m := range values.List() {
+				require.Equal(t, checkedAtName, m.Name())
+				got[m.Labels()["unconfirmed"]] = m.Value().(float64)
+			}
+			require.Len(t, values.List(), len(got))
+			return got
+		}
+
+		key := Partition{Topic: "orders", Partition: "1"}
+		old := first.RegisterPartition(key)
+		fresh := second.RegisterPartition(key)
+		require.Equal(t, map[string]float64{"0": 0}, snapshot())
+		old.RecordResponse()
+		start := float64(time.Now().Unix())
+		require.Equal(t, map[string]float64{"0": start, "1": 0}, snapshot())
+		time.Sleep(time.Minute)
+		fresh.RecordResponse()
+		for i := 0; i < 200; i++ {
+			second.RegisterPartition(Partition{Topic: "payments", Partition: strconv.Itoa(i)}).RecordResponse()
+		}
+		require.Equal(t, map[string]float64{"0": start}, snapshot())
+		replacement := first.ReplacePartition(key)
+		old.RecordResponse()
+		old.Close()
+		require.Equal(t, map[string]float64{"0": start + 60, "1": 0}, snapshot())
+		time.Sleep(time.Minute)
+		replacement.RecordResponse()
+		require.Equal(t, map[string]float64{"0": start + 60}, snapshot())
+		second.Close()
+		require.Equal(t, map[string]float64{"0": start + 120}, snapshot())
+		first.Close()
+		require.Empty(t, snapshot())
+		late := meter.NewChecks().RegisterSource()
+		meter.Close()
+		late.RecordResponse()
+		require.Empty(t, snapshot())
+	})
 }
 
 func TestSharedProbeResponseKeepsSourceTimeAndAssignment(t *testing.T) {

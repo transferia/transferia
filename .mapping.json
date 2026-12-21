@@ -2678,6 +2678,7 @@
   "pkg/stats/replication_source_checked_at/README.md":"transfer_manager/go/pkg/stats/replication_source_checked_at/README.md",
   "pkg/stats/replication_source_checked_at/checks.go":"transfer_manager/go/pkg/stats/replication_source_checked_at/checks.go",
   "pkg/stats/replication_source_checked_at/checks_test.go":"transfer_manager/go/pkg/stats/replication_source_checked_at/checks_test.go",
+  "pkg/stats/replication_source_checked_at/meter.go":"transfer_manager/go/pkg/stats/replication_source_checked_at/meter.go",
   "pkg/stats/replication_source_checked_at/transport.go":"transfer_manager/go/pkg/stats/replication_source_checked_at/transport.go",
   "pkg/stats/repository.go":"transfer_manager/go/pkg/stats/repository.go",
   "pkg/stats/server.go":"transfer_manager/go/pkg/stats/server.go",

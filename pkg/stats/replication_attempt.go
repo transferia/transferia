@@ -2,37 +2,45 @@ package stats
 
 import (
 	"github.com/transferia/transferia/library/go/core/metrics"
+	"github.com/transferia/transferia/pkg/config/env"
 	pendingmetrics "github.com/transferia/transferia/pkg/stats/replication_pending"
+	sourcecheck "github.com/transferia/transferia/pkg/stats/replication_source_checked_at"
 )
 
 // ReplicationAttemptMetrics shares instrumentation across the sources and sinks of one attempt.
 type ReplicationAttemptMetrics struct {
 	onSuccessfulDataPush func()
 	pending              *pendingmetrics.PendingMeter
+	sourceChecks         *sourcecheck.Meter
 }
 
 func NewReplicationAttemptMetrics(registry metrics.Registry) *ReplicationAttemptMetrics {
+	var sourceChecks *sourcecheck.Meter
+	if env.In(env.EnvironmentInternal) {
+		sourceChecks = sourcecheck.NewMeter(registry)
+	}
 	return &ReplicationAttemptMetrics{
+		sourceChecks:         sourceChecks,
 		onSuccessfulDataPush: nil,
 		pending:              pendingmetrics.NewPendingMeter(registry),
 	}
 }
 
 func (m *ReplicationAttemptMetrics) BuildSourceStats(registry metrics.Registry) *SourceStats {
-	return m.BuildSourceStatsWithCheckTags(registry, nil)
-}
-
-func (m *ReplicationAttemptMetrics) BuildSourceStatsWithCheckTags(registry metrics.Registry, checkTags map[string]string) *SourceStats {
 	sourceStats := NewSourceStats(registry)
 	sourceStats.attempt = m
 	if m != nil {
-		sourceStats.enableSourceChecks(checkTags)
+		sourceStats.sourceChecksMetrics = m.sourceChecks.NewChecks()
 	}
 	return sourceStats
 }
 
 func (m *ReplicationAttemptMetrics) Start() func() {
-	return m.pending.Start()
+	stopPending := m.pending.Start()
+	return func() {
+		m.sourceChecks.Close()
+		stopPending()
+	}
 }
 
 // RecordSuccessfulDataPush notifies attempt metrics when the sink has written a batch of data.
