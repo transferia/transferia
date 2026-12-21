@@ -63,6 +63,20 @@ func TestMysqlObjectTransferSettingsMixed(t *testing.T) {
 	}
 }
 
+func TestAfterSnapshotDumpSteps(t *testing.T) {
+	var src MysqlSource
+	src.ObjectTransferSettings = MysqlObjectTransferSettings{
+		Tables:                MysqlObjectTransferStageAfterSnapshot,
+		View:                  MysqlObjectTransferStageAfterSnapshot,
+		Routine:               MysqlObjectTransferStageAfterSnapshot,
+		Trigger:               MysqlObjectTransferStageAfterSnapshot,
+		IndexesAndForeignKeys: MysqlObjectTransferStagePost,
+	}
+	steps, err := src.SchemaCopySteps(MysqlSchemaPhaseAfterSnapshot)
+	require.NoError(t, err)
+	require.Equal(t, &MysqlDumpSteps{Tables: true, View: true, Routine: true, Trigger: true, IndexesAndForeignKeys: false}, steps)
+}
+
 func sourceWithLegacyPlans(t *testing.T, settings MysqlObjectTransferSettings) MysqlSource {
 	t.Helper()
 	pre, post, err := settings.Plans()
@@ -71,13 +85,16 @@ func sourceWithLegacyPlans(t *testing.T, settings MysqlObjectTransferSettings) M
 }
 
 func TestMysqlObjectTransferSettingsRoundTrip(t *testing.T) {
-	for _, mode := range []string{"legacy", "stages", "dual"} {
+	for _, mode := range []string{"legacy", "stages", "dual", "after_snapshot"} {
 		var src MysqlSource
 		want := DefaultMysqlObjectTransferSettings()
 		switch mode {
 		case "legacy":
 			src.PostSteps = &MysqlDumpSteps{IndexesAndForeignKeys: true}
 			want.IndexesAndForeignKeys = MysqlObjectTransferStagePre
+		case "after_snapshot":
+			want.IndexesAndForeignKeys = MysqlObjectTransferStageAfterSnapshot
+			src = sourceWithLegacyPlans(t, want)
 		case "stages":
 			src.ObjectTransferSettings = want
 		case "dual":
@@ -119,7 +136,7 @@ func TestMysqlDumpStepsGobCompatibility(t *testing.T) {
 		require.Equal(t, value, current.IndexesAndForeignKeys)
 	}
 
-	for _, stage := range []MysqlObjectTransferStage{"PRE", "POST", "NEVER"} {
+	for _, stage := range []MysqlObjectTransferStage{"PRE", "POST", "NEVER", "AFTER_SNAPSHOT"} {
 		t.Run(string(stage), func(t *testing.T) {
 			settings := DefaultMysqlObjectTransferSettings()
 			settings.View, settings.Trigger, settings.IndexesAndForeignKeys = "POST", "PRE", stage

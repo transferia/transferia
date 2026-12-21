@@ -3,7 +3,9 @@ package indexes_modes
 import (
 	"context"
 	"fmt"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/transferia/transferia/internal/logger"
@@ -14,11 +16,13 @@ import (
 	provider_mysql "github.com/transferia/transferia/pkg/providers/mysql"
 	"github.com/transferia/transferia/pkg/providers/mysql/mysqlrecipe"
 	"github.com/transferia/transferia/pkg/worker/tasks"
+	"github.com/transferia/transferia/tests/helpers/delivery"
 	"github.com/transferia/transferia/tests/helpers/mysql"
 	"github.com/transferia/transferia/tests/helpers/network"
 	_ "github.com/transferia/transferia/tests/helpers/registration/mysql"
 	"github.com/transferia/transferia/tests/helpers/testmetrics"
 	transferhelpers "github.com/transferia/transferia/tests/helpers/transfer"
+	transformerhelpers "github.com/transferia/transferia/tests/helpers/transformer"
 )
 
 var (
@@ -377,6 +381,18 @@ func IndexAndForeignKeyModes(t *testing.T) {
 		require.Equal(t, 1, targetTriggerCount(t, "tr_t_trigger_after_insert"))
 	})
 
+	t.Run("AfterSnapshot_trigger_with_indexes_after_data", func(t *testing.T) {
+		src := Source
+		src.IncludeTableRegex = []string{"t_trigger"}
+		src.ObjectTransferSettings.Trigger = provider_mysql.MysqlObjectTransferStageAfterSnapshot
+		src.ObjectTransferSettings.IndexesAndForeignKeys = provider_mysql.MysqlObjectTransferStagePost
+
+		resetTargetTable(t, "t_trigger")
+		activateDelivery(t, &src, abstract.TransferTypeSnapshotAndIncrement)
+		require.Equal(t, 1, targetTriggerCount(t, "tr_t_trigger_after_insert"))
+		requireIndex(t, "t_trigger", "idx_trigger_val", false)
+	})
+
 	t.Run("Cleanup_drop_is_safe_for_foreign_keys", func(t *testing.T) {
 		src := Source
 		src.IncludeTableRegex = []string{"fk_same_name_parent", "fk_same_name_child"}
@@ -466,4 +482,121 @@ func requireIndex(t *testing.T, table, index string, expected bool) {
 	} else {
 		require.Equal(t, 0, targetIndexCount(t, table, index), "index %s must not exist on target table %s", index, table)
 	}
+}
+
+func TestAfterSnapshotReplication(t *testing.T) {
+	src := Source
+	src.ObjectTransferSettings.IndexesAndForeignKeys = provider_mysql.MysqlObjectTransferStageAfterSnapshot
+	src.IncludeTableRegex = []string{"fk_same_name_parent", "fk_same_name_child"}
+	resetTargetTable(t, "fk_same_name_child")
+	resetTargetTable(t, "fk_same_name_parent")
+	source, err := provider_mysql.NewStorage(src.ToStorageParams(), testmetrics.EmptyRegistry())
+	require.NoError(t, err)
+	defer source.Close()
+	target, err := provider_mysql.NewStorage(Target.ToStorageParams(), testmetrics.EmptyRegistry())
+	require.NoError(t, err)
+	defer target.Close()
+	// The seed guarantees a snapshot row on which to make a concurrent source write.
+	_, err = source.DB.Exec("INSERT INTO fk_same_name_parent VALUES (730)")
+	require.NoError(t, err)
+	defer func() {
+		_, err := source.DB.Exec("DELETE FROM fk_same_name_parent WHERE id IN (730,731)")
+		require.NoError(t, err)
+	}()
+	src.ConsistentSnapshot = true
+	transfer := makeTransfer(&src, abstract.TransferTypeSnapshotAndIncrement)
+	var insertOnce sync.Once
+	var insertErr error
+	transformerhelpers.AddTransformer(t, transfer, transformerhelpers.NewSimpleTransformer(t,
+		func(_ *testing.T, items []abstract.ChangeItem) abstract.TransformerResult {
+			for _, item := range items {
+				if item.IsRowEvent() && item.Table == "fk_same_name_parent" {
+					insertOnce.Do(func() { _, insertErr = source.DB.Exec("INSERT INTO fk_same_name_parent VALUES (731)") })
+					if insertErr != nil {
+						return abstract.TransformerResult{Errors: []abstract.TransformerError{{Input: item, Error: insertErr}}}
+					}
+				}
+			}
+			return abstract.TransformerResult{Transformed: items}
+		}, func(table abstract.TableID, _ abstract.TableColumns) bool { return table.Name == "fk_same_name_parent" }))
+	worker := delivery.ActivateWithoutStart(t, transfer)
+	defer worker.Close(t)
+	requireIndex(t, "fk_same_name_child", "idx_payload", true)
+	require.Equal(t, 1, targetForeignKeyCount(t, "fk_same_name_child", "fk_same_name"))
+	var count int
+	require.NoError(t, source.DB.QueryRow("SELECT COUNT(*) FROM fk_same_name_parent WHERE id=731").Scan(&count))
+	require.Equal(t, 1, count)
+	require.NoError(t, target.DB.QueryRow("SELECT COUNT(*) FROM fk_same_name_parent WHERE id=731").Scan(&count))
+	require.Zero(t, count)
+	worker.Restart(t, transfer)
+	require.Eventually(t, func() bool {
+		var id int
+		return target.DB.QueryRow("SELECT id FROM fk_same_name_parent WHERE id=731").Scan(&id) == nil && id == 731
+	}, time.Minute, 100*time.Millisecond)
+	// A dropped secondary index makes an unintended second schema copy observable.
+	_, err = target.DB.Exec("ALTER TABLE fk_same_name_child DROP INDEX idx_payload")
+	require.NoError(t, err)
+	delivery.Deactivate(t, transfer, worker)
+	requireIndex(t, "fk_same_name_child", "idx_payload", false)
+}
+
+func TestManualUploadCreatesBaseTable(t *testing.T) {
+	src := Source
+	src.ObjectTransferSettings.IndexesAndForeignKeys = provider_mysql.MysqlObjectTransferStageAfterSnapshot
+	src.IncludeTableRegex = []string{"t_before"}
+	resetTargetTable(t, "t_before")
+	transfer := makeTransfer(&src, abstract.TransferTypeSnapshotAndIncrement)
+	table := abstract.TableDescriptionFromID(abstract.TableID{Namespace: src.Database, Name: "t_before"})
+	spec := tasks.UploadSpec{Tables: []abstract.TableDescription{table}}
+	require.NoError(t, tasks.Upload(context.Background(), coordinator.NewFakeClient(), *transfer, nil, spec, testmetrics.EmptyRegistry()))
+	requireIndex(t, "t_before", "PRIMARY", true)
+	requireIndex(t, "t_before", "idx_before", false)
+}
+
+var _ coordinator.Coordinator = (*activationStatusRecorder)(nil)
+
+type activationStatusRecorder struct {
+	coordinator.Coordinator
+	statuses []model.TransferStatus
+}
+
+func (r *activationStatusRecorder) SetStatus(id string, status model.TransferStatus) error {
+	r.statuses = append(r.statuses, status)
+	return r.Coordinator.SetStatus(id, status)
+}
+
+func TestAfterSnapshotRetry(t *testing.T) {
+	src := Source
+	src.ObjectTransferSettings.IndexesAndForeignKeys = provider_mysql.MysqlObjectTransferStageAfterSnapshot
+	src.IncludeTableRegex = []string{"fk_same_name_parent", "fk_same_name_child"}
+	resetTargetTable(t, "fk_same_name_child")
+	resetTargetTable(t, "fk_same_name_parent")
+	loadSchema(t, &src, provider_mysql.MysqlSchemaPhasePre)
+	target, err := provider_mysql.NewStorage(Target.ToStorageParams(), testmetrics.EmptyRegistry())
+	require.NoError(t, err)
+	defer target.Close()
+
+	// Simulate a partially applied schema with an incompatible target definition.
+	_, err = target.DB.Exec("ALTER TABLE fk_same_name_child ADD INDEX fk_same_name (parent_id), MODIFY COLUMN payload TEXT NOT NULL")
+	require.NoError(t, err)
+	dst := Target
+	dst.Cleanup = model.DisabledCleanup
+	transfer := transferhelpers.MakeTransfer(transferhelpers.TransferID, &src, &dst, abstract.TransferTypeSnapshotAndIncrement)
+	task := new(model.TransferOperation)
+	cp := &activationStatusRecorder{Coordinator: coordinator.NewFakeClient()}
+	err = tasks.ActivateDelivery(context.Background(), task, cp, *transfer, testmetrics.EmptyRegistry())
+	require.ErrorContains(t, err, "finalize snapshot schema")
+	require.NotContains(t, cp.statuses, model.Running)
+	require.Equal(t, 0, targetForeignKeyCount(t, "fk_same_name_child", "fk_same_name"))
+
+	_, err = target.DB.Exec("ALTER TABLE fk_same_name_child MODIFY COLUMN payload INT NOT NULL")
+	require.NoError(t, err)
+	for range 2 {
+		require.NoError(t, provider_mysql.LoadMysqlSchema(transfer, task, testmetrics.EmptyRegistry(), provider_mysql.MysqlSchemaPhaseAfterSnapshot))
+		requireIndex(t, "fk_same_name_child", "idx_payload", true)
+		require.Equal(t, 1, targetForeignKeyCount(t, "fk_same_name_child", "fk_same_name"))
+	}
+	activateDelivery(t, &src, abstract.TransferTypeSnapshotOnly)
+	requireIndex(t, "fk_same_name_child", "idx_payload", true)
+	require.Equal(t, 1, targetForeignKeyCount(t, "fk_same_name_child", "fk_same_name"))
 }

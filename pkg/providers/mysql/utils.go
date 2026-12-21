@@ -15,6 +15,7 @@ import (
 	"github.com/transferia/transferia/internal/logger"
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/pkg/abstract"
+	"github.com/transferia/transferia/pkg/providers/mysql/schemacopy"
 	mysql_unmarshaller_snapshot "github.com/transferia/transferia/pkg/providers/mysql/unmarshaller/snapshot"
 	"go.ytsaurus.tech/library/go/core/log"
 )
@@ -188,7 +189,14 @@ func pushCreateTable(ctx context.Context, tx Queryable, table abstract.TableID, 
 	if err := tx.QueryRowContext(ctx, query).Scan(&tableName, &statement); err != nil {
 		return xerrors.Errorf("unable to get create table statement: %w", err)
 	}
-	statement = strings.Replace(statement, "CREATE TABLE", "CREATE TABLE IF NOT EXISTS", 1)
+	var mode string
+	if err := tx.QueryRowContext(ctx, "SELECT @@SESSION.sql_mode").Scan(&mode); err != nil {
+		return xerrors.Errorf("read SQL mode: %w", err)
+	}
+	statement, err := schemacopy.BaseTableDDL(table.Namespace, table.Name, statement, mode)
+	if err != nil {
+		return xerrors.Errorf("prepare base table DDL: %w", err)
+	}
 	item := new(abstract.ChangeItem)
 	item.CommitTime = uint64(st.UnixNano())
 	item.Kind = abstract.DDLKind

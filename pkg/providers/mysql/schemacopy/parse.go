@@ -8,6 +8,15 @@ import (
 	"github.com/transferia/transferia/library/go/core/xerrors"
 )
 
+// BaseTableDDL returns the CREATE statement for the Tables step.
+func BaseTableDDL(schema, name, ddl, mode string) (string, error) {
+	parsed, err := newTableDDLParser(mode).parseTableDDL(statementID{Namespace: schema, Name: name}, ddl)
+	if err != nil {
+		return "", xerrors.Errorf("parse table %s.%s: %w", schema, name, err)
+	}
+	return parsed.table, nil
+}
+
 type parsedTableDDL struct {
 	table       string
 	indexes     []string

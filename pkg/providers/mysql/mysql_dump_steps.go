@@ -10,8 +10,9 @@ import (
 type MysqlSchemaPhase string
 
 const (
-	MysqlSchemaPhasePre  MysqlSchemaPhase = "pre"
-	MysqlSchemaPhasePost MysqlSchemaPhase = "post"
+	MysqlSchemaPhasePre           MysqlSchemaPhase = "pre"
+	MysqlSchemaPhasePost          MysqlSchemaPhase = "post"
+	MysqlSchemaPhaseAfterSnapshot MysqlSchemaPhase = "after_snapshot"
 )
 
 type MysqlObjectTransferStage string
@@ -21,7 +22,18 @@ const (
 	MysqlObjectTransferStagePre         MysqlObjectTransferStage = "PRE"
 	MysqlObjectTransferStagePost        MysqlObjectTransferStage = "POST"
 	MysqlObjectTransferStageNever       MysqlObjectTransferStage = "NEVER"
+	// Reupload and AddTables do not apply the AFTER_SNAPSHOT phase (TM-11058).
+	MysqlObjectTransferStageAfterSnapshot MysqlObjectTransferStage = "AFTER_SNAPSHOT"
 )
+
+func (stage MysqlObjectTransferStage) isResolved() bool {
+	switch stage {
+	case MysqlObjectTransferStagePre, MysqlObjectTransferStagePost, MysqlObjectTransferStageNever, MysqlObjectTransferStageAfterSnapshot:
+		return true
+	default:
+		return false
+	}
+}
 
 type MysqlObjectTransferSettings struct {
 	Tables                MysqlObjectTransferStage
@@ -81,23 +93,22 @@ func (s MysqlObjectTransferSettings) Resolve(pre, post *MysqlDumpSteps) (MysqlOb
 		{"IndexesAndForeignKeys", &s.IndexesAndForeignKeys, true, false},
 	}
 	for _, object := range objects {
-		switch *object.stage {
-		case MysqlObjectTransferStagePre, MysqlObjectTransferStagePost, MysqlObjectTransferStageNever:
+		if object.stage.isResolved() {
 			continue
-		case MysqlObjectTransferStageUnspecified:
-			switch {
-			case object.pre:
-				if object.post {
-					logger.Log.Warn("MySQL object is enabled in both pre and post steps, using PRE", log.String("object", object.name))
-				}
-				*object.stage = MysqlObjectTransferStagePre
-			case object.post:
-				*object.stage = MysqlObjectTransferStagePost
-			default:
-				*object.stage = MysqlObjectTransferStageNever
-			}
-		default:
+		}
+		if *object.stage != MysqlObjectTransferStageUnspecified {
 			return MysqlObjectTransferSettings{}, xerrors.Errorf("unknown MySQL transfer stage %q for %s", *object.stage, object.name)
+		}
+		switch {
+		case object.pre:
+			if object.post {
+				logger.Log.Warn("MySQL object is enabled in both pre and post steps, using PRE", log.String("object", object.name))
+			}
+			*object.stage = MysqlObjectTransferStagePre
+		case object.post:
+			*object.stage = MysqlObjectTransferStagePost
+		default:
+			*object.stage = MysqlObjectTransferStageNever
 		}
 	}
 	return s, nil
@@ -107,6 +118,8 @@ func (s MysqlObjectTransferSettings) Resolve(pre, post *MysqlDumpSteps) (MysqlOb
 func (s MysqlObjectTransferSettings) DumpSteps(phase MysqlSchemaPhase) (*MysqlDumpSteps, error) {
 	var stage MysqlObjectTransferStage
 	switch phase {
+	case MysqlSchemaPhaseAfterSnapshot:
+		stage = MysqlObjectTransferStageAfterSnapshot
 	case MysqlSchemaPhasePre:
 		stage = MysqlObjectTransferStagePre
 	case MysqlSchemaPhasePost:
@@ -115,7 +128,7 @@ func (s MysqlObjectTransferSettings) DumpSteps(phase MysqlSchemaPhase) (*MysqlDu
 		return nil, xerrors.Errorf("unknown MySQL schema phase %q", phase)
 	}
 	for _, value := range []MysqlObjectTransferStage{s.Tables, s.View, s.Routine, s.Trigger, s.IndexesAndForeignKeys} {
-		if value != MysqlObjectTransferStagePre && value != MysqlObjectTransferStagePost && value != MysqlObjectTransferStageNever {
+		if !value.isResolved() {
 			return nil, xerrors.Errorf("unresolved MySQL transfer stage %q", value)
 		}
 	}

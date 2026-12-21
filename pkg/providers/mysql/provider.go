@@ -248,6 +248,19 @@ func (p *Provider) Activate(ctx context.Context, task *model.TransferOperation, 
 		if err := callbacks.Upload(tables); err != nil {
 			return xerrors.Errorf("Snapshot loading failed: %w", err)
 		}
+		afterSnapshotSteps, err := src.SchemaCopySteps(MysqlSchemaPhaseAfterSnapshot)
+		if err != nil {
+			return xerrors.Errorf("prepare MySQL after-snapshot schema copy: %w", err)
+		}
+		if afterSnapshotSteps.AnyStepIsTrue() {
+			if err := loadMysqlSchema(p.transfer, task, registry, mysqlSchemaLoadRequest{
+				phase:       MysqlSchemaPhaseAfterSnapshot,
+				steps:       afterSnapshotSteps,
+				tableFilter: newSchemaTableFilter(tables.ConvertToTableDescriptions()),
+			}); err != nil {
+				return xerrors.Errorf("finalize snapshot schema: %w", err)
+			}
+		}
 		if p.transfer.SnapshotOnly() {
 			if err := LoadMysqlSchema(p.transfer, task, registry, MysqlSchemaPhasePost); err != nil {
 				return xerrors.Errorf("Cannot load schema from source database: %w", err)
@@ -296,7 +309,7 @@ func (p *Provider) Type() abstract.ProviderType {
 	return ProviderType
 }
 
-func New(lgr log.Logger, registry core_metrics.Registry, cp coordinator.Coordinator, transfer *model.Transfer, operation *model.TransferOperation) providers.Provider {
+func New(lgr log.Logger, registry core_metrics.Registry, cp coordinator.Coordinator, transfer *model.Transfer, _ *model.TransferOperation) providers.Provider {
 	return &Provider{
 		logger:   lgr,
 		registry: registry,

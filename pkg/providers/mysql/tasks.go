@@ -157,6 +157,7 @@ func mysqlSchemaTransfer(transfer *model.Transfer) (*model.Transfer, error) {
 	// Schema DDL is pushed one statement at a time. Disabling transaction batching here
 	// keeps retry handling local to schema copy without altering replication DDL semantics.
 	destinationCopy.PerTransactionPush = false
+
 	transferCopy.Dst = &destinationCopy
 	return &transferCopy, nil
 }

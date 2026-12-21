@@ -363,11 +363,12 @@ func Test_pushDropAndCreateDDL(t *testing.T) {
 	defer mockWrapper.Close()
 
 	rows := sqlmock.NewRows([]string{"table_name", "ddl"}).
-		AddRow("myTableName", "blablabla CREATE TABLE")
+		AddRow("myTableName", "CREATE TABLE myTableName (id INT PRIMARY KEY)")
 
 	mockWrapper.mock.ExpectQuery(
 		"SHOW CREATE TABLE `db`.`myTable`;",
 	).WillReturnRows(rows)
+	mockWrapper.mock.ExpectQuery("SELECT @@SESSION.sql_mode").WillReturnRows(sqlmock.NewRows([]string{"mode"}).AddRow(""))
 
 	var finalChangeItems []abstract.ChangeItem
 	commitTime := time.Now()
@@ -390,7 +391,7 @@ func Test_pushDropAndCreateDDL(t *testing.T) {
 			Schema:       "db",
 			Table:        "myTableName",
 			Kind:         abstract.DDLKind,
-			ColumnValues: []interface{}{"blablabla CREATE TABLE IF NOT EXISTS"},
+			ColumnValues: []interface{}{"CREATE TABLE IF NOT EXISTS myTableName (id INT PRIMARY KEY)"},
 		},
 	}
 	require.Equal(t, finalChangeItems, expectedChangeItems)
@@ -712,4 +713,20 @@ func TestCheckMySQLVersionRetriesThroughPool(t *testing.T) {
 		require.Equal(t, "10.11-mariadb", version)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
+}
+
+func TestPushCreateTableOmitsIndexesAndForeignKeys(t *testing.T) {
+	db, err := makeTxMock()
+	require.NoError(t, err)
+	defer db.Close()
+	db.mock.ExpectQuery("SHOW CREATE TABLE").WillReturnRows(sqlmock.NewRows([]string{"Table", "Create Table"}).AddRow("orders", "CREATE TABLE orders (id INT PRIMARY KEY, ref INT, UNIQUE KEY uq (id), KEY idx (ref), CONSTRAINT fk FOREIGN KEY (ref) REFERENCES parent(id))"))
+	db.mock.ExpectQuery("SELECT @@SESSION.sql_mode").WillReturnRows(sqlmock.NewRows([]string{"mode"}).AddRow("ANSI_QUOTES"))
+	var statement string
+	err = pushCreateTable(context.Background(), db.tx, abstract.TableID{Namespace: "db", Name: "orders"}, time.Time{}, func(items []abstract.ChangeItem) error {
+		statement = items[0].ColumnValues[0].(string)
+		return nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, "CREATE TABLE IF NOT EXISTS orders (id INT PRIMARY KEY, ref INT, UNIQUE KEY uq (id))", statement)
+	require.NoError(t, db.mock.ExpectationsWereMet())
 }
