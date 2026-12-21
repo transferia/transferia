@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/transferia/transferia/library/go/core/metrics"
+	"github.com/transferia/transferia/pkg/errors/coded"
+	"github.com/transferia/transferia/pkg/errors/codes"
 )
 
 // ReplicationBlockage tracks consecutive failed attempts within one running worker.
@@ -45,10 +47,11 @@ func (b *ReplicationBlockage) set(outcome, code, stage string, value int64) {
 		if b.current != nil {
 			b.current.Set(-1)
 		}
+		responsibility := coded.GetResponsibility(coded.Code(code))
 		b.current = b.values.With(map[string]string{
 			"outcome":        outcome,
 			"error_code":     code,
-			"responsibility": responsibility(code),
+			"responsibility": string(responsibility),
 			"stage":          stage,
 		})
 		b.outcome = outcome
@@ -71,7 +74,7 @@ func (b *ReplicationBlockage) Failed(code, stage string, fatal bool, now time.Ti
 		outcome = "terminal"
 	}
 	if code == "" {
-		code = "unspecified"
+		code = codes.Unspecified.ID()
 	}
 	b.set(outcome, code, stage, b.since)
 }

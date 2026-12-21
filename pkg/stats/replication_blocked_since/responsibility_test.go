@@ -19,10 +19,19 @@ func TestBlockedSinceResponsibility(t *testing.T) {
 	}{
 		{codes.InvalidCredential.ID(), "user"},
 		{codes.DatabaseAccessDenied.ID(), "user"},
+		{codes.ConnmanPermissionDenied.ID(), "user"},
+		{codes.PostgresDDLPermissionDenied.ID(), "user"},
+		{codes.PostgresReplicationSlotPermissionDenied.ID(), "user"},
+		{codes.PostgresPgDumpPermissionDenied.ID(), "user"},
+		{codes.YTAccessDenied.ID(), "user"},
 		{codes.YTAccountLimitExceeded.ID(), "user"},
+		{codes.YDBAccessDenied.ID(), "user"},
+		{codes.IcebergCatalogAccessDenied.ID(), "user"},
 		{codes.RuntimeMainWorkerRestart.ID(), "service"},
+		{codes.RuntimePodRestart.ID(), "service"},
 		{codes.NetworkUnreachable.ID(), "unknown"},
 		{codes.YDBNotFound.ID(), "unknown"},
+		{"unregistered.code", "unknown"},
 		{"", "unknown"},
 	} {
 		blockage.Failed(tc.code, "unknown", false, time.Unix(100, 0))

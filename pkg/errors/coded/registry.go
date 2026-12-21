@@ -31,6 +31,15 @@ func (c Code) Contains(err error) bool {
 var knownCodes = set.New[Code]()
 var codeLinks = make(map[Code][]LinkData)
 var codeDescriptions = make(map[Code]string)
+var codeResponsibilities = make(map[Code]Responsibility)
+
+type Responsibility string
+
+const (
+	Unknown Responsibility = "unknown"
+	User    Responsibility = "user"
+	Service Responsibility = "service"
+)
 
 // LinkData содержит информацию о ссылке на документацию
 type LinkData struct {
@@ -59,6 +68,28 @@ func RegisterShortDescription(code Code, description string) {
 		panic(fmt.Sprintf("code: %s not registered, cannot register description", code))
 	}
 	codeDescriptions[code] = description
+}
+
+// SetFault assigns responsibility during code registration.
+func (c Code) SetFault(responsibility Responsibility) Code {
+	if !knownCodes.Contains(c) {
+		panic(fmt.Sprintf("code: %s not registered", c))
+	}
+	if _, exists := codeResponsibilities[c]; exists {
+		panic(fmt.Sprintf("code: %s already has a responsibility", c))
+	}
+	if responsibility != User && responsibility != Service && responsibility != Unknown {
+		panic(fmt.Sprintf("code: %s has invalid responsibility %q", c, responsibility))
+	}
+	codeResponsibilities[c] = responsibility
+	return c
+}
+
+func GetResponsibility(code Code) Responsibility {
+	if responsibility, ok := codeResponsibilities[code]; ok {
+		return responsibility
+	}
+	return Unknown
 }
 
 func GetLinks(code Code) ([]LinkData, bool) {

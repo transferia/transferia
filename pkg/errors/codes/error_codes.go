@@ -5,10 +5,10 @@ import "github.com/transferia/transferia/pkg/errors/coded"
 var (
 
 	// generic
-	DatabaseAccessDenied     = coded.Register("generic", "database_access_denied")
+	DatabaseAccessDenied     = coded.Register("generic", "database_access_denied").SetFault(coded.User)
 	Dial                     = coded.Register("generic", "dial_error")
 	GenericNoPKey            = coded.Register("generic", "no_primary_key")
-	InvalidCredential        = coded.Register("generic", "invalid_credentials")
+	InvalidCredential        = coded.Register("generic", "invalid_credentials").SetFault(coded.User)
 	MissingData              = coded.Register("generic", "missing_data")
 	NetworkUnreachable       = coded.Register("generic", "network", "unreachable")
 	UnknownCluster           = coded.Register("generic", "unknown_cluster")
@@ -28,7 +28,7 @@ var (
 	IcebergCatalog                    = coded.Register("iceberg", "catalog")
 	IcebergCatalogUnparseableResponse = coded.Register("iceberg", "catalog_unparseable_response")
 	IcebergCatalogUnavailable         = coded.Register("iceberg", "catalog_unavailable")
-	IcebergCatalogAccessDenied        = coded.Register("iceberg", "catalog_access_denied")
+	IcebergCatalogAccessDenied        = coded.Register("iceberg", "catalog_access_denied").SetFault(coded.User)
 	IcebergCredentials                = coded.Register("iceberg", "credentials")
 	IcebergNamespace                  = coded.Register("iceberg", "namespace")
 	IcebergNamespaceNotFound          = coded.Register("iceberg", "namespace_not_found")
@@ -69,7 +69,7 @@ var (
 	PostgresConnectionLimitTooLow           = coded.Register("postgres", "connection_limit_too_low")
 	PostgresDatabaseNotFound                = coded.Register("postgres", "database_not_found")
 	PostgresDDLApplyFailed                  = coded.Register("postgres", "ddl_apply_failed")
-	PostgresDDLPermissionDenied             = coded.Register("postgres", "ddl_permission_denied")
+	PostgresDDLPermissionDenied             = coded.Register("postgres", "ddl_permission_denied").SetFault(coded.User)
 	PostgresDDLUndefinedObject              = coded.Register("postgres", "ddl_undefined_object")
 	PostgresDDLLockTimeout                  = coded.Register("postgres", "ddl_lock_timeout")
 	PostgresDropTableWithDependencies       = coded.Register("postgres", "drop_table_with_dependencies")
@@ -88,7 +88,6 @@ var (
 	PostgresReplicationSlotNotExist         = coded.Register("postgres", "replication_slot_not_exist")
 	PostgresReplicationSlotNotExistNoTmAux  = coded.Register("postgres", "replication_slot_not_exist_no_tm_aux")
 	PostgresReplicationSlotCreateFailed     = coded.Register("postgres", "replication_slot_create_failed")
-	PostgresReplicationSlotPermissionDenied = coded.Register("postgres", "replication_slot_permission_denied")
 	PostgresSchemaDoesNotExist              = coded.Register("postgres", "schema_does_not_exist")
 	PostgresSessionDurationTimeout          = coded.Register("postgres", "session_duration_timeout")
 	PostgresSlotByteLagExceedsLimit         = coded.Register("postgres", "slot_byte_lag_exceeds_limit")
@@ -98,11 +97,18 @@ var (
 	PostgresWalSegmentRemoved               = coded.Register("postgres", "wal_segment_removed")
 	PostgresWal2JSONParseFailed             = coded.Register("postgres", "wal2json_parse_failed")
 	PostgresTableSchemaUnavailable          = coded.Register("postgres", "table_schema_unavailable")
-	PostgresPgDumpPermissionDenied          = coded.Register("postgres", "pg_dump_permission_denied")
+	PostgresPgDumpPermissionDenied          = coded.Register("postgres", "pg_dump_permission_denied").SetFault(coded.User)
+	PostgresReplicationSlotPermissionDenied = coded.Register("postgres", "replication_slot_permission_denied").
+						SetFault(coded.User)
 
 	// runtime
-	RuntimePodRestart        = coded.Register("runtime", "pod_restart")
-	RuntimeMainWorkerRestart = coded.Register("runtime", "main_worker_restart")
+	RuntimePodRestart        = coded.Register("runtime", "pod_restart").SetFault(coded.Service)
+	RuntimeMainWorkerRestart = coded.Register("runtime", "main_worker_restart").SetFault(coded.Service)
+
+	// scheduler
+	TooLongScheduledTask = coded.Register("scheduler", "too_long_scheduled_task")
+	CannotScheduleTask   = coded.Register("scheduler", "cannot_schedule_task")
+	MissedCronWindow     = coded.Register("scheduler", "missed_cron_window")
 
 	// transformer
 	FilterColumnsEmpty = coded.Register("transformer", "filter_columns_empty")
@@ -117,7 +123,7 @@ var (
 	// ydb
 	YDBNotFound         = coded.Register("ydb", "not_found")
 	YDBOverloaded       = coded.Register("ydb", "overloaded")
-	YDBAccessDenied     = coded.Register("ydb", "access_denied")
+	YDBAccessDenied     = coded.Register("ydb", "access_denied").SetFault(coded.User)
 	YDBUnavailable      = coded.Register("ydb", "unavailable")
 	YDBConnectionFailed = coded.Register("ydb", "connection_failed")
 
@@ -128,8 +134,8 @@ var (
 	YTTableNameCollision           = coded.Register("yt", "table_name_collision")
 	YTValueSizeLimitExceeded       = coded.Register("yt", "value_size_limit_exceeded")
 	YTTooManyOperations            = coded.Register("yt", "too_many_operations")
-	YTAccountLimitExceeded         = coded.Register("yt", "account_limit_exceeded")
-	YTAccessDenied                 = coded.Register("yt", "access_denied")
+	YTAccountLimitExceeded         = coded.Register("yt", "account_limit_exceeded").SetFault(coded.User)
+	YTAccessDenied                 = coded.Register("yt", "access_denied").SetFault(coded.User)
 	YTLockConflict                 = coded.Register("yt", "lock_conflict")
 	YTPathNotFound                 = coded.Register("yt", "path_not_found")
 	YTUnavailable                  = coded.Register("yt", "unavailable")
@@ -140,7 +146,7 @@ var (
 	GreenplumClusterUnavailable         = coded.Register("greenplum", "cluster_unavailable")
 
 	// connman
-	ConnmanPermissionDenied = coded.Register("connman", "permission_denied")
+	ConnmanPermissionDenied = coded.Register("connman", "permission_denied").SetFault(coded.User)
 
 	// topics (Logbroker / YDS sources)
 	TopicsOffsetRewind = coded.Register("topics", "offset_rewind")
