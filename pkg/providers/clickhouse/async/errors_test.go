@@ -3,6 +3,8 @@ package async
 import (
 	"testing"
 
+	"github.com/ClickHouse/clickhouse-go/v2"
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/require"
 	"github.com/transferia/transferia/internal/logger"
 	"github.com/transferia/transferia/library/go/core/metrics/nop"
@@ -11,6 +13,7 @@ import (
 	"github.com/transferia/transferia/pkg/errors/coded"
 	"github.com/transferia/transferia/pkg/errors/codes"
 	"github.com/transferia/transferia/pkg/providers/clickhouse/chrecipe"
+	"github.com/transferia/transferia/pkg/providers/clickhouse/topology"
 	"go.ytsaurus.tech/yt/go/schema"
 )
 
@@ -59,6 +62,34 @@ func TestCodedErrors(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, testCodedError(tc))
 	}
+}
+
+func TestRepeatedDistributedDDLError(t *testing.T) {
+	db, queries, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	client := &shardClient{db: db, lgr: logger.Log, topology: topology.NewTopology("cluster", false)}
+	ddl := func(distributed bool, cluster string) (string, error) {
+		require.True(t, distributed)
+		require.Equal(t, "cluster", cluster)
+		return "CREATE TABLE test ON CLUSTER cluster (id UInt64) ENGINE = Memory", nil
+	}
+	queries.ExpectQuery("SELECT value FROM system.settings").WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(180))
+	queries.ExpectExec("CREATE TABLE").WillReturnResult(sqlmock.NewResult(0, 0))
+	require.NoError(t, client.ExecDDL(ddl))
+	for _, cause := range []*clickhouse.Exception{
+		{Code: 225, Message: "ZooKeeper is unavailable"},
+		{Code: 701, Message: "Requested cluster 'cluster' not found"},
+	} {
+		queries.ExpectQuery("SELECT value FROM system.settings").WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(180))
+		for i := 0; i < 4; i++ {
+			queries.ExpectExec("CREATE TABLE").WillReturnError(cause)
+		}
+		err = client.ExecDDL(ddl)
+		require.ErrorIs(t, err, cause)
+		require.True(t, codes.ClickHouseDistributedDDLUnavailable.Contains(err))
+	}
+	require.NoError(t, queries.ExpectationsWereMet())
 }
 
 func testCodedError(tc testCase) func(t *testing.T) {

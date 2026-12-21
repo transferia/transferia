@@ -8,13 +8,16 @@ import (
 	"testing"
 	"time"
 
+	clickhouse_go "github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/blang/semver/v4"
 	"github.com/stretchr/testify/require"
 	"github.com/transferia/transferia/internal/logger"
 	"github.com/transferia/transferia/pkg/abstract"
 	conn_clickhouse "github.com/transferia/transferia/pkg/connection/clickhouse"
+	"github.com/transferia/transferia/pkg/errors/codes"
 	"github.com/transferia/transferia/pkg/providers/clickhouse/columntypes"
+	clickhouse_errors "github.com/transferia/transferia/pkg/providers/clickhouse/errors"
 	clickhouse_model "github.com/transferia/transferia/pkg/providers/clickhouse/model"
 	"github.com/transferia/transferia/pkg/providers/clickhouse/topology"
 	"github.com/transferia/transferia/pkg/stats"
@@ -123,4 +126,86 @@ func TestClusterInsertDoesNotReplayAmbiguousInsert(test *testing.T) {
 	expectClusterInsert(secondQueries, "t", nil)
 	require.NoError(test, cluster.Insert(&TableSpec{Name: "t", Schema: clusterInsertSchema}, clusterInsertRows("t")))
 	require.True(test, second.lastFail.IsZero())
+}
+
+func TestInsertClassifiesTableInitializationError(t *testing.T) {
+	cluster := newInsertTestCluster("a", "b")
+	server, queries := newInsertTestServer(t, cluster, "a")
+	cause := &clickhouse_go.Exception{Code: 497, Message: "Access denied"}
+	queries.ExpectQuery("select count").WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+	queries.ExpectQuery("select name, type from system.columns").WillReturnError(cause)
+
+	err := server.Insert(&TableSpec{Name: "t", Schema: clusterInsertSchema}, clusterInsertRows("t"))
+	require.True(t, codes.DatabaseAccessDenied.Contains(err))
+	require.ErrorIs(t, err, cause)
+}
+
+func TestDistributedDDLUnavailablePreservesCause(t *testing.T) {
+	cluster := newInsertTestCluster("a", "b")
+	target := &HTTPTarget{
+		logger:  logger.Log,
+		cluster: &topology.Cluster{Topology: *topology.NewTopology("cluster", false)},
+	}
+	cause := &clickhouse_go.Exception{Code: 225, Message: "ZooKeeper is unavailable"}
+	missingCluster := &clickhouse_go.Exception{Code: 701, Message: "Requested cluster 'cluster' not found"}
+	for _, execDDL := range []func(func(bool) error) error{cluster.execDDL, target.execDDL} {
+		err := execDDL(func(distributed bool) error {
+			require.True(t, distributed)
+			return missingCluster
+		})
+		require.True(t, codes.ClickHouseDistributedDDLUnavailable.Contains(err))
+		require.ErrorIs(t, err, missingCluster)
+		require.NotErrorIs(t, err, clickhouse_errors.ForbiddenDistributedDDLError)
+		err = execDDL(func(distributed bool) error {
+			require.True(t, distributed)
+			return cause
+		})
+		require.True(t, codes.ClickHouseDistributedDDLUnavailable.Contains(err))
+		require.ErrorIs(t, err, clickhouse_errors.ForbiddenDistributedDDLError)
+		require.ErrorIs(t, err, cause)
+		require.NoError(t, execDDL(func(distributed bool) error {
+			require.True(t, distributed)
+			return nil
+		}))
+		for _, repeatedCause := range []error{cause, missingCluster} {
+			err = execDDL(func(distributed bool) error {
+				require.True(t, distributed)
+				return repeatedCause
+			})
+			require.True(t, codes.ClickHouseDistributedDDLUnavailable.Contains(err))
+			require.ErrorIs(t, err, repeatedCause)
+		}
+	}
+}
+
+func TestHTTPDDLClassifiesPermissionDenied(t *testing.T) {
+	target := &HTTPTarget{
+		logger:  logger.Log,
+		cluster: &topology.Cluster{Topology: *topology.NewTopology("cluster", true)},
+	}
+	cause := &clickhouse_go.Exception{Code: 497, Message: "Access denied"}
+	denyDistributed := func(distributed bool) error {
+		require.True(t, distributed)
+		return cause
+	}
+	err := target.execDDL(denyDistributed)
+	require.True(t, codes.DatabaseAccessDenied.Contains(err))
+	require.ErrorIs(t, err, cause)
+
+	err = target.execDDL(func(distributed bool) error {
+		if distributed {
+			return &clickhouse_go.Exception{Code: 225, Message: "ZooKeeper is unavailable"}
+		}
+		return cause
+	})
+	require.True(t, codes.DatabaseAccessDenied.Contains(err))
+	require.ErrorIs(t, err, cause)
+
+	require.NoError(t, target.execDDL(func(distributed bool) error {
+		require.True(t, distributed)
+		return nil
+	}))
+	err = target.execDDL(denyDistributed)
+	require.True(t, codes.DatabaseAccessDenied.Contains(err))
+	require.ErrorIs(t, err, cause)
 }

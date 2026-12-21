@@ -138,7 +138,7 @@ func (s *SinkServer) ExecDDL(ctx context.Context, ddl string) error {
 		err = s.checkDDLTask(taskPath)
 	}
 
-	return err
+	return clickhouse_errors.WrapQueryError(err)
 }
 
 func (s *SinkServer) checkDDLTask(taskPath string) error {
@@ -203,12 +203,12 @@ func (s *SinkServer) Insert(spec *TableSpec, rows []abstract.ChangeItem) error {
 	t, err := s.GetTable(spec.Name, spec.Schema)
 	if err != nil {
 		s.lastFail = time.Now()
-		return xerrors.Errorf("unable to get table '%s': %w", spec.Name, err)
+		return xerrors.Errorf("unable to get table '%s': %w", spec.Name, clickhouse_errors.WrapQueryError(err))
 	}
 
 	if err := t.ApplyChangeItems(rows); err != nil {
 		s.lastFail = time.Now()
-		return xerrors.Errorf("unable to apply changes for table '%s': %w", spec.Name, err)
+		return xerrors.Errorf("unable to apply changes for table '%s': %w", spec.Name, clickhouse_errors.WrapQueryError(err))
 	}
 	return nil
 }

@@ -7,6 +7,8 @@ import (
 
 	clickhouse_go "github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/transferia/transferia/library/go/core/xerrors"
+	"github.com/transferia/transferia/pkg/errors/coded"
+	"github.com/transferia/transferia/pkg/errors/codes"
 )
 
 const (
@@ -17,7 +19,7 @@ const (
 	ClickhouseReadTimeout = 30 * time.Second
 )
 
-var ForbiddenDistributedDDLError = xerrors.New("detected Clickhouse cluster with multiple nodes and without distributed DDL support")
+var ForbiddenDistributedDDLError = coded.Errorf(codes.ClickHouseDistributedDDLUnavailable, "detected Clickhouse cluster with multiple nodes and without distributed DDL support")
 
 func IsDistributedDDLError(err error) bool {
 	chError := new(clickhouse_go.Exception)

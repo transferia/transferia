@@ -146,9 +146,10 @@ var (
 	TopicsOffsetRewind = coded.Register("topics", "offset_rewind")
 
 	// clickhouse
-	ClickHouseToastUpdate         = coded.Register("ch", "update_toast_error")
-	ClickHouseSSLRequired         = coded.Register("ch", "ssl_required")
-	ClickHouseInvalidDatabaseName = coded.Register("ch", "invalid_database_name")
+	ClickHouseToastUpdate               = coded.Register("ch", "update_toast_error")
+	ClickHouseSSLRequired               = coded.Register("ch", "ssl_required")
+	ClickHouseInvalidDatabaseName       = coded.Register("ch", "invalid_database_name")
+	ClickHouseDistributedDDLUnavailable = coded.Register("ch", "distributed_ddl_unavailable")
 
 	// metrika
 	MetrikaPaymentRequired = coded.Register("metrika", "payment_required")

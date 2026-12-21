@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ClickHouse/ch-go/proto"
 	clickhouse_go "github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/klauspost/compress/zstd"
 	"github.com/transferia/transferia/library/go/core/xerrors"
@@ -117,6 +118,12 @@ func (c *httpClientImpl) QueryStream(ctx context.Context, lgr log.Logger, host *
 			return nil, xerrors.Errorf("failed to read unsuccessful response body: %w", err)
 		}
 		chErr := newResponseError(resp.StatusCode, ParseCHException(string(rawBody)))
+		var chExc *clickhouse_go.Exception
+		hasException := xerrors.As(chErr, &chExc)
+		// Preserve the native exception for classification by the caller and omit the query body from diagnostics.
+		if hasException && (proto.Error(chExc.Code) == proto.ErrAccessDenied || proto.Error(chExc.Code) == proto.ErrClusterDoesntExist) {
+			return nil, xerrors.Errorf("error executing CH query, status: %s: %w", resp.Status, chErr)
+		}
 		body := strings.ToLower(string(rawBody))
 		// Map common SSL requirement messages to coded error
 		if util.ContainsAnySubstrings(body, "ssl", "required") {
@@ -127,8 +134,7 @@ func (c *httpClientImpl) QueryStream(ctx context.Context, lgr log.Logger, host *
 			return nil, coded.Errorf(error_codes.DataOutOfRange, "error executing CH query: %w", chErr)
 		}
 		// Map syntax error due to hyphen in database name
-		var chExc *clickhouse_go.Exception
-		if xerrors.As(chErr, &chExc) && chExc.Code == 62 && strings.Contains(body, "syntax error") {
+		if hasException && chExc.Code == 62 && strings.Contains(body, "syntax error") {
 			// Heuristic: ClickHouse complains near '-' when DB name contains hyphen
 			if util.ContainsAnySubstrings(body, "('-')", " failed at position ") {
 				return nil, coded.Errorf(error_codes.ClickHouseInvalidDatabaseName, "error executing CH query: %w", chErr)
@@ -161,7 +167,8 @@ func (c *httpClientImpl) Exec(ctx context.Context, lgr log.Logger, host *conn_cl
 // error string ex.: "Code: 170. DB::Exception: Requested cluster 'test' not found. (BAD_GET) (version 22.3.12.19 (official build))"
 // may contain code name or not. Punctuation may vary among CH versions
 var (
-	httpExcBaseRe    = regexp.MustCompile(`^.*Code: (?P<code>\d+)\W+(?P<message>.*)`)
+	// The exception message can contain additional Code: prefixes, e.g. in object names.
+	httpExcBaseRe    = regexp.MustCompile(`^.*?Code: (?P<code>\d+)\W+(?P<message>.*)`)
 	httpExcVersionRe = regexp.MustCompile(`(?P<message>.*)\s+\(version.*`)
 	httpExcNameRe    = regexp.MustCompile(`(?P<message>.*)\s+\((?P<name>[A-Z_]+)\)`)
 )

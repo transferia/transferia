@@ -298,7 +298,10 @@ func (c *HTTPTarget) execDDL(executor func(distributed bool) error) error {
 	if c.distributedDDLEnabled != nil {
 		c.distributedDDLMu.Unlock()
 		if err := executor(*c.distributedDDLEnabled); err != nil {
-			return xerrors.Errorf("error executing DDL (distributed=%v): %w", *c.distributedDDLEnabled, err)
+			if *c.distributedDDLEnabled {
+				err = clickhouse_errors.WrapDistributedDDLError(err)
+			}
+			return xerrors.Errorf("error executing DDL (distributed=%v): %w", *c.distributedDDLEnabled, clickhouse_errors.WrapQueryError(err))
 		}
 		return nil
 	}
@@ -312,17 +315,18 @@ func (c *HTTPTarget) execDDL(executor func(distributed bool) error) error {
 	}
 
 	if !clickhouse_errors.IsDistributedDDLError(err) {
-		return xerrors.Errorf("error executing DDL: %w", err)
+		err = clickhouse_errors.WrapDistributedDDLError(err)
+		return xerrors.Errorf("error executing DDL: %w", clickhouse_errors.WrapQueryError(err))
 	}
 	c.logger.Error("Got distributed DDL error", log.Error(err))
 
 	if !c.cluster.SingleNode() {
 		c.logger.Error("cluster is not single node and distributed DDL is not available")
-		return clickhouse_errors.ForbiddenDistributedDDLError
+		return xerrors.Errorf("%w: %w", clickhouse_errors.ForbiddenDistributedDDLError, err)
 	}
 
 	if err := executor(false); err != nil {
-		return xerrors.Errorf("error executing DDL: %w", err)
+		return xerrors.Errorf("error executing DDL: %w", clickhouse_errors.WrapQueryError(err))
 	}
 	c.logger.Warn("disabling distributed DDL for cluster")
 	c.distributedDDLEnabled = ptr.Bool(false)

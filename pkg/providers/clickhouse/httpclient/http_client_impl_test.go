@@ -18,8 +18,10 @@ import (
 	"github.com/transferia/transferia/internal/logger"
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	chconn "github.com/transferia/transferia/pkg/connection/clickhouse"
+	"github.com/transferia/transferia/pkg/errors/coded"
 	"github.com/transferia/transferia/pkg/errors/codes"
 	"github.com/transferia/transferia/pkg/providers/clickhouse/conn"
+	clickhouse_errors "github.com/transferia/transferia/pkg/providers/clickhouse/errors"
 )
 
 func TestQueryStreamPreservesHTTPStatusAndClickHouseException(test *testing.T) {
@@ -48,6 +50,75 @@ func TestQueryStreamPreservesHTTPStatusAndClickHouseException(test *testing.T) {
 				require.ErrorAs(test, err, &serverError)
 				require.EqualValues(test, 516, serverError.Code)
 			}
+		})
+	}
+}
+
+func TestHTTPDDLPreservesExplicitClickHouseErrorCodes(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		query              string
+		response           string
+		expectedNativeCode int32
+		wrap               func(error) error
+		expectedCode       coded.Code
+	}{
+		{
+			name:               "access denied",
+			query:              "INSERT INTO t VALUES ('private-row-marker')",
+			response:           "Code: 497. DB::Exception: ssl_user: Not enough privileges (ACCESS_DENIED)",
+			expectedNativeCode: 497,
+			wrap:               clickhouse_errors.WrapQueryError,
+			expectedCode:       codes.DatabaseAccessDenied,
+		},
+		{
+			name:               "missing cluster",
+			query:              "CREATE TABLE t ON CLUSTER required_cluster (id UInt64) ENGINE = Memory",
+			response:           "Code: 701. DB::Exception: Requested cluster 'required_cluster' not found (CLUSTER_DOESNT_EXIST)",
+			expectedNativeCode: 701,
+			wrap:               clickhouse_errors.WrapDistributedDDLError,
+			expectedCode:       codes.ClickHouseDistributedDDLUnavailable,
+		},
+		{
+			name:               "missing cluster with range in name",
+			query:              "CREATE TABLE t ON CLUSTER `out of range` (id UInt64) ENGINE = Memory",
+			response:           "Code: 701. DB::Exception: Requested cluster 'out of range' not found (CLUSTER_DOESNT_EXIST)",
+			expectedNativeCode: 701,
+			wrap:               clickhouse_errors.WrapDistributedDDLError,
+			expectedCode:       codes.ClickHouseDistributedDDLUnavailable,
+		},
+		{
+			name:               "missing cluster with code in name",
+			query:              "CREATE TABLE t ON CLUSTER `Code: 42` (id UInt64) ENGINE = Memory",
+			response:           "Code: 701. DB::Exception: Requested cluster 'Code: 42' not found (CLUSTER_DOESNT_EXIST)",
+			expectedNativeCode: 701,
+			wrap:               clickhouse_errors.WrapDistributedDDLError,
+			expectedCode:       codes.ClickHouseDistributedDDLUnavailable,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+				writer.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(writer, tc.response)
+			}))
+			defer server.Close()
+			address := server.Listener.Addr().(*net.TCPAddr)
+			client, err := NewHTTPClientImpl(&stubParams{port: address.Port})
+			require.NoError(t, err)
+			defer client.CloseIdleConnections()
+			err = client.Exec(context.Background(), logger.Log, &chconn.Host{Name: "localhost", HTTPPort: address.Port}, tc.query, nil)
+			var exception *clickhouse_go.Exception
+			require.ErrorAs(t, err, &exception)
+			require.Equal(t, tc.expectedNativeCode, exception.Code)
+			var responseError *ResponseError
+			require.ErrorAs(t, err, &responseError)
+			require.Equal(t, http.StatusBadRequest, responseError.StatusCode)
+			require.Contains(t, err.Error(), "400 Bad Request")
+			require.NotContains(t, err.Error(), tc.query)
+			require.NotContains(t, err.Error(), "private-row-marker")
+			err = tc.wrap(err)
+			require.True(t, tc.expectedCode.Contains(err))
+			require.ErrorIs(t, err, exception)
 		})
 	}
 }

@@ -113,7 +113,7 @@ func (s *shardClient) execDistributedDDL(ctx context.Context, ddl string) error 
 		err = s.checkDDLTask(taskPath)
 	}
 
-	return err
+	return clickhouse_errors.WrapDistributedDDLError(err)
 }
 
 func (s *shardClient) checkDDLTask(taskPath string) error {
@@ -186,7 +186,7 @@ func (s *shardClient) ExecDDL(fn ch_db_model.DDLFactory) error {
 			_, err = s.db.ExecContext(ctx, q)
 		}
 		if err != nil {
-			return xerrors.Errorf("error executing DDL (distributed=%v, query_id=%s): %w", *s.distributedDDLEnabled, queryID, err)
+			return xerrors.Errorf("error executing DDL (distributed=%v, query_id=%s): %w", *s.distributedDDLEnabled, queryID, clickhouse_errors.WrapQueryError(err))
 		}
 		return nil
 	}
@@ -201,7 +201,7 @@ func (s *shardClient) ExecDDL(fn ch_db_model.DDLFactory) error {
 		return nil
 	}
 	if !clickhouse_errors.IsDistributedDDLError(err) {
-		return xerrors.Errorf("error executing distributed DDL: %w", err)
+		return xerrors.Errorf("error executing distributed DDL: %w", clickhouse_errors.WrapQueryError(err))
 	}
 
 	q, err = fn(false, s.topology.ClusterName())
@@ -209,7 +209,7 @@ func (s *shardClient) ExecDDL(fn ch_db_model.DDLFactory) error {
 		return xerrors.Errorf("error getting DDL query: %w", err)
 	}
 	if _, err = s.db.ExecContext(ctx, q); err != nil {
-		return xerrors.Errorf("error executing non-distributed DDL (query_id=%s): %w", queryID, err)
+		return xerrors.Errorf("error executing non-distributed DDL (query_id=%s): %w", queryID, clickhouse_errors.WrapQueryError(err))
 	}
 	s.distributedDDLEnabled = ptr.Bool(false)
 	return nil
@@ -335,7 +335,7 @@ func (h *hostClient) ExecDDL(fn ch_db_model.DDLFactory) error {
 	queryID := newQueryID("host-ddl")
 	ctx := clickhouse_go.Context(context.Background(), clickhouse_go.WithQueryID(queryID))
 	if _, err = h.db.ExecContext(ctx, q); err != nil {
-		return xerrors.Errorf("error executing host DDL (query_id=%s): %w", queryID, err)
+		return xerrors.Errorf("error executing host DDL (query_id=%s): %w", queryID, clickhouse_errors.WrapQueryError(err))
 	}
 	return nil
 }

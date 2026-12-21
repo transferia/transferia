@@ -11,6 +11,29 @@ import (
 	error_codes "github.com/transferia/transferia/pkg/errors/codes"
 )
 
+func TestClickHouseQueryPermissions(t *testing.T) {
+	require.True(t, error_codes.ClickHouseDistributedDDLUnavailable.Contains(ForbiddenDistributedDDLError))
+	cause := &clickhouse.Exception{Code: 497, Message: "Access denied"}
+	err := WrapQueryError(xerrors.Errorf("create table: %w", cause))
+	require.True(t, error_codes.DatabaseAccessDenied.Contains(err))
+	require.ErrorIs(t, err, cause)
+	for _, message := range []string{"", "Insert queries are prohibited", "Replicated DDL queries are disabled"} {
+		err := xerrors.Errorf("query: %w", &clickhouse.Exception{Code: 392, Message: message})
+		require.Same(t, err, WrapQueryError(err))
+	}
+	cause = &clickhouse.Exception{Code: 392, Message: "Distributed DDL is prohibited"}
+	err = WrapQueryError(xerrors.Errorf("create table: %w", cause))
+	require.True(t, error_codes.ClickHouseDistributedDDLUnavailable.Contains(err))
+	require.ErrorIs(t, err, cause)
+
+	// ZooKeeper can be unavailable during an ordinary insert as well.
+	insertErr := xerrors.Errorf("insert: %w", &clickhouse.Exception{Code: 225, Message: "ZooKeeper is unavailable"})
+	require.Same(t, insertErr, WrapQueryError(insertErr))
+	missingCluster := &clickhouse.Exception{Code: 701, Message: "Requested cluster 'cluster' not found"}
+	require.Same(t, missingCluster, WrapQueryError(missingCluster))
+	require.False(t, IsDistributedDDLError(missingCluster))
+}
+
 func TestWrapConnectError(t *testing.T) {
 	require.NoError(t, WrapConnectError(nil))
 
@@ -22,7 +45,7 @@ func TestWrapConnectError(t *testing.T) {
 	dns := xerrors.Errorf("query error: %w", &net.DNSError{Err: "no such host", Name: "ch.example"})
 	require.True(t, error_codes.Dial.Contains(WrapConnectError(dns)))
 
-	auth := xerrors.Errorf("query error: %w", &clickhouse.Exception{Code: authenticationFailedCode, Message: "Authentication failed"})
+	auth := xerrors.Errorf("query error: %w", &clickhouse.Exception{Code: 516, Message: "Authentication failed"})
 	require.True(t, error_codes.InvalidCredential.Contains(WrapConnectError(auth)))
 
 	alreadyCoded := coded.Errorf(error_codes.ClickHouseSSLRequired, "ssl: %w", auth)
