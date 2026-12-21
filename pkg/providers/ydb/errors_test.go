@@ -1,6 +1,7 @@
 package ydb
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -15,6 +16,36 @@ func requireCode(t *testing.T, err error, expected coded.Code) {
 	var ce coded.CodedError
 	require.ErrorAs(t, err, &ce)
 	require.Equal(t, expected, ce.Code())
+}
+
+func TestTopicDiscoveryAndMissingDatabase(t *testing.T) {
+	missing := xerrors.New("Discovery for all topics failed. The last error was: no path")
+	err := xerrors.Errorf("start reader: %w", missing)
+	wrapped := WrapYDBError(err)
+	requireCode(t, wrapped, error_codes.YDBNotFound)
+	require.ErrorIs(t, wrapped, missing)
+	unknown := xerrors.New("Discovery for all topics failed. The last error was: no path to host")
+	require.Same(t, unknown, WrapYDBError(unknown))
+	requireCode(t, WrapYDBError(grpc_status.Error(grpc_codes.NotFound, "database not found")), error_codes.YDBNotFound)
+	for _, message := range []string{
+		"operation/NOT_FOUND (code = 400140)",
+		"operation/GENERIC_ERROR (code = 400080, issues = [{'Discovery for all topics failed. The last error was: no path'}])",
+	} {
+		cause := xerrors.New(message)
+		wrapped := WrapYDBError(xerrors.Errorf("federation discovery failed: %w", cause))
+		requireCode(t, wrapped, error_codes.YDBNotFound)
+		require.ErrorIs(t, wrapped, cause)
+		previous := grpc_status.Error(grpc_codes.Unavailable, "connection reset by peer")
+		joined := errors.Join(xerrors.Errorf("non-retryable discovery error: %w", cause), previous)
+		wrapped = WrapYDBError(xerrors.Errorf("open federated driver: %w", joined))
+		requireCode(t, wrapped, error_codes.YDBNotFound)
+		require.ErrorIs(t, wrapped, cause)
+		require.ErrorIs(t, wrapped, previous)
+	}
+	unknown = xerrors.New("operation/GENERIC_ERROR (code = 400080, issues = [{'Discovery for all topics failed. The last error was: no path to host'}])")
+	require.Same(t, unknown, WrapYDBError(unknown))
+	legacy := coded.Errorf(error_codes.MissingData, "topic not found: %w", missing)
+	require.Same(t, legacy, WrapYDBError(legacy))
 }
 
 func TestWrapYDBError(t *testing.T) {

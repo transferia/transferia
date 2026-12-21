@@ -6,16 +6,12 @@ import (
 
 	"github.com/transferia/transferia/internal/logger"
 	"github.com/transferia/transferia/library/go/core/xerrors"
-	"github.com/transferia/transferia/pkg/errors/coded"
-	error_codes "github.com/transferia/transferia/pkg/errors/codes"
 	"github.com/transferia/transferia/pkg/providers/ydb/logadapter"
 	"github.com/transferia/transferia/pkg/xtls"
 	ydb_go_sdk "github.com/ydb-platform/ydb-go-sdk/v3"
 	ydb_credentials "github.com/ydb-platform/ydb-go-sdk/v3/credentials"
 	"github.com/ydb-platform/ydb-go-sdk/v3/sugar"
 	"github.com/ydb-platform/ydb-go-sdk/v3/trace"
-	grpc_codes "google.golang.org/grpc/codes"
-	grpc_status "google.golang.org/grpc/status"
 )
 
 func newYDBDriver(
@@ -36,9 +32,6 @@ func newYDBDriver(
 	}, additionalOpts...)
 	d, err := ydb_go_sdk.Open(ctx, sugar.DSN(instance, database, sugar.WithSecure(secure)), opts...)
 	if err != nil {
-		if s, ok := grpc_status.FromError(err); ok && s.Code() == grpc_codes.NotFound {
-			return nil, coded.Errorf(error_codes.YDBNotFound, "Cannot create YDB driver: %w", err)
-		}
 		return nil, xerrors.Errorf("Cannot create YDB driver: %w", WrapYDBError(err))
 	}
 	return d, nil

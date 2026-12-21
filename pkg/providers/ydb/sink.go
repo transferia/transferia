@@ -904,7 +904,7 @@ func (s *sinker) insert(tablePath ydbPath, batch []abstract.ChangeItem) error {
 			return nil
 		})
 		if err != nil {
-			return xerrors.Errorf("unable to insert with legacy writer:\n %w", err)
+			return xerrors.Errorf("unable to insert with legacy writer:\n %w", WrapYDBError(err))
 		}
 
 		return nil
@@ -918,7 +918,7 @@ func (s *sinker) insert(tablePath ydbPath, batch []abstract.ChangeItem) error {
 			s.logger.Warn("ignoring row too large error as per IgnoreRowTooLargeErrors option")
 			return nil
 		}
-		return xerrors.Errorf("unable to bulk upsert table %v: %w", tableFullPath, err)
+		return xerrors.Errorf("unable to bulk upsert table %v: %w", tableFullPath, WrapYDBError(err))
 	}
 
 	return nil
