@@ -265,7 +265,7 @@ func (s *sinker) Push(input []abstract.ChangeItem) error {
 	rotationBatches := map[string][]abstract.ChangeItem{}
 	if s.config.PushWal() {
 		if err := s.pushWal(input); err != nil {
-			return xerrors.Errorf("unable to push WAL: %w", err)
+			return xerrors.Errorf("unable to push WAL: %w", provider_yt.WrapYTError(err))
 		}
 	}
 
@@ -295,7 +295,7 @@ func (s *sinker) Push(input []abstract.ChangeItem) error {
 			// note: does not affect rotated tables
 			exists, err := s.ytClient.NodeExists(context.Background(), tableYPath, nil)
 			if err != nil {
-				return xerrors.Errorf("Unable to check path %v for existence: %w", tableYPath, err)
+				return xerrors.Errorf("Unable to check path %v for existence: %w", tableYPath, provider_yt.WrapYTError(err))
 			}
 			if !exists {
 				continue
@@ -307,7 +307,7 @@ func (s *sinker) Push(input []abstract.ChangeItem) error {
 				Recursive: s.config.Rotation() != nil, // for rotation tables child is a directory with sub nodes see DTSUPPORT-852
 				Force:     true,
 			}); err != nil {
-				return xerrors.Errorf("unable to remove node: %w", err)
+				return xerrors.Errorf("unable to remove node: %w", provider_yt.WrapYTError(err))
 			}
 		case abstract.InsertKind, abstract.UpdateKind, abstract.DeleteKind:
 			rotationBatches[rotatedName] = append(rotationBatches[rotatedName], item)
@@ -323,7 +323,8 @@ func (s *sinker) Push(input []abstract.ChangeItem) error {
 	}
 
 	if err := s.pushBatchesParallel(rotationBatches); err != nil {
-		return xerrors.Errorf("unable to push batches: %w", err)
+		// ParallelDo retains only the last error as a cause; earlier failures may remain unclassified.
+		return xerrors.Errorf("unable to push batches: %w", provider_yt.WrapYTError(err))
 	}
 	s.metrics.Elapsed.RecordDuration(time.Since(start))
 	return nil
@@ -626,7 +627,7 @@ func NewSinker(
 ) (abstract.Sinker, error) {
 	result, err := newSinker(cfg, transferID, logger, registry)
 	if err != nil {
-		return nil, xerrors.Errorf("failed to create pure YT sink: %w", err)
+		return nil, xerrors.Errorf("failed to create pure YT sink: %w", provider_yt.WrapYTError(err))
 	}
 
 	return result, nil

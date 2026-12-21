@@ -45,6 +45,7 @@ func TestWrapYTError(t *testing.T) {
 
 	t.Run("yt error codes are mapped", func(t *testing.T) {
 		cases := map[yterrors.ErrorCode]coded.Code{
+			yterrors.CodeUserBanned:                        codes.YTAccessDenied,
 			yterrors.CodeAccountLimitExceeded:              codes.YTAccountLimitExceeded,
 			yterrors.CodeAuthorizationError:                codes.YTAccessDenied,
 			yterrors.CodeResolveError:                      codes.YTPathNotFound,

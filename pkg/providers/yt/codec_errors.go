@@ -35,7 +35,8 @@ func ytErrorCode(err error) coded.Code {
 		return codes.YTInvalidTableErasureCodec
 	case yterrors.ContainsErrorCode(err, yterrors.CodeAccountLimitExceeded):
 		return codes.YTAccountLimitExceeded
-	case yterrors.ContainsErrorCode(err, yterrors.CodeAuthorizationError):
+	case yterrors.ContainsErrorCode(err, yterrors.CodeAuthorizationError),
+		yterrors.ContainsErrorCode(err, yterrors.CodeUserBanned):
 		return codes.YTAccessDenied
 	case yterrors.ContainsErrorCode(err, yterrors.CodeResolveError):
 		return codes.YTPathNotFound
