@@ -174,7 +174,8 @@ func (t *TableState) ResolvePublicationCommand(ctx context.Context, hostName str
 func (t *TableState) RecordPendingTableCommand(ctx context.Context, ownedTable *ch_eo_common.OwnedTable, command *ch_eo_common.Command) error {
 	t.mutex.Lock()
 	defer t.mutex.Unlock()
-	if t.record.PendingTableCommands[ownedTable.ExpectedTableUUID] != nil {
+	key := t.record.PendingTableKey(ownedTable)
+	if t.record.PendingTableCommands[key] != nil {
 		return xerrors.New("previous table command is unresolved")
 	}
 	pendingTable := ch_eo_common.CopyOwnedTable(ownedTable)
@@ -182,15 +183,15 @@ func (t *TableState) RecordPendingTableCommand(ctx context.Context, ownedTable *
 	if t.record.PendingTableCommands == nil {
 		t.record.PendingTableCommands = make(map[string]*ch_eo_common.OwnedTable)
 	}
-	t.record.PendingTableCommands[ownedTable.ExpectedTableUUID] = pendingTable
+	t.record.PendingTableCommands[key] = pendingTable
 	return t.store.saveRecord(ctx, &t.record)
 }
 
 // ClearPendingTableCommand follows confirmation that the SQL/DDL has stopped.
-func (t *TableState) ClearPendingTableCommand(ctx context.Context, tableUUID string) error {
+func (t *TableState) ClearPendingTableCommand(ctx context.Context, table *ch_eo_common.OwnedTable) error {
 	t.mutex.Lock()
 	defer t.mutex.Unlock()
-	delete(t.record.PendingTableCommands, tableUUID)
+	delete(t.record.PendingTableCommands, t.record.PendingTableKey(table))
 	return t.store.saveRecord(ctx, &t.record)
 }
 

@@ -534,7 +534,7 @@ func testCheckpoint(table *transfer_state.TableState) CommandCheckpoint {
 			return table.RecordPublicationCommand(ctx, hostName, command)
 		}
 		if command == nil {
-			return table.ClearPendingTableCommand(ctx, ownedTable.ExpectedTableUUID)
+			return table.ClearPendingTableCommand(ctx, ownedTable)
 		}
 		return table.RecordPendingTableCommand(ctx, ownedTable, command)
 	}

@@ -963,7 +963,7 @@ func (s *Sink) operationsForTable(tableState *transfer_state.TableState) databas
 		if ownedTable == nil {
 			err = tableState.RecordPublicationCommand(ctx, hostName, command)
 		} else if command == nil {
-			err = tableState.ClearPendingTableCommand(ctx, ownedTable.ExpectedTableUUID)
+			err = tableState.ClearPendingTableCommand(ctx, ownedTable)
 		} else {
 			err = tableState.RecordPendingTableCommand(ctx, ownedTable, command)
 		}

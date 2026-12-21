@@ -245,7 +245,10 @@ func (s *tableCommands) publishTableOnNode(ctx context.Context, tableState *ch_e
 }
 
 func (s *tableCommands) dropOwnedTemporaryTable(ctx context.Context, temporaryTable *ch_eo_common.OwnedTable) error {
-	if err := s.fencePendingTableCommand(ctx, temporaryTable.ExpectedTableUUID); err != nil {
+	s.checkpointMutex.Lock()
+	pendingKey := s.table.PendingTableKey(temporaryTable)
+	s.checkpointMutex.Unlock()
+	if err := s.fencePendingTableCommand(ctx, pendingKey); err != nil {
 		return xerrors.Errorf("dropOwnedTemporaryTable: %w", err)
 	}
 	commandHostName, err := s.databaseOperations.resolveCommandHostName(ctx, temporaryTable.CommandHostName)
@@ -523,15 +526,16 @@ func (s *tableCommands) recordCommand(ctx context.Context, hostName string, owne
 		return xerrors.Errorf("checkpoint SQL command: %w", err)
 	}
 	if ownedTable != nil {
+		key := s.table.PendingTableKey(ownedTable)
 		if command == nil {
-			delete(s.table.PendingTableCommands, ownedTable.ExpectedTableUUID)
+			delete(s.table.PendingTableCommands, key)
 		} else {
 			if s.table.PendingTableCommands == nil {
 				s.table.PendingTableCommands = make(map[string]*ch_eo_common.OwnedTable)
 			}
 			pendingTable := ch_eo_common.CopyOwnedTable(ownedTable)
 			pendingTable.PendingCommand = ch_eo_common.CopyCommand(command)
-			s.table.PendingTableCommands[ownedTable.ExpectedTableUUID] = pendingTable
+			s.table.PendingTableCommands[key] = pendingTable
 		}
 		return nil
 	}

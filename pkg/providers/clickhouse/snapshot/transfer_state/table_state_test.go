@@ -90,6 +90,42 @@ func TestPublicationTransitionsPersistWithoutRebinding(test *testing.T) {
 	require.True(test, restored.DiscardOnCleanup())
 }
 
+func TestDropsWithSharedPreviousUUIDSurviveRestart(test *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		ctx := context.Background()
+		store := NewState(newSerialState(), "transfer", "operation")
+		table := store.NewTable(abstract.TableID{Name: "t"}, "t", "", true)
+		var candidates []ch_eo_common.NodeState
+		var oldTables []ch_eo_common.OwnedTable
+		for _, host := range []string{"replica1", "replica2"} {
+			table.AddReplica(host, 0, "shared-old-uuid")
+			candidate := ch_eo_common.NewTemporaryTable("__snapshot_", host, ch_eo_common.RoleCandidate)
+			candidates = append(candidates, ch_eo_common.NewCandidate(host, 0, *candidate, 2))
+			oldTables = append(oldTables, *ch_eo_common.NewOwnedTable(host, candidate.TableName, "shared-old-uuid"))
+		}
+		require.NoError(test, table.RecordCandidates(ctx, candidates))
+		firstDrop := ch_eo_common.NewCommand("session1", "DROP TABLE replica1_candidate SYNC")
+		if legacy {
+			first := oldTables[0]
+			first.PendingCommand = firstDrop
+			table.record.PendingTableCommands = map[string]*ch_eo_common.OwnedTable{first.ExpectedTableUUID: &first}
+			require.NoError(test, store.saveRecord(ctx, &table.record))
+		} else {
+			require.NoError(test, table.RecordPendingTableCommand(ctx, &oldTables[0], firstDrop))
+		}
+		require.NoError(test, table.RecordPendingTableCommand(ctx, &oldTables[1], ch_eo_common.NewCommand("session2", "DROP TABLE replica2_candidate SYNC")))
+		restored, err := store.LoadTable(ctx, table.StateKey())
+		require.NoError(test, err)
+		require.Len(test, restored.PendingTableUUIDs(), 2)
+		require.NoError(test, restored.ClearPendingTableCommand(ctx, &oldTables[1]))
+		keys := restored.PendingTableUUIDs()
+		require.Len(test, keys, 1)
+		require.Equal(test, firstDrop, restored.TableWithPendingCommand(keys[0]).PendingCommand)
+		require.NoError(test, restored.ClearPendingTableCommand(ctx, &oldTables[0]))
+		require.Empty(test, restored.PendingTableUUIDs())
+	}
+}
+
 func TestDiscardRetainsRecoveryMetadata(test *testing.T) {
 	for _, completed := range []bool{false, true} {
 		store := NewState(newSerialState(), "transfer", "operation")
