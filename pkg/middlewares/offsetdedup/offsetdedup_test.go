@@ -20,15 +20,16 @@ var (
 
 type offsetStoreStub struct {
 	lastPosition *Position
+	positionV2   *Position
 	loadErr      error
 	loadCalls    int
 	loadedTable  abstract.TableID
 }
 
-func (s *offsetStoreStub) LoadLastPosition(_ context.Context, _ abstract.Partition, tableID abstract.TableID) (*Position, error) {
+func (s *offsetStoreStub) LoadCheckpoint(_ context.Context, _ abstract.Partition, tableID abstract.TableID) (Checkpoint, error) {
 	s.loadCalls++
 	s.loadedTable = tableID
-	return s.lastPosition, s.loadErr
+	return Checkpoint{Legacy: s.lastPosition, V2: s.positionV2}, s.loadErr
 }
 
 type sinkStub struct {
@@ -415,6 +416,59 @@ func TestOffsetDedupSkipping(t *testing.T) {
 			require.Equal(t, 1, store.loadCalls)
 		})
 	}
+}
+
+func TestOffsetDedupLegacyCheckpointWithTransactionOffsets(t *testing.T) {
+	saved := Position{Offset: 10, Index: 1}
+	sink := &sinkStub{deferResult: true}
+	dd := newDedup(t, &offsetStoreStub{lastPosition: &saved}, sink)
+	items := makeItems(testTableID, []Position{{Offset: 100, Index: 0}, {Offset: 100, Index: 1}, {Offset: 200, Index: 0}})
+	items[0].QueueMessageMeta.SourcePositionV2 = &changeitem.QueuePosition{Offset: 10, Index: 1}
+	items[1].QueueMessageMeta.SourcePositionV2 = &changeitem.QueuePosition{Offset: 11, Index: 0}
+	items[2].QueueMessageMeta.SourcePositionV2 = &changeitem.QueuePosition{Offset: 120, Index: 0}
+
+	dd.AsyncV2Push(t.Context(), dd.ackCh, items)
+	require.Empty(t, dd.ackCh, "a mixed batch waits for the first successful write")
+	require.Equal(t, [][]Position{{{Offset: 100, Index: 1}, {Offset: 200, Index: 0}}}, sink.pushed)
+
+	sink.sendResult(t.Context(), nil)
+	require.Eventually(t, func() bool { return len(dd.ackCh) != 0 }, time.Second, time.Millisecond)
+	offsets, err := readResult(t, dd.ackCh)
+	require.NoError(t, err)
+	require.Empty(t, offsets, "an empty result must not release the skipped prefix")
+
+	sink.sendResult(t.Context(), []uint64{100})
+	require.Eventually(t, func() bool { return len(dd.ackCh) != 0 }, time.Second, time.Millisecond)
+	offsets, err = readResult(t, dd.ackCh)
+	require.NoError(t, err)
+	require.Equal(t, []uint64{100, 100}, offsets, "acknowledge the replay and the write together")
+
+	sink.sendResult(t.Context(), []uint64{200})
+	require.Eventually(t, func() bool { return len(dd.ackCh) != 0 }, time.Second, time.Millisecond)
+	offsets, err = readResult(t, dd.ackCh)
+	require.NoError(t, err)
+	require.Equal(t, []uint64{200}, offsets, "the skipped prefix is acknowledged only once")
+}
+
+func TestOffsetDedupPrefersSavedTransactionPosition(t *testing.T) {
+	store := &offsetStoreStub{lastPosition: &Position{Offset: 10, Index: 0}, positionV2: &Position{Offset: 100, Index: 0}}
+	sink := &sinkStub{}
+	dd := newDedup(t, store, sink)
+	items := makeItems(testTableID, []Position{{Offset: 100, Index: 0}, {Offset: 100, Index: 1}})
+	// Legacy would forward the replay and the newer event alike.
+	for i := range items {
+		items[i].QueueMessageMeta.SourcePositionV2 = &changeitem.QueuePosition{Offset: 11, Index: i}
+	}
+	dd.AsyncV2Push(t.Context(), dd.ackCh, items[:1])
+	require.Empty(t, sink.pushed)
+	require.Len(t, dd.ackCh, 1)
+	offsets, err := readResult(t, dd.ackCh)
+	require.NoError(t, err)
+	require.Equal(t, []uint64{100}, offsets)
+
+	dd.AsyncV2Push(t.Context(), dd.ackCh, items[1:])
+	require.Equal(t, [][]Position{{{Offset: 100, Index: 1}}}, sink.pushed)
+	require.Equal(t, 1, store.loadCalls)
 }
 
 func TestOffsetDedupSkippingKeepsLastOffsetPending(t *testing.T) {

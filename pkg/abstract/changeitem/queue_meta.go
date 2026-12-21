@@ -9,7 +9,8 @@ type QueueMessageMeta struct {
 	Offset uint64
 	Index  int
 
-	// SourcePositionV2 is optional. Offset and Index remain the active queue position.
+	// PostgreSQL PartitionSource uses Offset/Index for the transaction position
+	// and keeps the legacy WAL position here for checkpoint compatibility.
 	SourcePositionV2 *QueuePosition
 }
 

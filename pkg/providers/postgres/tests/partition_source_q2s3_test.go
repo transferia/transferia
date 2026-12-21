@@ -85,12 +85,12 @@ func TestPartitionSourceQueueToS3(t *testing.T) {
 		require.Equal(t, item.LSN, item.QueueMessageMeta.Offset)
 		require.Equal(t, item.Counter, item.QueueMessageMeta.Index)
 		require.NotNil(t, item.QueueMessageMeta.SourcePositionV2)
-		require.Greater(t, item.QueueMessageMeta.SourcePositionV2.Offset, item.LSN)
+		require.Greater(t, item.LSN, item.QueueMessageMeta.SourcePositionV2.Offset)
 		require.False(t, item.IsSystemTable())
 	}
-	first := items[0].QueueMessageMeta.SourcePositionV2
-	second := items[1].QueueMessageMeta.SourcePositionV2
-	third := items[2].QueueMessageMeta.SourcePositionV2
+	first := items[0].QueueMessageMeta
+	second := items[1].QueueMessageMeta
+	third := items[2].QueueMessageMeta
 	require.Equal(t, first.Offset, second.Offset, "COPY rows must share the transaction end LSN")
 	require.Zero(t, first.Index)
 	require.Equal(t, 1, second.Index)

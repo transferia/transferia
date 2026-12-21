@@ -20,6 +20,7 @@ import (
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/library/go/core/xerrors/multierr"
 	"github.com/transferia/transferia/pkg/abstract"
+	"github.com/transferia/transferia/pkg/abstract/changeitem"
 	"github.com/transferia/transferia/pkg/abstract/coordinator"
 	"github.com/transferia/transferia/pkg/abstract/model"
 	"github.com/transferia/transferia/pkg/errors/coded"
@@ -543,12 +544,16 @@ func (p *replication) parseWal2JsonChanges(xld *pglogrepl.XLogData) ([]abstract.
 				continue
 			}
 		}
-		// Only rows sent downstream can advance the acknowledged WAL position.
-		p.metrics.StartWaitingForPositionConfirmation(stats.OrderedPosition(nil, uint64(xld.WALStart)))
 		if err := p.changeProcessor.fixupChange(&changeItem, item.ColumnTypeOIDs, item.OldKeys.KeyTypeOids, i, xld.WALStart); err != nil {
 			//nolint:descriptiveerrors
 			return nil, err
 		}
+		if p.wal2jsonParser.includeTransactionPosition {
+			if err := promoteTransactionPosition(&changeItem); err != nil {
+				return nil, xerrors.Errorf("promote position for %s: %w", tableID.Fqtn(), err)
+			}
+		}
+		p.metrics.StartWaitingForPositionConfirmation(stats.OrderedPosition(nil, changeItem.LSN))
 
 		if err := abstract.ValidateChangeItem(&changeItem); err != nil {
 			logger.Log.Error(err.Error())
@@ -561,6 +566,17 @@ func (p *replication) parseWal2JsonChanges(xld *pglogrepl.XLogData) ([]abstract.
 
 	p.metrics.DecodeTime.RecordDuration(time.Since(st))
 	return changes, nil
+}
+
+// Promote the position before the receiver registers the event with the sequencer.
+func promoteTransactionPosition(item *abstract.ChangeItem) error {
+	position := item.QueueMessageMeta.SourcePositionV2
+	if position == nil {
+		return xerrors.Errorf("missing PostgreSQL transaction position at WAL LSN %d", item.LSN)
+	}
+	item.QueueMessageMeta.SourcePositionV2 = &changeitem.QueuePosition{Offset: item.LSN, Index: item.Counter}
+	item.LSN, item.Counter = position.Offset, position.Index
+	return nil
 }
 
 func newReplicationPublisher(

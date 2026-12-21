@@ -37,8 +37,7 @@ var _ abstract.QueueToS3Sink = (*OffsetDedup)(nil)
 //   - Index identifies a ChangeItem inside one offset. Position=(Offset, Index)
 //     is therefore the unique restart watermark inside the bound partition and
 //     table stream.
-//   - OffsetStore is a read-only view of the sink's durable state. The sink
-//     persists positions while OffsetDedup only loads the last one at startup.
+//   - OffsetStore reads the sink's durable checkpoint for replay at startup.
 //   - QueueResult is an acknowledgement candidate: its Offsets describe items
 //     completed by the sink or skipped by this middleware. OffsetDedup may
 //     delay or combine these offsets before returning them to the source.
@@ -55,14 +54,16 @@ var _ abstract.QueueToS3Sink = (*OffsetDedup)(nil)
 //
 //   - Recovery mode starts when OffsetStore returns a Position. Redelivered
 //     ChangeItems at or before that position are skipped. If a batch contains
-//     newer items, the skipped offsets remain pending until those newer items
-//     succeed in the sink; only then can both groups be acknowledged safely.
+//     newer items, the skipped offsets are prepended to the first sink ACK.
 //   - Live mode starts immediately for a fresh stream, or at the first position
-//     after the saved Position. All items are forwarded to the sink. From every
-//     successful sink result, the complete trailing group with the same offset
+//     after the saved Position. All items are forwarded to the sink. For ordinary
+//     queues the trailing group of equal offsets in each successful sink result
 //     is withheld until a later offset arrives. Seeing a later offset proves
 //     that all ChangeItems produced by the preceding source message have been
 //     observed, so that preceding offset is safe to acknowledge.
+//
+// For transaction offsets the source tracks completion, so the middleware
+// does not withhold the trailing group.
 //
 // The mutable state mirrors those concepts: skipThrough is the recovery
 // boundary, pendingSkippedOffsets waits for the first post-recovery sink
@@ -86,6 +87,8 @@ type OffsetDedup struct {
 	mu                        sync.Mutex
 	tableID                   *abstract.TableID
 	skipThrough               *Position
+	transactionOffsets        bool
+	compareLegacy             bool
 	pendingSkippedOffsets     []uint64
 	offsetsAwaitingNextOffset []uint64
 	closed                    bool
@@ -118,6 +121,8 @@ func NewOffsetDedup(
 		mu:                        sync.Mutex{},
 		tableID:                   nil,
 		skipThrough:               nil,
+		transactionOffsets:        false,
+		compareLegacy:             false,
 		pendingSkippedOffsets:     nil,
 		offsetsAwaitingNextOffset: nil,
 		closed:                    false,
@@ -148,13 +153,23 @@ func (o *OffsetDedup) forwardSinkResults() {
 	}
 }
 
-// modifySinkResult leaves the last offset uncommitted and, after skipping,
-// prepends offsets skipped before the saved position.
+// Only ordinary queue sources need us to withhold the trailing offset group.
 func (o *OffsetDedup) modifySinkResult(result abstract.AsyncPushResult) abstract.AsyncPushResult {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 
 	skippedOffsets := o.pendingSkippedOffsets
+	if o.transactionOffsets {
+		if len(skippedOffsets) == 0 || result.GetError() != nil {
+			return result
+		}
+		written, ok := result.GetResult().(abstract.QueueResult)
+		if !ok || len(written.Offsets) == 0 {
+			return result
+		}
+		o.pendingSkippedOffsets = nil
+		return abstract.NewQueueSourceAsyncPushResult(slices.Concat(skippedOffsets, written.Offsets), nil)
+	}
 	o.pendingSkippedOffsets = nil
 
 	if result.GetError() != nil {
@@ -236,8 +251,7 @@ func (o *OffsetDedup) routeBatch(
 	if o.closed {
 		return newPushAction(nil, abstract.NewQueueSourceAsyncPushResult(nil, abstract.AsyncPushConcurrencyErr))
 	}
-	tableID := items[0].TableID()
-	if err := o.lazyInitializeStream(streamCtx, sourceResults, tableID); err != nil {
+	if err := o.lazyInitializeStream(streamCtx, sourceResults, &items[0]); err != nil {
 		return newPushAction(nil, abstract.NewQueueSourceAsyncPushResult(nil, err))
 	}
 
@@ -260,7 +274,7 @@ func (o *OffsetDedup) routeBatch(
 func (o *OffsetDedup) lazyInitializeStream(
 	streamCtx context.Context,
 	sourceResults chan<- abstract.AsyncPushResult,
-	tableID abstract.TableID,
+	first *abstract.ChangeItem,
 ) error {
 	if o.sourceResults == nil {
 		o.streamCtx, o.stopStream = context.WithCancel(streamCtx)
@@ -271,14 +285,21 @@ func (o *OffsetDedup) lazyInitializeStream(
 		return xerrors.New("offset dedup requires one result channel per stream")
 	}
 
+	tableID := first.TableID()
 	if o.tableID == nil {
-		skipThrough, err := o.positionStore.LoadLastPosition(o.streamCtx, o.partition, tableID)
+		checkpoint, err := o.positionStore.LoadCheckpoint(o.streamCtx, o.partition, tableID)
 		if err != nil {
 			return xerrors.Errorf("load last position for table %s: %w", tableID.Fqtn(), err)
 		}
-		o.logger.Info("offset dedup loaded last position", log.Any("last_position", skipThrough), log.String("table", tableID.Fqtn()))
+		o.transactionOffsets = first.QueueMessageMeta.SourcePositionV2 != nil
+		if o.transactionOffsets && checkpoint.V2 != nil {
+			o.skipThrough = checkpoint.V2
+		} else {
+			o.skipThrough = checkpoint.Legacy
+			o.compareLegacy = o.transactionOffsets && checkpoint.Legacy != nil
+		}
+		o.logger.Info("offset dedup loaded last position", log.Any("last_position", o.skipThrough), log.String("table", tableID.Fqtn()))
 		o.tableID = &tableID
-		o.skipThrough = skipThrough
 	} else if *o.tableID != tableID {
 		return xerrors.Errorf("offset dedup supports one table per stream: initialized for %s, got %s", o.tableID.Fqtn(), tableID.Fqtn())
 	}
@@ -289,8 +310,15 @@ func (o *OffsetDedup) lazyInitializeStream(
 // first position after skipThrough.
 func (o *OffsetDedup) skipCommittedItems(items []abstract.ChangeItem) pushAction {
 	boundaryIndex := -1
-	for i, item := range items {
-		itemPosition := positionOf(item)
+	for i := range items {
+		itemPosition := positionOf(items[i])
+		if o.compareLegacy {
+			legacy := items[i].QueueMessageMeta.SourcePositionV2
+			if legacy == nil {
+				return newPushAction(nil, abstract.NewQueueSourceAsyncPushResult(nil, xerrors.New("missing legacy position during replay")))
+			}
+			itemPosition = Position(*legacy)
+		}
 		if itemPosition.Offset > o.skipThrough.Offset || (itemPosition.Offset == o.skipThrough.Offset && itemPosition.Index > o.skipThrough.Index) {
 			boundaryIndex = i
 			break
@@ -309,10 +337,6 @@ func (o *OffsetDedup) skipCommittedItems(items []abstract.ChangeItem) pushAction
 	}
 	itemsToWrite := items[boundaryIndex:]
 	o.skipThrough = nil
-	if len(itemsToWrite) == 0 {
-		return newPushAction(nil, abstract.NewQueueSourceAsyncPushResult(skippedOffsets, nil))
-	}
-
 	o.pendingSkippedOffsets = skippedOffsets
 	return newPushAction(itemsToWrite, nil)
 }

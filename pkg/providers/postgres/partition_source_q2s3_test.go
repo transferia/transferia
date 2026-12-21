@@ -59,7 +59,7 @@ func TestParseForQueueToS3FillsQueueMessageMeta(t *testing.T) {
 	items := []abstract.ChangeItem{
 		{ID: 1, LSN: 100, Counter: 0, Schema: "public", Table: "t"},
 		{ID: 1, LSN: 100, Counter: 1, Schema: "public", Table: TableConsumerKeeper},
-		{ID: 1, LSN: 101, Counter: 2, Schema: "public", Table: "t"},
+		{ID: 2, LSN: 101, Counter: 2, Schema: "public", Table: "t"},
 	}
 	require.NoError(t, publisher.sequencer.StartProcessing(items))
 
@@ -75,4 +75,8 @@ func TestParseForQueueToS3FillsQueueMessageMeta(t *testing.T) {
 	require.Equal(t, "slot-1", parsed[1].QueueMessageMeta.TopicName)
 	require.Equal(t, uint64(101), parsed[1].QueueMessageMeta.Offset)
 	require.Equal(t, 2, parsed[1].QueueMessageMeta.Index)
+
+	require.Zero(t, publisher.maxLsn, "the filtered event alone must not advance the slot")
+	require.NoError(t, p.ack(abstract.QueueResult{Offsets: []uint64{parsed[0].QueueMessageMeta.Offset}}))
+	require.Equal(t, uint64(100), publisher.maxLsn)
 }
