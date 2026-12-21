@@ -96,6 +96,8 @@ var (
 	PostgresTooManyConnections              = coded.Register("postgres", "too_many_connections")
 	PostgresUndefinedFunction               = coded.Register("postgres", "undefined_function")
 	PostgresWalSegmentRemoved               = coded.Register("postgres", "wal_segment_removed")
+	PostgresWal2JSONParseFailed             = coded.Register("postgres", "wal2json_parse_failed")
+	PostgresTableSchemaUnavailable          = coded.Register("postgres", "table_schema_unavailable")
 	PostgresPgDumpPermissionDenied          = coded.Register("postgres", "pg_dump_permission_denied")
 
 	// runtime

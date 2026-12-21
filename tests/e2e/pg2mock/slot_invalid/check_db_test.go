@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net"
 	"strconv"
 	"testing"
@@ -10,6 +11,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/transferia/transferia/pkg/abstract"
 	"github.com/transferia/transferia/pkg/abstract/model"
+	"github.com/transferia/transferia/pkg/errors/coded"
+	"github.com/transferia/transferia/pkg/errors/codes"
 	provider_postgres "github.com/transferia/transferia/pkg/providers/postgres"
 	"github.com/transferia/transferia/pkg/providers/postgres/pgrecipe"
 	"github.com/transferia/transferia/tests/helpers/delivery"
@@ -90,6 +93,68 @@ func TestPollingFailsOnSlotInvalidation(t *testing.T) {
 		require.Contains(t, err.Error(), "55000")
 	case <-time.After(30 * time.Second):
 		t.Fatal("timeout waiting for fatal polling error")
+	}
+}
+
+func TestPollingMissingTableSchema(t *testing.T) {
+	t.Setenv("YC", "1")
+	source := pgrecipe.RecipeSource(pgrecipe.WithInitDir("init_source"), pgrecipe.WithEdit(func(pg *provider_postgres.PgSource) {
+		pg.UsePolling = true
+		pg.IgnoreUnknownTables = false
+	}))
+	storage, err := provider_postgres.NewStorage(source.ToStorageParams(nil))
+	require.NoError(t, err)
+	defer storage.Close()
+	ctx := context.Background()
+	_, err = storage.Conn.Exec(ctx, "CREATE TABLE public.schema_test (id integer PRIMARY KEY)")
+	require.NoError(t, err)
+	defer func() {
+		_, err := storage.Conn.Exec(ctx, "DROP TABLE IF EXISTS public.schema_test, public.schema_test_renamed")
+		require.NoError(t, err)
+	}()
+	inserted := make(chan struct{}, 1)
+	sink := mocksink.NewMockSink(func(items []abstract.ChangeItem) error {
+		for _, item := range items {
+			if item.Table == "schema_test" && item.Kind == abstract.InsertKind {
+				select {
+				case inserted <- struct{}{}:
+				default:
+				}
+			}
+		}
+		return nil
+	})
+	transfer := transferhelpers.MakeTransfer(transferhelpers.GenerateTransferID(t.Name()), source, &model.MockDestination{
+		SinkerFactory: func() abstract.Sinker { return sink },
+		Cleanup:       model.DisabledCleanup,
+	}, abstract.TransferTypeIncrementOnly)
+	fatalErrCh := make(chan error, 1)
+	worker := delivery.Activate(t, transfer, func(err error) { fatalErrCh <- err })
+	defer func() { require.NoError(t, worker.CloseWithErr()) }()
+	_, err = storage.Conn.Exec(ctx, "INSERT INTO public.schema_test VALUES (1)")
+	require.NoError(t, err)
+	select {
+	case <-inserted:
+	case err := <-fatalErrCh:
+		t.Fatalf("replication failed before the schema changed: %v", err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("timeout waiting for the first replicated row")
+	}
+	// DELETE does not reload the table schema, so the renamed table reaches the missing-schema branch.
+	_, err = storage.Conn.Exec(ctx, "ALTER TABLE public.schema_test RENAME TO schema_test_renamed")
+	require.NoError(t, err)
+	_, err = storage.Conn.Exec(ctx, "DELETE FROM public.schema_test_renamed WHERE id = 1")
+	require.NoError(t, err)
+	select {
+	case err := <-fatalErrCh:
+		require.True(t, abstract.IsFatal(err))
+		require.True(t, codes.PostgresTableSchemaUnavailable.Contains(err), "%v", err)
+		description, ok := coded.GetShortDescription(codes.PostgresTableSchemaUnavailable)
+		require.True(t, ok)
+		require.Contains(t, description, "службу поддержки")
+		require.NotContains(t, description, "активируйте")
+	case <-time.After(30 * time.Second):
+		t.Fatal("timeout waiting for the missing schema error")
 	}
 }
 

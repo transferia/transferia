@@ -438,7 +438,7 @@ func (p *poller) pullChanges(recordResponseForMetrics func()) (*pollWindow, []ab
 				}
 				if !p.changeProcessor.hasSchemaForTable(changeItem.TableID()) {
 					if !p.config.IgnoreUnknownTables {
-						return nil, nil, abstract.NewFatalError(xerrors.Errorf("failed to load schema for a table %s added after replication had started", tableID.String()))
+						return nil, nil, abstract.NewFatalError(coded.Errorf(error_codes.PostgresTableSchemaUnavailable, "failed to load schema for a table %s added after replication had started", tableID.String()))
 					}
 					p.logger.Warn("failed to get a schema for a table added after replication started, skipping changes for this table", log.String("table", tableID.String()))
 					p.skippedTables[tableID] = true
@@ -512,8 +512,7 @@ func (p *poller) parseChange(raw []byte) ([]*Wal2JSONItem, error) {
 	changes, err = p.wal2jsonParser.Parse(raw)
 	if err != nil {
 		p.logger.Error("Cannot parse wal2json message", log.Error(err), log.String("data", walDataSample(raw)))
-		//nolint:descriptiveerrors
-		return nil, err
+		return nil, coded.New(error_codes.PostgresWal2JSONParseFailed, err)
 	}
 	if changes == nil {
 		return nil, nil

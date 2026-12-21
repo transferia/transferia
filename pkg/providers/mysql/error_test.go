@@ -8,12 +8,43 @@ import (
 	"testing"
 	"time"
 
+	mysql_driver "github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/go-sql-driver/mysql"
 	"github.com/stretchr/testify/require"
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/pkg/errors/coded"
 	"github.com/transferia/transferia/pkg/errors/codes"
 )
+
+func TestReplicationErrorCodes(t *testing.T) {
+	for _, tc := range []struct {
+		number  uint16
+		message string
+		want    coded.Code
+	}{
+		{1045, "access denied", codes.InvalidCredential},
+		{1044, "database access denied", codes.DatabaseAccessDenied},
+		{1227, "Access denied; you need (at least one of) the REPLICATION SLAVE privilege(s) for this operation", codes.DatabaseAccessDenied},
+		{1236, "Could not find first log file name in binary log index file", codes.MySQLBinlogFirstFileMissing},
+		{1236, "Cannot replicate because the source purged required binary logs", codes.MySQLBinlogFirstFileMissing},
+		{1236, "The master has purged binary logs containing GTIDs that the slave requires", codes.MySQLBinlogFirstFileMissing},
+		{1236, "The required binlog files have been purged", codes.MySQLBinlogFirstFileMissing},
+		{1236, "Client requested master to start replication from impossible position; the first event 'purged-bin.000001'", ""},
+		{1236, "log event entry exceeded max_allowed_packet", ""},
+	} {
+		cause := mysql_driver.NewError(tc.number, tc.message)
+		err := xerrors.Errorf("start sync: %w", cause)
+		got := wrapReplicationError(err)
+		require.ErrorIs(t, got, cause)
+		if tc.want == "" {
+			require.Same(t, err, got)
+		} else {
+			require.True(t, tc.want.Contains(got), tc.message)
+		}
+	}
+	large := coded.Errorf(codes.MySQLBinlogTransactionTooLarge, "large: %w", mysql_driver.NewError(1236, "purged"))
+	require.Same(t, large, wrapReplicationError(large))
+}
 
 func TestIsErrorCode(t *testing.T) {
 	correctErr := &mysql.MySQLError{Number: 1}

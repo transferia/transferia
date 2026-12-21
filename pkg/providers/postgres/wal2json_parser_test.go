@@ -8,10 +8,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pglogrepl"
 	"github.com/jackc/pgtype"
 	"github.com/stretchr/testify/require"
 	"github.com/transferia/transferia/pkg/abstract"
 	"github.com/transferia/transferia/pkg/abstract/changeitem"
+	"github.com/transferia/transferia/pkg/errors/coded"
 )
 
 var (
@@ -295,6 +297,24 @@ func TestWal2JsonTransactionPositionsAcrossChunks(t *testing.T) {
 			}
 			require.Equal(t, want, positions)
 		})
+	}
+}
+
+func TestStreamingErrorCodes(t *testing.T) {
+	for _, tc := range []struct {
+		data []byte
+		want string
+	}{
+		{[]byte("kek"), "postgres.wal2json_parse_failed"},
+		{[]byte(`{"xid":8,"nextlsn":"0/200","change":[{"kind":"insert","schema":"public","table":"new_table","columnnames":["id"],"columntypeoids":[23],"columnvalues":[1]}]}`), "postgres.table_schema_unavailable"},
+	} {
+		p := replication{wal2jsonParser: NewWal2JsonParser(), config: &PgSource{}, changeProcessor: &changeProcessor{}}
+		_, err := p.parseWal2JsonChanges(&pglogrepl.XLogData{WALData: tc.data})
+		p.wal2jsonParser.Close()
+		require.Error(t, err)
+		var classified coded.CodedError
+		require.ErrorAs(t, err, &classified)
+		require.Equal(t, tc.want, classified.Code().ID())
 	}
 }
 

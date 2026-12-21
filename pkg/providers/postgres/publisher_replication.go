@@ -476,7 +476,7 @@ func (p *replication) parseWal2JsonChanges(xld *pglogrepl.XLogData) ([]abstract.
 	items, err := p.wal2jsonParser.Parse(xld.WALData)
 	if err != nil {
 		logger.Log.Error("Cannot parse wal2json message", log.Error(err), log.String("data", walDataSample(xld.WALData)))
-		return nil, xerrors.Errorf("Cannot parse wal2json message: %w", err)
+		return nil, coded.Errorf(error_codes.PostgresWal2JSONParseFailed, "Cannot parse wal2json message: %w", err)
 	}
 	includeableFilter := abstract.NewIntersectionIncludeable(p.objectsFilter, p.config)
 	if err := validateChangeItemsPtrs(items); err != nil {
@@ -537,7 +537,7 @@ func (p *replication) parseWal2JsonChanges(xld *pglogrepl.XLogData) ([]abstract.
 			}
 			if !p.changeProcessor.hasSchemaForTable(changeItem.TableID()) {
 				if !p.config.IgnoreUnknownTables {
-					return nil, xerrors.Errorf("failed to load schema for a table %s added after replication had started", tableID.String())
+					return nil, coded.Errorf(error_codes.PostgresTableSchemaUnavailable, "failed to load schema for a table %s added after replication had started", tableID.String())
 				}
 				p.logger.Warn("failed to get a schema for a table added after replication started, skipping changes for this table", log.String("table", tableID.String()))
 				p.skippedTables[tableID] = true
@@ -702,7 +702,7 @@ func startReplication(
 			if strings.Contains(err.Error(), "no pg_hba.conf entry for replication connection") || strings.Contains(err.Error(), "replication connection") {
 				return nil, coded.Errorf(error_codes.PostgresReplicationConnectionNotAllowed, "error establishing replication connection: %w", err)
 			}
-			return nil, xerrors.Errorf("error establishing replication connection: %w", err)
+			return nil, xerrors.Errorf("error establishing replication connection: %w", pgerrors.Wrap(err))
 		}
 		rb.Add(func() {
 			if err := rConn.Close(context.Background()); err != nil {

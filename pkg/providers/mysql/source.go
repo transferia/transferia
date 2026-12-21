@@ -18,8 +18,6 @@ import (
 	"github.com/transferia/transferia/pkg/abstract"
 	"github.com/transferia/transferia/pkg/abstract/coordinator"
 	"github.com/transferia/transferia/pkg/abstract/model"
-	"github.com/transferia/transferia/pkg/errors/coded"
-	error_codes "github.com/transferia/transferia/pkg/errors/codes"
 	"github.com/transferia/transferia/pkg/format"
 	mysql_unmarshaller_replication "github.com/transferia/transferia/pkg/providers/mysql/unmarshaller/replication"
 	"github.com/transferia/transferia/pkg/stats"
@@ -295,14 +293,14 @@ func (p *publisher) Run(sink abstract.AsyncSink) error {
 		var mErr *mysql_driver.MyError
 		if xerrors.As(util.Unwrap(err), &mErr) && mErr.Code == mysql_driver.ER_MASTER_FATAL_ERROR_READING_BINLOG {
 			p.logger.Error("fatal canal error", log.Error(mErr))
-			return coded.Errorf(error_codes.MySQLBinlogFirstFileMissing, "fatal canal error (binlog): %w", abstract.NewFatalError(err))
+			return xerrors.Errorf("fatal canal error (binlog): %w", abstract.NewFatalError(wrapReplicationError(err)))
 		}
 		if !p.gtidReplication && p.stopped {
 			p.logger.Info("publisher was stopped, exiting...")
 			return nil
 		}
 		p.logger.Error("canal run failed", log.Error(err))
-		return xerrors.Errorf("failed to run canal: %w", err)
+		return xerrors.Errorf("failed to run canal: %w", wrapReplicationError(err))
 	}
 	if p.flusherErr != nil {
 		return xerrors.Errorf("flusher error: %w", p.flusherErr)
