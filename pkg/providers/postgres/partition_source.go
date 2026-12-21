@@ -112,7 +112,7 @@ func (p *queueToS3Replication) ack(pushResult abstract.QueueResult) error {
 		logger.Log.Error("sequence of processed offsets is incorrect", log.Error(err))
 		return err
 	}
-	p.replication.maxLsn = committedLsn
+	p.replication.recordDelivery(committedLsn)
 	return nil
 }
 
@@ -140,7 +140,7 @@ func (p *queueToS3Replication) parse(items []abstract.ChangeItem) ([]abstract.Ch
 			p.replication.mutex.Unlock()
 			return nil, xerrors.Errorf("unable to ack filtered offsets: %w", ackErr)
 		}
-		p.replication.maxLsn = committedLsn
+		p.replication.recordDelivery(committedLsn)
 		p.replication.mutex.Unlock()
 	}
 

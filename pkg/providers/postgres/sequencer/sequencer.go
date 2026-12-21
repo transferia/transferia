@@ -68,6 +68,16 @@ func (s *Sequencer) PushedOffsets(offsets []uint64) (uint64, error) {
 	return s.progress.updateCommitted(), nil
 }
 
+// MinPendingLSN returns the smallest undelivered LSN across all transactions,
+// or false if there are no undelivered rows. Transaction commit order can differ
+// from WAL order. This boundary is used only for metrics.
+func (s *Sequencer) MinPendingLSN() (uint64, bool) {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+
+	return s.progress.minPendingLSN()
+}
+
 func NewSequencer() *Sequencer {
 	return &Sequencer{
 		mutex:    sync.Mutex{},

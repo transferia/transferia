@@ -4,8 +4,16 @@ import "github.com/transferia/transferia/library/go/core/xerrors"
 
 // lsnTransaction contains all message lsns and ensures correct order
 type lsnTransaction struct {
-	lastLsn uint64   // last message lsn that was received
-	lsns    []uint64 // all the message lsns that were added, must go in increasing order
+	lastLsn                uint64   // last message lsn that was received
+	lsns                   []uint64 // all the message lsns that were added, must go in increasing order
+	pendingIndexForMetrics int      // index in the pending transaction heap; -1 when fully delivered
+}
+
+func (p *lsnTransaction) firstPendingLSN() uint64 {
+	if len(p.lsns) == 0 {
+		return 0
+	}
+	return p.lsns[0]
 }
 
 // appendLsn checks that we append lsns in nondecreasing order only.
@@ -66,8 +74,9 @@ func (p *lsnTransaction) removeLsn(pushedLsns []uint64) error {
 
 func newLsnTransaction() *lsnTransaction {
 	return &lsnTransaction{
-		lsns:    make([]uint64, 0),
-		lastLsn: 0,
+		lsns:                   make([]uint64, 0),
+		lastLsn:                0,
+		pendingIndexForMetrics: -1,
 	}
 }
 

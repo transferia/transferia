@@ -104,3 +104,48 @@ func TestPushedOffsets(t *testing.T) {
 		require.Error(t, err)
 	})
 }
+
+func TestMinPendingLSN(t *testing.T) {
+	s := NewSequencer()
+	check := func(expected uint64, expectedPending bool) {
+		t.Helper()
+		lsn, pending := s.MinPendingLSN()
+		require.Equal(t, expected, lsn)
+		require.Equal(t, expectedPending, pending)
+	}
+	check(0, false)
+	items := []abstract.ChangeItem{{ID: 1, LSN: 20}, {ID: 1, LSN: 30}, {ID: 2, LSN: 10}, {ID: 2, LSN: 10}, {ID: 2, LSN: 40}}
+	require.NoError(t, s.StartProcessing(items))
+	check(10, true)
+	_, err := s.PushedOffsets([]uint64{10})
+	require.NoError(t, err)
+	check(10, true)
+	_, err = s.PushedOffsets([]uint64{10})
+	require.NoError(t, err)
+	check(20, true)
+	_, err = s.Pushed(items[:2])
+	require.NoError(t, err)
+	check(40, true)
+	_, err = s.PushedOffsets([]uint64{40, 41})
+	require.Error(t, err)
+	check(0, false)
+	// The last transaction can receive new rows after all its earlier rows were delivered.
+	require.NoError(t, s.StartProcessing([]abstract.ChangeItem{{ID: 2, LSN: 40}}))
+	check(40, true)
+	_, err = s.Pushed([]abstract.ChangeItem{{ID: 2, LSN: 40}})
+	require.NoError(t, err)
+	check(0, false)
+}
+
+func BenchmarkMinPendingLSN(b *testing.B) {
+	s := NewSequencer()
+	items := make([]abstract.ChangeItem, 10000)
+	for i := range items {
+		items[i] = abstract.ChangeItem{ID: uint32(i + 1), LSN: uint64(i + 1)}
+	}
+	require.NoError(b, s.StartProcessing(items))
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		s.MinPendingLSN()
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 	"sync"
 	"time"
@@ -145,6 +146,39 @@ func (p *replication) sendError(err error) {
 	}
 }
 
+func (p *replication) startProcessing(items []abstract.ChangeItem) error {
+	p.mutex.Lock()
+	defer p.mutex.Unlock()
+
+	if err := p.sequencer.StartProcessing(items); err != nil {
+		return err
+	}
+	// Logical decoding can deliver transactions with decreasing LSNs.
+	var maxLSNForMetrics uint64
+	for _, item := range items {
+		maxLSNForMetrics = max(maxLSNForMetrics, item.LSN)
+	}
+	if len(items) != 0 {
+		p.metrics.StartWaitingForPositionConfirmation(stats.OrderedPosition(nil, maxLSNForMetrics))
+	}
+	return nil
+}
+
+// Called with p.mutex held. The last transaction can be fully delivered long
+// before the next transaction makes its LSN safe to report to PostgreSQL.
+func (p *replication) recordDelivery(committedLsn uint64) {
+	p.maxLsn = committedLsn
+	// When nothing remains, clear all ranges, including older, higher LSNs.
+	confirmedForMetrics := uint64(math.MaxUint64)
+	if pendingLSN, hasPending := p.sequencer.MinPendingLSN(); hasPending {
+		if pendingLSN == 0 {
+			return
+		}
+		confirmedForMetrics = pendingLSN - 1
+	}
+	p.metrics.ConfirmPosition(stats.OrderedPosition(nil, confirmedForMetrics))
+}
+
 func (p *replication) ack(data []abstract.ChangeItem, pushSt time.Time) error {
 	p.mutex.Lock()
 	defer p.mutex.Unlock()
@@ -157,7 +191,7 @@ func (p *replication) ack(data []abstract.ChangeItem, pushSt time.Time) error {
 		logger.Log.Error("sequence of processed changeItems is incorrect", log.Error(err))
 		return err
 	} else {
-		p.maxLsn = committedLsn
+		p.recordDelivery(committedLsn)
 	}
 
 	p.metrics.PushTime.RecordDuration(time.Since(pushSt))
@@ -302,7 +336,6 @@ func (p *replication) standbyStatus() {
 		if err := p.replConn.SendStandbyStatusUpdate(ctx, statusUpdate); err != nil {
 			logger.Log.Warn("Unable to send standby status", log.Error(err))
 		} else {
-			p.metrics.ConfirmPosition(stats.OrderedPosition(nil, copiedMaxLsn))
 			p.logger.Infof("Heartbeat send %v", copiedMaxLsn)
 		}
 		if tracker, ok := p.slot.(*LsnTrackedSlot); ok && copiedMaxLsn > 0 {
@@ -442,7 +475,7 @@ func (p *replication) receiver(parseQ parsequeue.WaitableQueue[[]abstract.Change
 						p.metrics.Parsed.Add(parsedRows)
 					}
 
-					if err = p.sequencer.StartProcessing(res); err != nil {
+					if err = p.startProcessing(res); err != nil {
 						p.sendError(xerrors.Errorf("unable to start processing: %w", err))
 						return
 					}
