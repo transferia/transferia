@@ -6,6 +6,8 @@ import (
 
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/pkg/abstract"
+	"github.com/transferia/transferia/pkg/errors"
+	"github.com/transferia/transferia/pkg/errors/categories"
 	"github.com/transferia/transferia/pkg/parsequeue"
 	"go.ytsaurus.tech/library/go/core/log"
 )
@@ -137,7 +139,7 @@ func (p *QueueToS3ParseQueue[TData]) ackLoop() {
 		}
 
 		if pushResultForAck.GetError() != nil {
-			p.failWithError(xerrors.Errorf("push error: %w", pushResultForAck.GetError()))
+			p.failWithError(errors.CategorizedErrorf(categories.Target, "push error: %w", pushResultForAck.GetError()))
 			return
 		}
 

@@ -14,8 +14,11 @@ type ReplicationBlockage struct {
 	current metrics.Gauge
 	outcome string
 	code    string
+	stage   string
 	since   int64
 	attempt uint64
+
+	lastErrorAt metrics.GaugeVec
 }
 
 func New(registry metrics.Registry) *ReplicationBlockage {
@@ -24,31 +27,42 @@ func New(registry metrics.Registry) *ReplicationBlockage {
 		current: nil,
 		outcome: "",
 		code:    "",
+		stage:   "",
 		since:   0,
 		attempt: 0,
-		values:  registry.GaugeVec("replication.blocked_since", []string{"outcome", "error_code"}),
+		values:  registry.GaugeVec("replication.blocked_since", []string{"outcome", "error_code", "responsibility", "stage"}),
+
+		lastErrorAt: registry.GaugeVec("replication.last_error_at", nil),
 	}
-	b.set("clear", "none", 0)
+	b.lastErrorAt.With(nil).Set(0)
+	b.set("clear", "none", "none", 0)
 	return b
 }
 
 // The caller holds mu except during initial construction.
-func (b *ReplicationBlockage) set(outcome string, code string, value int64) {
-	if b.current == nil || b.outcome != outcome || b.code != code {
+func (b *ReplicationBlockage) set(outcome, code, stage string, value int64) {
+	if b.current == nil || b.outcome != outcome || b.code != code || b.stage != stage {
 		if b.current != nil {
 			b.current.Set(-1)
 		}
-		b.current = b.values.With(map[string]string{"outcome": outcome, "error_code": code})
+		b.current = b.values.With(map[string]string{
+			"outcome":        outcome,
+			"error_code":     code,
+			"responsibility": responsibility(code),
+			"stage":          stage,
+		})
 		b.outcome = outcome
 		b.code = code
+		b.stage = stage
 	}
 	b.current.Set(float64(value))
 }
 
-func (b *ReplicationBlockage) Failed(code string, fatal bool, now time.Time) {
+func (b *ReplicationBlockage) Failed(code, stage string, fatal bool, now time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.attempt++
+	b.lastErrorAt.With(nil).Set(float64(now.Unix()))
 	if b.since == 0 {
 		b.since = now.Unix()
 	}
@@ -59,7 +73,7 @@ func (b *ReplicationBlockage) Failed(code string, fatal bool, now time.Time) {
 	if code == "" {
 		code = "unspecified"
 	}
-	b.set(outcome, code, b.since)
+	b.set(outcome, code, stage, b.since)
 }
 
 // OnNextSuccessfulPush returns a recovery callback scoped to this attempt.
@@ -79,7 +93,7 @@ func (b *ReplicationBlockage) OnNextSuccessfulPush() func() {
 		defer b.mu.Unlock()
 		if b.attempt == attempt {
 			b.since = 0
-			b.set("clear", "none", 0)
+			b.set("clear", "none", "none", 0)
 		}
 	})
 }
@@ -90,4 +104,5 @@ func (b *ReplicationBlockage) Close() {
 	defer b.mu.Unlock()
 	b.attempt++
 	b.values.Reset()
+	b.lastErrorAt.Reset()
 }

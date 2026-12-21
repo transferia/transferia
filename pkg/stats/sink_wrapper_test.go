@@ -224,17 +224,25 @@ func TestWrapperStatsConcurrentLagUpdates(t *testing.T) {
 func TestRecoveryRequiresSuccessfulPushWithData(t *testing.T) {
 	registry := solomon.NewRegistry(nil)
 	blockage := blockagemetrics.New(registry)
-	blockage.Failed("test", false, time.Unix(100, 0))
+	blockage.Failed("test", "unknown", false, time.Unix(100, 0))
 	stats := NewReplicationAttemptMetricsWithRecovery(registry, blockage.OnNextSuccessfulPush()).BuildSinkStats(registry)
-	blocked := registry.GaugeVec("replication.blocked_since", []string{"outcome", "error_code"}).
-		With(map[string]string{"outcome": "retry", "error_code": "test"})
+	blocked := func() any {
+		values, err := registry.Gather()
+		require.NoError(t, err)
+		for _, m := range values.List() {
+			if m.Name() == "replication.blocked_since" && m.Labels()["error_code"] == "test" {
+				return m.Value()
+			}
+		}
+		return nil
+	}
 
 	start := time.Now()
 	data := []abstract.ChangeItem{{Kind: abstract.InsertKind, CommitTime: uint64(start.UnixNano())}}
 	stats.LogMaxReadLag(logger.Log, data)
 	stats.Log(logger.Log, start, nil, true)
 	stats.Log(logger.Log, start, []abstract.ChangeItem{abstract.MakeSynchronizeEvent()}, true)
-	require.Equal(t, float64(100), blocked.(*solomon.Gauge).Value())
+	require.Equal(t, float64(100), blocked())
 	stats.Log(logger.Log, start, data, true)
-	require.Equal(t, float64(-1), blocked.(*solomon.Gauge).Value())
+	require.Equal(t, float64(-1), blocked())
 }

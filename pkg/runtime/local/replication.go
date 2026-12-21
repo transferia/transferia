@@ -189,7 +189,7 @@ waitingForReplicationErr:
 	fatal := abstract.IsFatal(attemptErr)
 	if blockage != nil && ctx.Err() == nil {
 		code := errors.ToTransferStatusMessage(attemptErr).Code.ID()
-		blockage.Failed(code, fatal, time.Now())
+		blockage.Failed(code, blockagemetrics.FailureStage(attemptErr), fatal, time.Now())
 	}
 	reportTransferHealth(ctx, cp, transfer.ID, retryCount, attemptErr)
 

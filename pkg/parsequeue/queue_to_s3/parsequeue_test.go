@@ -12,6 +12,7 @@ import (
 	"github.com/transferia/transferia/internal/logger"
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/pkg/abstract"
+	"github.com/transferia/transferia/pkg/errors/categories"
 	"github.com/transferia/transferia/pkg/parsequeue"
 	mocksink "github.com/transferia/transferia/tests/helpers/mock_sink"
 )
@@ -278,6 +279,9 @@ func TestErrorPropagation(t *testing.T) {
 		require.Error(t, q.Error())
 		require.Contains(t, q.Error().Error(), "push error")
 		require.Contains(t, q.Error().Error(), pushErrMsg)
+		var categorized categories.CategorizedError
+		require.ErrorAs(t, q.Error(), &categorized)
+		require.Equal(t, categories.Target, categorized.Category())
 
 		require.LessOrEqual(t, ackCnt.Load(), int32(2))
 	})
@@ -315,6 +319,8 @@ func TestErrorPropagation(t *testing.T) {
 		require.Error(t, q.Error())
 		require.Contains(t, q.Error().Error(), "ack error")
 		require.Contains(t, q.Error().Error(), ackErrMsg)
+		var categorized categories.CategorizedError
+		require.False(t, xerrors.As(q.Error(), &categorized))
 
 		require.Equal(t, int32(3), ackCnt.Load())
 	})

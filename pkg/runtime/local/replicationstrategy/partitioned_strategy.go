@@ -16,6 +16,7 @@ import (
 	"github.com/transferia/transferia/pkg/sink_factory"
 	"github.com/transferia/transferia/pkg/source_factory"
 	"github.com/transferia/transferia/pkg/stats"
+	blockagemetrics "github.com/transferia/transferia/pkg/stats/replication_blocked_since"
 	backoffutil "github.com/transferia/transferia/pkg/util/backoff"
 	"github.com/transferia/transferia/pkg/util/set"
 	"go.ytsaurus.tech/library/go/core/log"
@@ -70,11 +71,16 @@ func (s *PartitionedStrategy) Run() error {
 			return nil
 
 		case <-s.errCh:
-			if err := s.stopRunnersAndLister(); err != nil {
-				return xerrors.Errorf("unable to stop runners during shutdown: %w", err)
-			}
+			stopErr := s.stopRunnersAndLister()
 			if err := s.runnerErrors(); err != nil {
+				if stopErr != nil {
+					// Cleanup diagnostics must not override the code or stage of the failure that stopped replication.
+					return xerrors.Errorf("running stopped with errors: %w; unable to stop runners during shutdown: %v", err, stopErr)
+				}
 				return xerrors.Errorf("running stopped with errors: %w", err)
+			}
+			if stopErr != nil {
+				return xerrors.Errorf("unable to stop runners during shutdown: %w", stopErr)
 			}
 			return nil
 		}
@@ -146,13 +152,13 @@ func (s *PartitionedStrategy) syncRunnersWithPartitions() error {
 
 		partitionSource, err := s.newSource(partition)
 		if err != nil {
-			return xerrors.Errorf("failed to create source: %w", err)
+			return xerrors.Errorf("failed to create source: %w", blockagemetrics.SourceInitError(err))
 		}
 
 		partitionSink, err := s.newSink(partition)
 		if err != nil {
 			partitionSource.Stop()
-			return xerrors.Errorf("failed to create sink: %w", err)
+			return xerrors.Errorf("failed to create sink: %w", blockagemetrics.SinkInitError(err))
 		}
 
 		currRunner := newPartitionRunner(partitionSource, partitionSink)
@@ -231,7 +237,7 @@ func (s *PartitionedStrategy) ensureLister() error {
 	if s.lister == nil {
 		lister, err := s.newLister()
 		if err != nil {
-			return err
+			return blockagemetrics.SourceInitError(err)
 		}
 		s.lister = lister
 	}

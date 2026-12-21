@@ -13,6 +13,11 @@ import (
 	"github.com/transferia/transferia/pkg/abstract"
 	"github.com/transferia/transferia/pkg/abstract/coordinator"
 	"github.com/transferia/transferia/pkg/abstract/model"
+	"github.com/transferia/transferia/pkg/errors"
+	"github.com/transferia/transferia/pkg/errors/categories"
+	"github.com/transferia/transferia/pkg/errors/coded"
+	"github.com/transferia/transferia/pkg/errors/codes"
+	blockagemetrics "github.com/transferia/transferia/pkg/stats/replication_blocked_since"
 	mocksink "github.com/transferia/transferia/tests/helpers/mock_sink"
 	"go.ytsaurus.tech/yt/go/schema"
 )
@@ -25,6 +30,16 @@ func TestPartitionedStrategy(t *testing.T) {
 			workerNum: 1,
 		},
 	}
+
+	t.Run("PartitionListerInitFailure", func(t *testing.T) {
+		strategy, err := NewPartitionedStrategy(transfer, cp, solomon.NewRegistry(solomon.NewRegistryOpts()), logger.Log, nil)
+		require.NoError(t, err)
+		cause := xerrors.New("unable to create partition lister")
+		strategy.newLister = func() (abstract.PartitionLister, error) { return nil, cause }
+		err = strategy.Run()
+		require.ErrorIs(t, err, cause)
+		require.Equal(t, "source_init", blockagemetrics.FailureStage(err))
+	})
 
 	t.Run("NewPartitionedStrategy", func(t *testing.T) {
 		partitionedStrategy, err := NewPartitionedStrategy(transfer, cp, solomon.NewRegistry(solomon.NewRegistryOpts()), logger.Log, nil)
@@ -120,6 +135,44 @@ func TestPartitionedStrategy(t *testing.T) {
 		// Assert
 		require.Error(t, <-errCh)
 		require.Len(t, partitionedStrategy.partitionToRunner, 1)
+	})
+
+	t.Run("RunnerAndCloseErrors", func(t *testing.T) {
+		for _, tc := range []struct {
+			name          string
+			cause         error
+			expectedStage string
+			expectedCode  coded.Code
+		}{
+			{"uncoded push", errors.CategorizedErrorf(categories.Target, "S3 upload failed"), "push", ""},
+			{"fatal source", abstract.NewFatalError(coded.Errorf(codes.TopicsOffsetRewind, "offset rewind")), "unknown", codes.TopicsOffsetRewind},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				strategy, err := NewPartitionedStrategy(transfer, cp, solomon.NewRegistry(solomon.NewRegistryOpts()), logger.Log, nil)
+				require.NoError(t, err)
+				partition := abstract.Partition{Topic: "test", Partition: 0}
+				srcData := newTestChangeItems(map[abstract.Partition][]string{partition: {"1"}})
+				strategy.newSource = newMockSourceFactory(srcData)
+				strategy.newLister = newMockListerFromData(srcData)
+				closeCause := errors.CategorizedErrorf(categories.Target, "S3 close failed: %w", coded.Errorf(codes.InvalidCredential, "access denied"))
+				strategy.newSink = func(_ abstract.Partition) (abstract.QueueToS3Sink, error) {
+					return &failingQueueToS3Sink{pushErr: tc.cause, closeErr: closeCause}, nil
+				}
+
+				err = strategy.Run()
+				require.ErrorIs(t, err, tc.cause)
+				require.Contains(t, err.Error(), closeCause.Error())
+				require.Equal(t, tc.expectedStage, blockagemetrics.FailureStage(err))
+				require.Equal(t, abstract.IsFatal(tc.cause), abstract.IsFatal(err))
+				var classified coded.CodedError
+				if tc.expectedCode == "" {
+					require.False(t, xerrors.As(err, &classified))
+				} else {
+					require.ErrorAs(t, err, &classified)
+					require.Equal(t, tc.expectedCode, classified.Code())
+				}
+			})
+		}
 	})
 
 	t.Run("ErrorInFewRunners", func(t *testing.T) {
@@ -508,6 +561,19 @@ func (m *sourceMock) Run(sink abstract.QueueToS3Sink) error {
 func (m *sourceMock) Stop() {
 	m.cancel()
 }
+
+type failingQueueToS3Sink struct {
+	pushErr  error
+	closeErr error
+}
+
+var _ abstract.QueueToS3Sink = (*failingQueueToS3Sink)(nil)
+
+func (s *failingQueueToS3Sink) AsyncV2Push(_ context.Context, resultCh chan<- abstract.AsyncPushResult, _ []abstract.ChangeItem) {
+	resultCh <- &abstract.QueueSourceAsyncPushResult{Result: abstract.QueueResult{}, Err: s.pushErr}
+}
+
+func (s *failingQueueToS3Sink) Close() error { return s.closeErr }
 
 type listerMock struct {
 	listPartitionsF func() ([]abstract.Partition, error)

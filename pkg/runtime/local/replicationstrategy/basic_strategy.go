@@ -17,6 +17,7 @@ import (
 	"github.com/transferia/transferia/pkg/source_factory"
 	"github.com/transferia/transferia/pkg/source_factory/eventsource"
 	"github.com/transferia/transferia/pkg/stats"
+	blockagemetrics "github.com/transferia/transferia/pkg/stats/replication_blocked_since"
 	"github.com/transferia/transferia/pkg/util"
 	"go.ytsaurus.tech/library/go/core/log"
 )
@@ -99,7 +100,7 @@ func NewBasicStrategy(transfer *model.Transfer, cp coordinator.Coordinator, regi
 	var err error
 	basicStrategy.sink, err = sink_factory.MakeAsyncSinkWithAttemptMetrics(transfer, new(model.TransferOperation), logger, registry, cp, middlewares.MakeConfig(middlewares.AtReplicationStage), attemptMetrics)
 	if err != nil {
-		return nil, errors.CategorizedErrorf(categories.Target, "failed to create sink: %w", err)
+		return nil, errors.CategorizedErrorf(categories.Target, "failed to create sink: %w", blockagemetrics.SinkInitError(err))
 	}
 
 	rollbacks := util.Rollbacks{}
@@ -121,17 +122,17 @@ func NewBasicStrategy(transfer *model.Transfer, cp coordinator.Coordinator, regi
 			basicStrategy.legacySource, err = source_factory.NewSource(transfer, logger, registry, cp, basicStrategy.attemptMetrics)
 		}
 		if err != nil {
-			return nil, errors.CategorizedErrorf(categories.Source, "failed to create source: %w", err)
+			return nil, errors.CategorizedErrorf(categories.Source, "failed to create source: %w", blockagemetrics.SourceInitError(err))
 		}
 	} else {
 		if replicationProvider, ok := dataProvider.(abstract2.ReplicationProvider); ok {
 			basicStrategy.replicationProvider = replicationProvider
 			if err := basicStrategy.replicationProvider.Init(); err != nil {
-				return nil, errors.CategorizedErrorf(categories.Source, "failed to initialize replication provider: %w", err)
+				return nil, errors.CategorizedErrorf(categories.Source, "failed to initialize replication provider: %w", blockagemetrics.SourceInitError(err))
 			}
 			basicStrategy.replicationSource, err = replicationProvider.CreateReplicationSource()
 			if err != nil {
-				return nil, errors.CategorizedErrorf(categories.Source, "failed to create replication source: %w", err)
+				return nil, errors.CategorizedErrorf(categories.Source, "failed to create replication source: %w", blockagemetrics.SourceInitError(err))
 			}
 		} else {
 			if err := dataProvider.Close(); err != nil {
