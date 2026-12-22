@@ -7,14 +7,14 @@ var (
 	// generic
 	DatabaseAccessDenied     = coded.Register("generic", "database_access_denied").SetFault(coded.User)
 	Dial                     = coded.Register("generic", "dial_error")
-	GenericNoPKey            = coded.Register("generic", "no_primary_key")
+	GenericNoPKey            = coded.Register("generic", "no_primary_key").SetFault(coded.User)
 	InvalidCredential        = coded.Register("generic", "invalid_credentials").SetFault(coded.User)
 	MissingData              = coded.Register("generic", "missing_data")
 	NetworkUnreachable       = coded.Register("generic", "network", "unreachable")
 	UnknownCluster           = coded.Register("generic", "unknown_cluster")
 	InvalidObjectIdentifier  = coded.Register("generic", "invalid_object_identifier")
 	NoTablesFound            = coded.Register("generic", "no_tables_found")
-	FilteredObjectNotFound   = coded.Register("generic", "filtered_object_not_found")
+	FilteredObjectNotFound   = coded.Register("generic", "filtered_object_not_found").SetFault(coded.User)
 	ShardedTransferTmpPolicy = coded.Register("generic", "sharded_transfer_tmp_policy")
 
 	// check endpoint
@@ -50,7 +50,7 @@ var (
 
 	// mysql
 	MySQLDNSResolutionFailed       = coded.Register("mysql", "dns_resolution_failed")
-	MySQLUnknownDatabase           = coded.Register("mysql", "unknown_database")
+	MySQLUnknownDatabase           = coded.Register("mysql", "unknown_database").SetFault(coded.User)
 	MySQLDecimalNotAllowed         = coded.Register("mysql", "decimal_not_allowed")
 	MySQLIncorrectSyntax           = coded.Register("mysql", "incorrect_syntax")
 	MySQLBinlogFirstFileMissing    = coded.Register("mysql", "binlog_first_file_missing")
@@ -66,8 +66,8 @@ var (
 
 	// postgres
 	PostgresAllHostsUnavailable             = coded.Register("postgres", "all_hosts_unavailable")
-	PostgresConnectionLimitTooLow           = coded.Register("postgres", "connection_limit_too_low")
-	PostgresDatabaseNotFound                = coded.Register("postgres", "database_not_found")
+	PostgresConnectionLimitTooLow           = coded.Register("postgres", "connection_limit_too_low").SetFault(coded.User)
+	PostgresDatabaseNotFound                = coded.Register("postgres", "database_not_found").SetFault(coded.User)
 	PostgresDDLApplyFailed                  = coded.Register("postgres", "ddl_apply_failed")
 	PostgresDDLPermissionDenied             = coded.Register("postgres", "ddl_permission_denied").SetFault(coded.User)
 	PostgresDDLUndefinedObject              = coded.Register("postgres", "ddl_undefined_object")
@@ -79,7 +79,7 @@ var (
 	PostgresInvalidSnapshot                 = coded.Register("postgres", "invalid_snapshot_identifier")
 	PostgresLockTimeout                     = coded.Register("postgres", "lock_timeout")
 	PostgresMasterUnavailable               = coded.Register("postgres", "master_unavailable")
-	PostgresNoPrimaryKeyCode                = coded.Register("postgres", "no_primary_key")
+	PostgresNoPrimaryKeyCode                = coded.Register("postgres", "no_primary_key").SetFault(coded.User)
 	PostgresObjectInUse                     = coded.Register("postgres", "object_in_use")
 	PostgresOutputPluginNotAllowed          = coded.Register("postgres", "output_plugin_not_allowed")
 	PostgresReplicationConnectionNotAllowed = coded.Register("postgres", "replication_connection_not_allowed")
@@ -111,7 +111,7 @@ var (
 	MissedCronWindow     = coded.Register("scheduler", "missed_cron_window")
 
 	// transformer
-	FilterColumnsEmpty = coded.Register("transformer", "filter_columns_empty")
+	FilterColumnsEmpty = coded.Register("transformer", "filter_columns_empty").SetFault(coded.User)
 
 	// ycdbaas
 	YcDBAASNoAliveHosts      = coded.Register("ycdbaas", "no_alive_hosts")
@@ -146,7 +146,7 @@ var (
 	GreenplumClusterUnavailable         = coded.Register("greenplum", "cluster_unavailable")
 
 	// connman
-	ConnmanPermissionDenied = coded.Register("connman", "permission_denied").SetFault(coded.User)
+	ConnmanPermissionDenied = coded.Register("connman", "permission_denied")
 
 	// topics (Logbroker / YDS sources)
 	TopicsOffsetRewind = coded.Register("topics", "offset_rewind")
@@ -172,7 +172,8 @@ var (
 	// yc
 	YCTopologyNoCommonZone                = coded.Register("yc", "topology_no_common_zone")
 	YCTopologySubnetAddressSpaceCollision = coded.Register("yc", "subnet_address_space_collision")
-	YCSecurityGroupsDoNotMatch            = coded.Register("yc", "subnet_security_groups_do_not_match")
+	YCSecurityGroupsDoNotMatch            = coded.Register("yc", "subnet_security_groups_do_not_match").
+						SetFault(coded.User)
 
 	// YT runtime
 	YTRuntimeGenericError          = coded.Register("yt_runtime", "generic_error")

@@ -2673,6 +2673,7 @@
   "pkg/stats/replication_blocked_since/README.md":"transfer_manager/go/pkg/stats/replication_blocked_since/README.md",
   "pkg/stats/replication_blocked_since/blockage.go":"transfer_manager/go/pkg/stats/replication_blocked_since/blockage.go",
   "pkg/stats/replication_blocked_since/blockage_test.go":"transfer_manager/go/pkg/stats/replication_blocked_since/blockage_test.go",
+  "pkg/stats/replication_blocked_since/gotest/canondata/result.json":"transfer_manager/go/pkg/stats/replication_blocked_since/gotest/canondata/result.json",
   "pkg/stats/replication_blocked_since/responsibility_test.go":"transfer_manager/go/pkg/stats/replication_blocked_since/responsibility_test.go",
   "pkg/stats/replication_blocked_since/stage.go":"transfer_manager/go/pkg/stats/replication_blocked_since/stage.go",
   "pkg/stats/replication_blocked_since/stage_test.go":"transfer_manager/go/pkg/stats/replication_blocked_since/stage_test.go",
