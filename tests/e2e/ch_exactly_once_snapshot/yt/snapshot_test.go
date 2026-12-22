@@ -38,7 +38,7 @@ func TestExactlyOnceSnapshot(test *testing.T) {
 				source := &provider_yt.YtSource{Cluster: os.Getenv("YT_PROXY"), YtProxy: os.Getenv("YT_PROXY"), Paths: []string{sourcePath}, RowIdxColumnName: "row_idx", DesiredPartSizeBytes: 1024}
 				target := eo.NewTarget(test, "")
 				connection := eo.OpenTarget(test, target)
-				_, err := connection.Exec("CREATE TABLE empty (id Int64, payload String) ENGINE = MergeTree ORDER BY id")
+				_, err := connection.Exec("CREATE TABLE empty (id Int64, payload String) ENGINE = " + eo.MergeTreeEngine(test) + " ORDER BY id")
 				require.NoError(test, err)
 				_, err = connection.Exec("INSERT INTO empty VALUES (42, 'stale')")
 				require.NoError(test, err)

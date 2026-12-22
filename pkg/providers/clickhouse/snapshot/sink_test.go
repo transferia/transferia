@@ -395,7 +395,7 @@ func TestIntegrationPoisonedAttempt(test *testing.T) {
 	runtime := abstract.TransformationRuntimeOpts{JobIndex: 0, ExactlyOnceSnapshot: true}
 	middleware := transformer.Sinker(nil, runtime, []abstract.Transformer{renameOrders}, logger.Log, solomon.NewRegistry(solomon.NewRegistryOpts()))
 	firstAttempt := middleware(sink)
-	init := abstract.ChangeItem{Kind: abstract.InitShardedTableLoad, Schema: "public", Table: "orders"}
+	init := abstract.ChangeItem{Kind: abstract.InitShardedTableLoad, Schema: "public", Table: "orders", TableSchema: snapshotTestSchema}
 	require.NoError(test, firstAttempt.Push([]abstract.ChangeItem{init}))
 	require.Equal(test, "t", loadSnapshotTable(test, sink, abstract.TableID{Name: "t"}).DestinationTableName())
 	init.Kind = abstract.InitTableLoad

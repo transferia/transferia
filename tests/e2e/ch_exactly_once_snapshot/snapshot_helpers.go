@@ -44,7 +44,7 @@ func NewTarget(test *testing.T, prefix string) *clickhouse_model.ChDestination {
 	databaseName += "_" + uuid.NewString()
 	connection := OpenTarget(test, target)
 	databaseEngine := "Atomic"
-	if strings.Contains(test.Name(), "/Replicated/") {
+	if isReplicatedDatabase(test) {
 		databaseEngine = "Replicated('/eo/" + databaseName + "', 'shard1', 'replica1')"
 	}
 	_, err := connection.Exec("CREATE DATABASE `" + databaseName + "` ENGINE = " + databaseEngine)
@@ -55,6 +55,14 @@ func NewTarget(test *testing.T, prefix string) *clickhouse_model.ChDestination {
 		require.NoError(test, err)
 	})
 	return target
+}
+
+// MergeTreeEngine returns the engine clause for a fixture table in the target database.
+func MergeTreeEngine(test *testing.T) string {
+	if isReplicatedDatabase(test) {
+		return "ReplicatedMergeTree('/eo/tables/{uuid}', '{replica}')"
+	}
+	return "MergeTree"
 }
 
 func OpenTarget(test *testing.T, target *clickhouse_model.ChDestination) *sql.DB {
@@ -135,4 +143,8 @@ func ForDatabases(test *testing.T, scenario func(*testing.T)) {
 	for _, engine := range []string{"Atomic", "Replicated"} {
 		test.Run(engine, scenario)
 	}
+}
+
+func isReplicatedDatabase(test *testing.T) bool {
+	return strings.Contains(test.Name(), "/Replicated/")
 }
