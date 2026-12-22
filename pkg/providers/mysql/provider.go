@@ -5,7 +5,6 @@ import (
 
 	"github.com/cenkalti/backoff/v4"
 	core_metrics "github.com/transferia/transferia/library/go/core/metrics"
-	"github.com/transferia/transferia/library/go/core/metrics/solomon"
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/pkg/abstract"
 	"github.com/transferia/transferia/pkg/abstract/coordinator"
@@ -50,10 +49,11 @@ var (
 )
 
 type Provider struct {
-	logger   log.Logger
-	registry core_metrics.Registry
-	cp       coordinator.Coordinator
-	transfer *model.Transfer
+	snapshotLifecycle snapshotLifecycle
+	logger            log.Logger
+	registry          core_metrics.Registry
+	cp                coordinator.Coordinator
+	transfer          *model.Transfer
 }
 
 func (p *Provider) SourceChecksumableStorage() (abstract.ChecksumableStorage, []abstract.TableDescription, error) {
@@ -202,7 +202,6 @@ func (p *Provider) Sink(middlewares.Config) (abstract.Sinker, error) {
 }
 
 func (p *Provider) Activate(ctx context.Context, task *model.TransferOperation, tables abstract.TableMap, callbacks providers.ActivateCallbacks) error {
-	registry := solomon.NewRegistry(solomon.NewRegistryOpts())
 	src, ok := p.transfer.Src.(*MysqlSource)
 	if !ok {
 		return xerrors.Errorf("unexpected source type: %T", p.transfer.Src)
@@ -218,87 +217,19 @@ func (p *Provider) Activate(ctx context.Context, task *model.TransferOperation, 
 		// mysql treat views as metadata, so no need to transfer them separately
 		model.ExcludeViews(tables)
 	}
-	if !p.transfer.SnapshotOnly() {
-		if src.IsHomo {
-			if err := CheckMySQLBinlogRowImageFormat(src, p.registry); err != nil {
-				return err
-			}
-		}
-		src.InitServerID(p.transfer.ID)
-		if err := SyncBinlogPosition(src, p.transfer.ID, p.cp, p.registry); err != nil {
-			return xerrors.Errorf("Cannot synchronize binlog position: %w", err)
-		}
-
-	}
-	if !p.transfer.IncrementOnly() {
-		if err := callbacks.Cleanup(tables); err != nil {
-			return xerrors.Errorf("Sinker cleanup failed: %w", err)
-		}
-		if err := loadMysqlSchema(p.transfer, task, registry, mysqlSchemaLoadRequest{
-			phase:       MysqlSchemaPhasePre,
-			steps:       preSteps,
-			tableFilter: nil,
-		}); err != nil {
-			return xerrors.Errorf("Cannot load schema from source database: %w", err)
-		}
-
-		if err := callbacks.CheckIncludes(tables); err != nil {
-			return xerrors.Errorf("Failed in accordance with configuration: %w", err)
-		}
-		if err := callbacks.Upload(tables); err != nil {
-			return xerrors.Errorf("Snapshot loading failed: %w", err)
-		}
-		afterSnapshotSteps, err := src.SchemaCopySteps(MysqlSchemaPhaseAfterSnapshot)
-		if err != nil {
-			return xerrors.Errorf("prepare MySQL after-snapshot schema copy: %w", err)
-		}
-		if afterSnapshotSteps.AnyStepIsTrue() {
-			if err := loadMysqlSchema(p.transfer, task, registry, mysqlSchemaLoadRequest{
-				phase:       MysqlSchemaPhaseAfterSnapshot,
-				steps:       afterSnapshotSteps,
-				tableFilter: newSchemaTableFilter(tables.ConvertToTableDescriptions()),
-			}); err != nil {
-				return xerrors.Errorf("finalize snapshot schema: %w", err)
-			}
-		}
-		if p.transfer.SnapshotOnly() {
-			if err := LoadMysqlSchema(p.transfer, task, registry, MysqlSchemaPhasePost); err != nil {
-				return xerrors.Errorf("Cannot load schema from source database: %w", err)
-			}
-		}
-	}
-	return nil
+	return p.snapshotLifecycle.Activate(ctx, task, tables, callbacks, preSteps)
 }
 
 func (p *Provider) Deactivate(ctx context.Context, task *model.TransferOperation) error {
-	if p.transfer.SnapshotOnly() {
-		return nil
-	}
-	src, ok := p.transfer.Src.(*MysqlSource)
-	if !ok {
-		return xerrors.Errorf("unexpected source type: %T", p.transfer.Src)
-	}
-	if err := RemoveTracker(src, p.transfer.ID, p.cp, p.registry); err != nil {
-		return xerrors.Errorf("Unable to remove tracker: %w", err)
-	}
-	if !p.transfer.IncrementOnly() {
-		if err := LoadMysqlSchema(p.transfer, task, solomon.NewRegistry(solomon.NewRegistryOpts()), MysqlSchemaPhasePost); err != nil {
-			return xerrors.Errorf("Cannot load schema from source database: %w", err)
-		}
-	}
-	return nil
+	return p.snapshotLifecycle.Deactivate(ctx, task)
 }
 
 func (p *Provider) CleanupSuitable(transferType abstract.TransferType) bool {
-	return transferType != abstract.TransferTypeSnapshotOnly
+	return p.snapshotLifecycle.CleanupSuitable(transferType)
 }
 
 func (p *Provider) CleanupSource(ctx context.Context) error {
-	src, ok := p.transfer.Src.(*MysqlSource)
-	if !ok {
-		return xerrors.Errorf("unexpected source type: %T", p.transfer.Src)
-	}
-	return RemoveTracker(src, p.transfer.ID, p.cp, p.registry)
+	return p.snapshotLifecycle.CleanupSource(ctx)
 }
 
 func (p *Provider) Update(ctx context.Context, addedTables []abstract.TableDescription) error {
@@ -311,9 +242,10 @@ func (p *Provider) Type() abstract.ProviderType {
 
 func New(lgr log.Logger, registry core_metrics.Registry, cp coordinator.Coordinator, transfer *model.Transfer, _ *model.TransferOperation) providers.Provider {
 	return &Provider{
-		logger:   lgr,
-		registry: registry,
-		cp:       cp,
-		transfer: transfer,
+		snapshotLifecycle: newStandardSnapshot(transfer, registry, cp),
+		logger:            lgr,
+		registry:          registry,
+		cp:                cp,
+		transfer:          transfer,
 	}
 }

@@ -150,3 +150,28 @@ func TestTrackedPositionKeepsLow32Bits(t *testing.T) {
 		require.Equal(t, tc.expected, pos, "offset %d", tc.offset)
 	}
 }
+
+func TestSnapshotActivationStopsOnIncludeError(t *testing.T) {
+	transfer := &model.Transfer{
+		Type: abstract.TransferTypeSnapshotOnly,
+		Src: &MysqlSource{ObjectTransferSettings: MysqlObjectTransferSettings{
+			Tables:                MysqlObjectTransferStageNever,
+			IndexesAndForeignKeys: MysqlObjectTransferStageNever,
+		}},
+		Dst: &MysqlDestination{},
+	}
+	p := New(nil, nil, nil, transfer, nil).(*Provider)
+	var calls []string
+	failure := errors.New("invalid includes")
+	callbacks := providers.ActivateCallbacks{
+		Cleanup:       func(abstract.TableMap) error { calls = append(calls, "cleanup"); return nil },
+		CheckIncludes: func(abstract.TableMap) error { calls = append(calls, "check"); return failure },
+		Upload:        func(abstract.TableMap) error { calls = append(calls, "upload"); return nil },
+	}
+	err := p.Activate(context.Background(), new(model.TransferOperation), abstract.TableMap{}, callbacks)
+	require.ErrorIs(t, err, failure)
+	require.Equal(t, []string{"cleanup", "check"}, calls)
+	require.False(t, p.CleanupSuitable(abstract.TransferTypeSnapshotOnly))
+	require.True(t, p.CleanupSuitable(abstract.TransferTypeSnapshotAndIncrement))
+	require.NoError(t, p.Deactivate(context.Background(), nil))
+}
