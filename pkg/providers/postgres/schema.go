@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgtype"
 	"github.com/jackc/pgx/v4"
 	"github.com/transferia/transferia/internal/logger"
 	"github.com/transferia/transferia/library/go/core/xerrors"
@@ -46,6 +47,7 @@ type SchemaExtractor struct {
 	flavour                  DBFlavour
 	collapseInheritTables    bool
 	disableCheckReplIdentity bool
+	selectedTableArgs        []any
 	logger                   log.Logger
 }
 
@@ -59,6 +61,7 @@ func NewSchemaExtractor() *SchemaExtractor {
 		collapseInheritTables:    false,
 		logger:                   logger.Log,
 		disableCheckReplIdentity: false,
+		selectedTableArgs:        nil,
 	}
 }
 
@@ -103,6 +106,27 @@ func (e *SchemaExtractor) WithLogger(logger log.Logger) *SchemaExtractor {
 func (e *SchemaExtractor) WithDisableReplicaIdentityFull(isDisable bool) *SchemaExtractor {
 	e.disableCheckReplIdentity = isDisable
 	return e
+}
+
+// Unnest both arrays together to preserve the schema/table pairs.
+const selectedTableFilter = " IN (SELECT * FROM unnest($1::text[], $2::text[]))"
+
+func (e *SchemaExtractor) selectTables(tables []tableIDWithInfo) error {
+	namespaces := make([]string, len(tables))
+	names := make([]string, len(tables))
+	for i, table := range tables {
+		namespaces[i], names[i] = table.ID.Namespace, table.ID.Name
+	}
+	// The source connection registers GenericArray for text[], but its Set does not accept []string.
+	var schemasArg, namesArg pgtype.TextArray
+	if err := schemasArg.Set(namespaces); err != nil {
+		return xerrors.Errorf("failed to encode schema names: %w", err)
+	}
+	if err := namesArg.Set(names); err != nil {
+		return xerrors.Errorf("failed to encode table names: %w", err)
+	}
+	e.selectedTableArgs = []any{&schemasArg, &namesArg}
+	return nil
 }
 
 // LoadSchema returns a settings-customized schema(s) of table(s) in PostgreSQL
@@ -201,8 +225,11 @@ func (e *SchemaExtractor) handleSchemasCollapasInheritTables(ctx context.Context
 	return result, nil
 }
 
-// listSchemaQuery returns a SQL query without placeholders when the given table is `nil`, or with two placeholders otherwise
 func (e *SchemaExtractor) listSchemaQuery(specificTable *abstract.TableID) string {
+	if specificTable == nil && e.selectedTableArgs != nil {
+		filter := "(cols.table_schema, cols.table_name)" + selectedTableFilter
+		return NewPostgreSQLFlavour().listSchemaQuery(e.excludeViews, filter)
+	}
 	return e.flavour.ListSchemaQuery(e.excludeViews, specificTable != nil, e.forbiddenSchemas, e.forbiddenTables)
 }
 
@@ -222,7 +249,7 @@ func (e *SchemaExtractor) tableToColumnsMapping(ctx context.Context, conn *pgx.C
 	if specificTable != nil {
 		rows, err = conn.Query(ctx, query, specificTable.Namespace, specificTable.Name)
 	} else {
-		rows, err = conn.Query(ctx, query)
+		rows, err = conn.Query(ctx, query, e.selectedTableArgs...)
 	}
 	if err != nil {
 		return nil, xerrors.Errorf("failed to execute schema retrieval SQL: %w", pgerrors.Wrap(err))
@@ -315,7 +342,6 @@ func (e *SchemaExtractor) tableToColumnsMapping(ctx context.Context, conn *pgx.C
 	return result, nil
 }
 
-// listPKeysQuery returns a SQL query without placeholders when the given table is `nil`, or with two placeholders otherwise
 func (e *SchemaExtractor) listPKeysQuery(specificTable *abstract.TableID) string {
 	// See documentation on PostgreSQL service relations and views used in this query:
 	// https://www.postgresql.org/docs/9.4/catalog-pg-class.html
@@ -391,6 +417,9 @@ ORDER BY row_number`,
 			if specificTable != nil {
 				return `ns.nspname = $1 AND c.relname = $2`
 			}
+			if e.selectedTableArgs != nil {
+				return "(ns.nspname, c.relname)" + selectedTableFilter
+			}
 			return fmt.Sprintf(`ns.nspname NOT IN (%[1]s) AND c.relname NOT IN (%[2]s)`, ListWithCommaSingleQuoted(e.forbiddenSchemas), ListWithCommaSingleQuoted(e.forbiddenTables))
 		}(),
 		func() string {
@@ -412,7 +441,7 @@ func (e *SchemaExtractor) tableToPKColumnsMapping(ctx context.Context, conn *pgx
 	if specificTable != nil {
 		rows, err = conn.Query(ctx, query, specificTable.Namespace, specificTable.Name)
 	} else {
-		rows, err = conn.Query(ctx, query)
+		rows, err = conn.Query(ctx, query, e.selectedTableArgs...)
 	}
 	if err != nil {
 		return nil, xerrors.Errorf("failed to execute SQL to list primary keys: %w", err)
@@ -432,6 +461,11 @@ func (e *SchemaExtractor) tableToPKColumnsMapping(ctx context.Context, conn *pgx
 		return nil, xerrors.Errorf("failed to get next row from primary keys list query: %w", err)
 	}
 
+	// Keep the same keys as when loading each selected table separately.
+	if specificTable == nil && e.selectedTableArgs != nil {
+		return result, nil
+	}
+
 	childParentMap, err := MakeChildParentMap(ctx, conn)
 	if err != nil {
 		return nil, xerrors.Errorf("failed while reading pg_inherits: %w", err)
@@ -446,7 +480,6 @@ func (e *SchemaExtractor) tableToPKColumnsMapping(ctx context.Context, conn *pgx
 	return result, nil
 }
 
-// replicaIdentityFullListTablesQuery returns a SQL query without placeholders when the given table is `nil`, or with two placeholders otherwise
 func (e *SchemaExtractor) replicaIdentityFullListTablesQuery(specificTable *abstract.TableID) string {
 	// See documentation on PostgreSQL service relations and views used in this query:
 	// https://www.postgresql.org/docs/10/catalog-pg-class.html
@@ -467,6 +500,9 @@ WHERE
 			if specificTable != nil {
 				return `nspname = $1 AND relname = $2`
 			}
+			if e.selectedTableArgs != nil {
+				return "(pgn.nspname, pgc.relname)" + selectedTableFilter
+			}
 			return fmt.Sprintf(`nspname NOT IN (%[1]s) AND relname NOT IN (%[2]s)`, ListWithCommaSingleQuoted(e.forbiddenSchemas), ListWithCommaSingleQuoted(e.forbiddenTables))
 		}(),
 	)
@@ -480,7 +516,7 @@ func (e *SchemaExtractor) replicaIdentityFullTables(ctx context.Context, conn *p
 	if specificTable != nil {
 		rows, err = conn.Query(ctx, query, specificTable.Namespace, specificTable.Name)
 	} else {
-		rows, err = conn.Query(ctx, query)
+		rows, err = conn.Query(ctx, query, e.selectedTableArgs...)
 	}
 	if err != nil {
 		return nil, xerrors.Errorf("failed to execute SQL: %w", err)

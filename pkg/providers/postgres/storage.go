@@ -84,6 +84,7 @@ type Storage struct {
 	sExTime                  time.Time
 	DisableCheckReplIdentity bool // Disables checks of replica identity full.
 	DisableViewsExtraction   bool // Do not transfers views if true.
+	forSchemaLogging         bool
 
 	// childToParentMap is a lazily-initialized cache of pg_inherits data.
 	// Populated on first call to getChildToParentMap.
@@ -470,6 +471,15 @@ func (s *Storage) tableListImpl(ctx context.Context, tx pgx.Tx, filter abstract.
 				continue
 			}
 			tablesListFiltered = append(tablesListFiltered, tIDWithInfo)
+		}
+		if s.forSchemaLogging && len(tablesListFiltered) > 1 {
+			if err := sEx.selectTables(tablesListFiltered); err != nil {
+				return nil, xerrors.Errorf("failed to prepare log table filter: %w", err)
+			}
+			if err := loadIntoTableMap(ctx, tablesListFiltered, sEx, tx.Conn(), result); err != nil {
+				return nil, xerrors.Errorf("failed to load schemas for logging: %w", err)
+			}
+			return result, nil
 		}
 		for _, table := range tablesListFiltered {
 			if err := loadIntoTableMapForTable(ctx, table, sEx, tx.Conn(), result); err != nil {
@@ -1612,6 +1622,7 @@ func newStorage(ctx context.Context, config *PgStorageParams, opts ...StorageOpt
 		sExTime:                  time.Time{},
 		DisableCheckReplIdentity: false,
 		DisableViewsExtraction:   false,
+		forSchemaLogging:         false,
 		childToParentMap:         nil,
 	}
 	return storage, nil

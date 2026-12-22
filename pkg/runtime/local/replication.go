@@ -104,9 +104,12 @@ func runReplication(ctx context.Context, cp coordinator.Coordinator, transfer *m
 	)
 	transfer.LogTrasformersChain(logger.Log)
 
-	schemaCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
+	schemaCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	tasks.LogReplicationSchemas(schemaCtx, transfer, lgr)
+	cancel()
+	if ctx.Err() != nil {
+		return nil
+	}
 
 	var previousAttemptErr error = nil
 	retryCount := int64(1)

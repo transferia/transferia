@@ -32,6 +32,10 @@ func (f *PostgreSQLFlavour) PgClassRelsOnlyFilter() string {
 }
 
 func (f *PostgreSQLFlavour) ListSchemaQuery(excludeViews bool, withSpecificTable bool, forbiddenSchemas []string, forbiddenTables []string) string {
+	return f.listSchemaQuery(excludeViews, f.filterForTables(withSpecificTable, forbiddenSchemas, forbiddenTables))
+}
+
+func (f *PostgreSQLFlavour) listSchemaQuery(excludeViews bool, filter string) string {
 	// See documentation on PostgreSQL service relations and views used in this query:
 	// https://www.postgresql.org/docs/9.4/catalog-pg-class.html
 	// https://www.postgresql.org/docs/9.4/catalog-pg-namespace.html
@@ -91,7 +95,7 @@ ORDER BY
     cols.table_name::TEXT,
     ordinal_position`,
 		f.filterForRelationType(excludeViews),
-		f.filterForTables(withSpecificTable, forbiddenSchemas, forbiddenTables),
+		filter,
 	)
 }
 

@@ -457,7 +457,7 @@ func (p *Provider) ListTables(ctx context.Context) (abstract.TableMap, error) {
 	if err != nil {
 		return nil, xerrors.Errorf("error getting src storage params from transfer: %w", err)
 	}
-	return p.listTables(ctx, src.ToStorageParams(p.transfer), src.IsHomo)
+	return p.listTables(ctx, src.ToStorageParams(p.transfer), src.IsHomo, false)
 }
 
 var _ providers.ReplicationTableLister = (*Provider)(nil)
@@ -476,11 +476,13 @@ func (p *Provider) NewReplicationTableLister() (providers.TableListFunc, error) 
 		return !(id.Namespace == src.KeeperSchema && id.IsSystemTable()) && filter.Include(id) && src.Include(id)
 	})
 	return func(ctx context.Context) (abstract.TableMap, error) {
-		return p.listTables(ctx, params, src.IsHomo)
+		return p.listTables(ctx, params, src.IsHomo, true)
 	}, nil
 }
 
-func (p *Provider) listTables(ctx context.Context, params *PgStorageParams, homo bool) (abstract.TableMap, error) {
+func (p *Provider) listTables(
+	ctx context.Context, params *PgStorageParams, homo, forSchemaLogging bool,
+) (abstract.TableMap, error) {
 	params.PreferReplica = false // the replica lookup is not bound to ctx
 	storage, err := newStorage(ctx, params, WithMetrics(p.registry))
 	if err != nil {
@@ -488,6 +490,7 @@ func (p *Provider) listTables(ctx context.Context, params *PgStorageParams, homo
 	}
 	defer storage.Close()
 	storage.IsHomo = homo
+	storage.forSchemaLogging = forSchemaLogging
 	return storage.tableList(ctx, nil, true)
 }
 

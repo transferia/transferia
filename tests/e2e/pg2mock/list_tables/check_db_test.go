@@ -7,7 +7,10 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/transferia/transferia/library/go/core/metrics/nop"
 	"github.com/transferia/transferia/pkg/abstract"
+	"github.com/transferia/transferia/pkg/abstract/model"
+	"github.com/transferia/transferia/pkg/providers"
 	provider_postgres "github.com/transferia/transferia/pkg/providers/postgres"
 	"github.com/transferia/transferia/pkg/providers/postgres/pgrecipe"
 	"github.com/transferia/transferia/tests/helpers/network"
@@ -149,4 +152,23 @@ func TestTableListPublicAllPrivileges(t *testing.T) {
 	checkTableNotInMap(t, dumpRs["public.mv"].ID, extract)
 
 	require.Equal(t, 3, len(extract))
+}
+
+func TestReplicationTableLister(t *testing.T) {
+	src := SourceAllPrivileges
+	src.DBTables = []string{"public.common", "extra.empty", "extra.common", "extrablocked.common"}
+	transfer := &model.Transfer{Src: &src, Dst: &provider_postgres.PgDestination{}}
+	p := provider_postgres.New(nil, nop.Registry{}, nil, transfer, nil)
+	list, err := p.(providers.ReplicationTableLister).NewReplicationTableLister()
+	require.NoError(t, err)
+	logged, err := list(t.Context())
+	require.NoError(t, err)
+
+	storage, err := provider_postgres.NewStorage(src.ToStorageParams(nil))
+	require.NoError(t, err)
+	defer storage.Close()
+	regular, err := storage.TableList(nil)
+	require.NoError(t, err)
+	require.Len(t, logged, len(src.DBTables))
+	require.Equal(t, regular, logged)
 }

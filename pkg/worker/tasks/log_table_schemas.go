@@ -20,7 +20,7 @@ func logTableSchemas(lgr log.Logger, tables abstract.TableMap) {
 	}
 }
 
-// LogReplicationSchemas starts one metadata lookup per replication run, outside the retry loop.
+// LogReplicationSchemas finishes the metadata lookup before replication opens its own connections.
 func LogReplicationSchemas(ctx context.Context, transfer *model.Transfer, lgr log.Logger) {
 	if ctx.Err() != nil {
 		return
@@ -39,7 +39,7 @@ func LogReplicationSchemas(ctx context.Context, transfer *model.Transfer, lgr lo
 		lgr.Warn("unable to prepare replication schema lookup", log.Error(err))
 		return
 	}
-	go logReplicationSchemas(ctx, list, lgr)
+	logReplicationSchemas(ctx, list, lgr)
 }
 
 func logReplicationSchemas(ctx context.Context, list providers.TableListFunc, lgr log.Logger) {
