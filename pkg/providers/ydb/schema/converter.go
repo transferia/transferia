@@ -1,4 +1,4 @@
-package ydb
+package schema
 
 import (
 	"fmt"
@@ -12,6 +12,17 @@ import (
 type column struct {
 	Name string
 	Type string
+}
+
+func FromYDB(original []ydb_options.Column, keys []string) abstract.TableColumns {
+	columns := make([]column, len(original))
+	for i, el := range original {
+		columns[i] = column{
+			Name: el.Name,
+			Type: fmt.Sprintf("%v", el.Type),
+		}
+	}
+	return fromYDBSchema(columns, keys)
 }
 
 func buildColumnDescription(col *column, isPkey bool) abstract.ColSchema {
@@ -81,7 +92,7 @@ func buildColumnDescription(col *column, isPkey bool) abstract.ColSchema {
 	}
 }
 
-func fromYdbSchemaImpl(original []column, keys []string) abstract.TableColumns {
+func fromYDBSchema(original []column, keys []string) abstract.TableColumns {
 	columnNameToPKey := map[string]bool{}
 	for _, k := range keys {
 		columnNameToPKey[k] = true
@@ -102,15 +113,4 @@ func fromYdbSchemaImpl(original []column, keys []string) abstract.TableColumns {
 		}
 	}
 	return result
-}
-
-func FromYdbSchema(original []ydb_options.Column, keys []string) abstract.TableColumns {
-	columns := make([]column, len(original))
-	for i, el := range original {
-		columns[i] = column{
-			Name: el.Name,
-			Type: fmt.Sprintf("%v", el.Type),
-		}
-	}
-	return fromYdbSchemaImpl(columns, keys)
 }

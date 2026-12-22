@@ -109,16 +109,6 @@ func makeChangeFeedPath(tablePath, feedName string) string {
 	return path.Join(tablePath, feedName)
 }
 
-func makeTablePathFromTopicPath(topicPath, feedName, database string) string {
-	result := strings.TrimSuffix(topicPath, "/"+feedName)
-	if database[0] != '/' {
-		database = "/" + database
-	}
-	result = strings.TrimPrefix(result, database)
-	result = strings.TrimPrefix(result, "/")
-	return result
-}
-
 func CreateChangeFeed(ctx context.Context, cfg *YdbSource, transferID string, ydbClient *ydb_go_sdk.Driver) error {
 	if cfg.ChangeFeedCustomName != "" {
 		return nil // User already created changefeed and specified its name.

@@ -60,6 +60,27 @@ func TestYdbSource_Include(t *testing.T) {
 	}
 }
 
+func TestYdbSourceShouldFillMissingColumns(t *testing.T) {
+	tests := []struct {
+		name     string
+		mode     ChangeFeedModeType
+		expected bool
+	}{
+		{name: "updates", mode: ChangeFeedModeUpdates, expected: false},
+		{name: "new image", mode: ChangeFeedModeNewImage, expected: true},
+		{name: "new and old images", mode: ChangeFeedModeNewAndOldImages, expected: true},
+		{name: "unspecified", mode: ChangeFeedModeType(""), expected: false},
+		{name: "unknown", mode: ChangeFeedModeType("UNKNOWN"), expected: false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			source := &YdbSource{ChangeFeedMode: test.mode}
+			require.Equal(t, test.expected, source.shouldFillMissingColumns())
+		})
+	}
+}
+
 func checkYDBTestCase(t *testing.T, useFullPaths bool, tables []string, existingTable, expectedTable string) {
 	src := &YdbSource{
 		UseFullPaths: useFullPaths,

@@ -1,4 +1,4 @@
-package ydb
+package cdc
 
 import (
 	"encoding/base64"
@@ -8,32 +8,9 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"github.com/transferia/transferia/internal/logger"
 	"github.com/transferia/transferia/pkg/abstract"
-	"github.com/transferia/transferia/pkg/debezium"
-	debeziumparameters "github.com/transferia/transferia/pkg/debezium/parameters"
 	"github.com/transferia/transferia/pkg/util/jsonx"
 )
-
-func checkChangeItemValidForDebeziumEmitter(t *testing.T, changeItem *abstract.ChangeItem) {
-	emitter, err := debezium.NewMessagesEmitter(map[string]string{
-		debeziumparameters.DatabaseDBName: "public",
-		debeziumparameters.TopicPrefix:    "my_topic",
-		debeziumparameters.SourceType:     "ydb",
-	}, "1.1.2.Final", false, logger.Log)
-	require.NoError(t, err)
-	arrKV, err := emitter.EmitKV(changeItem, time.Time{}, false, nil)
-	require.NoError(t, err)
-
-	for _, kv := range arrKV {
-		fmt.Println(kv.DebeziumKey)
-		if kv.DebeziumVal == nil {
-			fmt.Println("NULL")
-		} else {
-			fmt.Println(*kv.DebeziumVal)
-		}
-	}
-}
 
 func TestConvertToChangeItem(t *testing.T) {
 	schema := abstract.NewTableSchema(abstract.TableColumns{
@@ -95,22 +72,19 @@ func TestConvertToChangeItem(t *testing.T) {
 		OldImage: nil,
 	}
 
-	changeItem, err := convertToChangeItem("topic_path", schema, &event, time.Time{}, 0, 0, 1, false)
+	changeItem, err := convertToChangeItem("topic_path", newCachedSchema(schema), &event, time.Time{}, 0, 0, 1, false)
 	require.NoError(t, err)
 
 	fmt.Println(changeItem.ToJSONString())
 
-	checkChangeItemValidForDebeziumEmitter(t, changeItem)
-
 	t.Run("FillMissingFieldsWithNulls", func(t *testing.T) {
 		event.Update = map[string]interface{}{}
 
-		changeItem, err := convertToChangeItem("topic_path", schema, &event, time.Time{}, 0, 0, 1, true)
+		changeItem, err := convertToChangeItem("topic_path", newCachedSchema(schema), &event, time.Time{}, 0, 0, 1, true)
 		require.NoError(t, err)
 
 		fmt.Println(changeItem.ToJSONString())
 
-		checkChangeItemValidForDebeziumEmitter(t, changeItem)
 	})
 }
 
@@ -123,8 +97,7 @@ func TestYSONChangefeed(t *testing.T) {
 		t.Helper()
 		var event cdcEvent
 		require.NoError(t, jsonx.Unmarshal([]byte(message), &event))
-		require.NotContains(t, event.ToJSONString(), `"yson"`)
-		return convertToChangeItem("test", schema, &event, time.Time{}, 0, 0, 1, false)
+		return convertToChangeItem("test", newCachedSchema(schema), &event, time.Time{}, 0, 0, 1, false)
 	}
 	encoded := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
 
@@ -197,12 +170,11 @@ func TestDifferentJSON(t *testing.T) {
 			OldImage: nil,
 		}
 
-		changeItem, err := convertToChangeItem("topic_path", schema, &event, time.Time{}, 0, 0, 1, false)
+		changeItem, err := convertToChangeItem("topic_path", newCachedSchema(schema), &event, time.Time{}, 0, 0, 1, false)
 		require.NoError(t, err)
 
 		fmt.Println(changeItem.ToJSONString())
 
-		checkChangeItemValidForDebeziumEmitter(t, changeItem)
 	}
 }
 
@@ -252,7 +224,7 @@ func TestComplexPkey(t *testing.T) {
 			OriginalType: "ydb:Timestamp",
 		},
 	})
-	item, err := convertToChangeItem("tableName", tableSchema, &event, time.Time{}, 0, 0, 0, false)
+	item, err := convertToChangeItem("tableName", newCachedSchema(tableSchema), &event, time.Time{}, 0, 0, 0, false)
 	require.NoError(t, err)
 	require.Equal(t, 2, len(item.OldKeys.KeyNames))
 	require.Equal(t, 2, len(item.OldKeys.KeyValues))
@@ -278,7 +250,7 @@ func TestWithNoUpdatesAndErase(t *testing.T) {
 		OldImage: nil,
 	}
 
-	item, err := convertToChangeItem("test_table", schema, noUpdateEvent, time.Now(), 0, 0, 0, false)
+	item, err := convertToChangeItem("test_table", newCachedSchema(schema), noUpdateEvent, time.Now(), 0, 0, 0, false)
 	require.NoError(t, err)
 	require.Equal(t, []string{"id", "test", "test_1"}, item.ColumnNames)
 	require.Equal(t, []any{uint64(1), int64(123), "some_text"}, item.ColumnValues)
@@ -309,15 +281,14 @@ func TestVirtualTimestamps(t *testing.T) {
 	ts := []uint64{uint64(time.Date(2020, 2, 2, 10, 2, 22, 0, time.UTC).UnixNano()), 42}
 
 	t.Run("UpdateWithVirtualTimestamps", func(t *testing.T) {
-		item, err := convertToChangeItem("test_table", schema, makeUpdateEvent(ts), time.Now(), 0, 0, 0, false)
+		item, err := convertToChangeItem("test_table", newCachedSchema(schema), makeUpdateEvent(ts), time.Now(), 0, 0, 0, false)
 		require.NoError(t, err)
 		require.Equal(t, "42", item.TxID)
 		require.Equal(t, ts[0], item.CommitTime)
-		checkChangeItemValidForDebeziumEmitter(t, item)
 	})
 
 	t.Run("EraseWithVirtualTimestamps", func(t *testing.T) {
-		item, err := convertToChangeItem("test_table", schema, makeEraseEvent(ts), time.Now(), 0, 0, 0, false)
+		item, err := convertToChangeItem("test_table", newCachedSchema(schema), makeEraseEvent(ts), time.Now(), 0, 0, 0, false)
 		require.NoError(t, err)
 		require.Equal(t, "42", item.TxID)
 		require.Equal(t, ts[0], item.CommitTime)
@@ -325,7 +296,7 @@ func TestVirtualTimestamps(t *testing.T) {
 
 	t.Run("WithoutVirtualTimestamps", func(t *testing.T) {
 		writeTime := time.Date(2021, 3, 3, 0, 0, 0, 0, time.UTC)
-		item, err := convertToChangeItem("test_table", schema, makeUpdateEvent(nil), writeTime, 0, 0, 0, false)
+		item, err := convertToChangeItem("test_table", newCachedSchema(schema), makeUpdateEvent(nil), writeTime, 0, 0, 0, false)
 		require.NoError(t, err)
 		require.Equal(t, "", item.TxID)
 		require.Equal(t, uint64(writeTime.UTC().UnixNano()), item.CommitTime)

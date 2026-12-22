@@ -15,11 +15,6 @@ import (
 	"github.com/ydb-platform/ydb-go-sdk/v3/topic/topicwriter"
 )
 
-func TestMakeTablePath(t *testing.T) {
-	require.Equal(t, "a/b", makeTablePathFromTopicPath("/local/a/b/dtt", "dtt", "local"))
-	require.Equal(t, "cashbacks", makeTablePathFromTopicPath("/ru-central1/b1gnusj8glj8pkr3ru0e/etn01jlrd2bfp06votrk/cashbacks/dtt", "dtt", "/ru-central1/b1gnusj8glj8pkr3ru0e/etn01jlrd2bfp06votrk"))
-}
-
 func TestCommittedEndOffsetsForCustomFeed(t *testing.T) {
 	ydbClient := ydbrecipe.Driver(t)
 	defer func() {

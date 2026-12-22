@@ -1,4 +1,4 @@
-package ydb
+package cdc
 
 import (
 	"encoding/base64"
@@ -197,7 +197,7 @@ func makeColNameColVal(
 
 func makeUpdateChangeItem(
 	tablePath string,
-	schema *abstract.TableSchema,
+	schema *cachedSchema,
 	event *cdcEvent,
 	writeTime time.Time,
 	offset int64,
@@ -205,8 +205,8 @@ func makeUpdateChangeItem(
 	msgSize uint64,
 	fillDefaults bool,
 ) (*abstract.ChangeItem, error) {
-	colNameToIndex := abstract.MakeMapColNameToIndex(schema.Columns())
-	keyColumnNames := abstract.KeyNames(schema.Columns())
+	colNameToIndex := schema.columnIndex
+	keyColumnNames := schema.keyNames
 	result := &abstract.ChangeItem{
 		ID:           0,
 		LSN:          uint64(offset),
@@ -218,7 +218,7 @@ func makeUpdateChangeItem(
 		PartID:       strconv.Itoa(int(partitionID)),
 		ColumnNames:  make([]string, 0, len(event.Key)+len(event.Update)),
 		ColumnValues: make([]interface{}, 0, len(event.Key)+len(event.Update)),
-		TableSchema:  schema,
+		TableSchema:  schema.TableSchema,
 		OldKeys: abstract.OldKeysType{
 			KeyNames:  make([]string, 0, len(event.Key)+len(event.OldImage)),
 			KeyTypes:  make([]string, 0, len(event.Key)+len(event.OldImage)),
@@ -310,15 +310,15 @@ func makeUpdateChangeItem(
 
 func makeDeleteChangeItem(
 	tablePath string,
-	schema *abstract.TableSchema,
+	schema *cachedSchema,
 	event *cdcEvent,
 	writeTime time.Time,
 	offset int64,
 	partitionID int64,
 	msgSize uint64,
 ) (*abstract.ChangeItem, error) {
-	colNameToIndex := abstract.MakeMapColNameToIndex(schema.Columns())
-	keyColumnNames := abstract.KeyNames(schema.Columns())
+	colNameToIndex := schema.columnIndex
+	keyColumnNames := schema.keyNames
 	result := &abstract.ChangeItem{
 		ID:           0,
 		LSN:          uint64(offset),
@@ -330,7 +330,7 @@ func makeDeleteChangeItem(
 		PartID:       strconv.Itoa(int(partitionID)),
 		ColumnNames:  nil,
 		ColumnValues: nil,
-		TableSchema:  schema,
+		TableSchema:  schema.TableSchema,
 		OldKeys: abstract.OldKeysType{
 			KeyNames:  make([]string, 0, len(event.Key)),
 			KeyTypes:  make([]string, 0, len(event.Key)),
@@ -380,7 +380,7 @@ func makeDeleteChangeItem(
 
 func convertToChangeItem(
 	tablePath string,
-	schema *abstract.TableSchema,
+	schema *cachedSchema,
 	event *cdcEvent,
 	writeTime time.Time,
 	offset int64,

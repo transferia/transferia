@@ -249,3 +249,12 @@ func (s *YdbSource) customConsumerOrDefault() string {
 	}
 	return s.ChangeFeedCustomConsumerName
 }
+
+func (s *YdbSource) shouldFillMissingColumns() bool {
+	switch s.ChangeFeedMode {
+	case ChangeFeedModeNewImage, ChangeFeedModeNewAndOldImages:
+		return true
+	default:
+		return false
+	}
+}

@@ -12,10 +12,11 @@ import (
 	"github.com/transferia/transferia/pkg/abstract"
 	"github.com/transferia/transferia/pkg/format"
 	"github.com/transferia/transferia/pkg/parsequeue"
+	"github.com/transferia/transferia/pkg/parsers"
+	"github.com/transferia/transferia/pkg/providers/ydb/cdc"
 	ydbmetrics "github.com/transferia/transferia/pkg/providers/ydb/metrics"
 	"github.com/transferia/transferia/pkg/stats"
 	"github.com/transferia/transferia/pkg/util"
-	"github.com/transferia/transferia/pkg/util/jsonx"
 	"github.com/transferia/transferia/pkg/util/queues/sequencer"
 	"github.com/transferia/transferia/pkg/util/throttler"
 	ydb_go_sdk "github.com/ydb-platform/ydb-go-sdk/v3"
@@ -30,8 +31,7 @@ const (
 )
 
 type Source struct {
-	cfg      *YdbSource
-	feedName string
+	cfg *YdbSource
 
 	logger  log.Logger
 	metrics stats.RegisteredSourceStats
@@ -41,7 +41,7 @@ type Source struct {
 	cancelFunc context.CancelFunc
 
 	reader       *readerThreadSafe
-	schema       *schemaWrapper
+	cdcParser    *cdc.Parser
 	memThrottler throttler.Throttler
 	ydbClient    *ydb_go_sdk.Driver
 
@@ -153,30 +153,13 @@ func (s *Source) parse(buffer []batchWithSize) ([]abstract.ChangeItem, error) {
 	})
 
 	st := time.Now()
-	items := make([]abstract.ChangeItem, 0)
-	for _, batch := range buffer {
-		for i := range batch.messageValues {
-			var event cdcEvent
-			// https://st.yandex-team.ru/TM-5444. For type JSON and JSONDocument, YDB returns JSON as an object, not as a string.
-			// The CDC format description is somewhat ambiguous, its documentation is https://ydb.tech/en/docs/concepts/cdc#record-structure.
-			// The JSON format is described at https://ydb.tech/ru/docs/yql/reference/types/json#utf; however, it is apparently not used in the CDC protocol. As a result, YQL NULL and Json `null` value are represented by the same object in the YQL CDC protocol.
-			if err := jsonx.Unmarshal(batch.messageValues[i], &event); err != nil {
-				return nil, xerrors.Errorf("unable to deserialize json, err: %w", err)
-			}
-
-			msgData := batch.ydbBatch.Messages[i]
-			topicPath := msgData.Topic()
-			tableName := makeTablePathFromTopicPath(topicPath, s.feedName, s.cfg.Database)
-			tableSchema, err := s.getUpToDateTableSchema(tableName, &event)
-			if err != nil {
-				return nil, xerrors.Errorf("unable to check table schema, event: %s, err: %w", event.ToJSONString(), err)
-			}
-			item, err := convertToChangeItem(tableName, tableSchema, &event, msgData.WrittenAt, msgData.Offset, msgData.PartitionID(), uint64(len(batch.messageValues[i])), s.fillDefaults())
-			if err != nil {
-				return nil, xerrors.Errorf("unable to convert ydb cdc event to changeItem, event: %s, err: %w", event.ToJSONString(), err)
-			}
-			items = append(items, *item)
-		}
+	batches := make([]parsers.MessageBatch, len(buffer))
+	for i := range buffer {
+		batches[i] = buffer[i].messageBatch
+	}
+	items, err := s.cdcParser.Parse(s.ctx, batches, s.cfg.shouldFillMissingColumns())
+	if err != nil {
+		return nil, xerrors.Errorf("unable to parse CDC batches: %w", err)
 	}
 	rollbackOnError.Cancel()
 
@@ -220,44 +203,6 @@ func (s *Source) ack(buffer []batchWithSize, pushSt time.Time) error {
 	)
 
 	return nil
-}
-
-func (s *Source) updateLocalCacheTableSchema(tablePath string) error {
-	tableColumns, err := tableSchema(s.ctx, s.ydbClient, s.cfg.Database, abstract.TableID{Name: tablePath, Namespace: ""})
-	if err != nil {
-		return xerrors.Errorf("unable to get table schema, table: %s, err: %w", tablePath, err)
-	}
-	s.schema.Set(tablePath, tableColumns)
-	return nil
-}
-
-func (s *Source) getUpToDateTableSchema(tablePath string, event *cdcEvent) (*abstract.TableSchema, error) {
-	isAllColumnsKnown, err := s.schema.IsAllColumnNamesKnown(tablePath, event)
-	if err != nil {
-		return nil, xerrors.Errorf("checking table schema returned error, err: %w", err)
-	}
-	if !isAllColumnsKnown {
-		err := s.updateLocalCacheTableSchema(tablePath)
-		if err != nil {
-			return nil, xerrors.Errorf("unable to update local cache table schema, table: %s, err: %w", tablePath, err)
-		}
-		isNowAllColumnsKnown, err := s.schema.IsAllColumnNamesKnown(tablePath, event)
-		if err != nil {
-			return nil, xerrors.Errorf("checking table schema returned error, err: %w", err)
-		}
-		if !isNowAllColumnsKnown {
-			return nil, xerrors.Errorf("changefeed contains unknown column for table: %s", tablePath)
-		}
-	}
-	return s.schema.Get(tablePath), nil
-}
-
-func (s *Source) fillDefaults() bool {
-	switch s.cfg.ChangeFeedMode {
-	case ChangeFeedModeNewImage, ChangeFeedModeNewAndOldImages:
-		return true
-	}
-	return false
 }
 
 func batchesToQueueMessages(batches []batchWithSize) []sequencer.QueueMessage {
@@ -342,18 +287,20 @@ func NewSource(transferID string, cfg *YdbSource, logger log.Logger, sourceStats
 	}
 	rb.Add(func() { _ = reader.Close(context.Background()) })
 
-	schema := newSchemaObj()
+	cdcParser, err := cdc.NewParser(clientCtx, ydbClient.Table(), cfg.Database, feedName, cfg.Tables)
+	if err != nil {
+		return nil, xerrors.Errorf("unable to create CDC parser: %w", err)
+	}
 
 	src := &Source{
 		cfg:          cfg,
-		feedName:     feedName,
 		logger:       logger,
 		metrics:      sourceStats.BuildRegisteredSourceStats(),
 		once:         sync.Once{},
 		ctx:          clientCtx,
 		cancelFunc:   cancelFunc,
 		reader:       reader,
-		schema:       schema,
+		cdcParser:    cdcParser,
 		memThrottler: throttler.NewMemoryThrottler(uint64(cfg.BufferSize)),
 		ydbClient:    ydbClient,
 
@@ -361,13 +308,6 @@ func NewSource(transferID string, cfg *YdbSource, logger log.Logger, sourceStats
 	}
 
 	rb.Add(src.metrics.Close)
-
-	for _, tablePath := range cfg.Tables {
-		err = src.updateLocalCacheTableSchema(tablePath)
-		if err != nil {
-			return nil, xerrors.Errorf("unable to get table schema, tablePath: %s, err: %w", tablePath, err)
-		}
-	}
 
 	if cfg.ChangeFeedCustomName != "" {
 		src.cfg.ChangeFeedMode, err = discoverChangeFeedMode(ydbClient, path.Join(cfg.Database, cfg.Tables[0]), cfg.ChangeFeedCustomName)

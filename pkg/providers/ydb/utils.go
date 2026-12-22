@@ -7,6 +7,7 @@ import (
 
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/pkg/abstract"
+	ydbschema "github.com/transferia/transferia/pkg/providers/ydb/schema"
 	ydb_go_sdk "github.com/ydb-platform/ydb-go-sdk/v3"
 	ydb_table "github.com/ydb-platform/ydb-go-sdk/v3/table"
 	ydb_options "github.com/ydb-platform/ydb-go-sdk/v3/table/options"
@@ -57,7 +58,7 @@ func tableSchema(ctx context.Context, db *ydb_go_sdk.Driver, database string, ta
 	if err != nil {
 		return nil, err
 	}
-	return abstract.NewTableSchema(FromYdbSchema(desc.Columns, desc.PrimaryKey)), nil
+	return abstract.NewTableSchema(ydbschema.FromYDB(desc.Columns, desc.PrimaryKey)), nil
 }
 
 func describeTable(ctx context.Context, db *ydb_go_sdk.Driver, tablePath string, opts ...ydb_options.DescribeTableOption) (*ydb_options.Description, error) {

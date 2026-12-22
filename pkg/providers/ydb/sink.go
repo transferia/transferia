@@ -23,6 +23,7 @@ import (
 	"github.com/transferia/transferia/pkg/abstract"
 	"github.com/transferia/transferia/pkg/abstract/model"
 	ydb_decimal "github.com/transferia/transferia/pkg/providers/ydb/decimal"
+	ydbschema "github.com/transferia/transferia/pkg/providers/ydb/schema"
 	"github.com/transferia/transferia/pkg/stats"
 	"github.com/transferia/transferia/pkg/xtls"
 	ydb_go_sdk "github.com/ydb-platform/ydb-go-sdk/v3"
@@ -424,7 +425,7 @@ func (s *sinker) checkTable(tablePath ydbPath, schema *abstract.TableSchema) err
 			addColumns := make([]ColumnTemplate, 0)
 			for _, a := range schema.Columns() {
 				exist := false
-				for _, b := range FromYdbSchema(desc.Columns, desc.PrimaryKey) {
+				for _, b := range ydbschema.FromYDB(desc.Columns, desc.PrimaryKey) {
 					if a.ColumnName == b.ColumnName {
 						exist = true
 					}
@@ -441,7 +442,7 @@ func (s *sinker) checkTable(tablePath ydbPath, schema *abstract.TableSchema) err
 
 			dropColumns := make([]string, 0)
 			if s.config.DropUnknownColumns {
-				for _, a := range FromYdbSchema(desc.Columns, desc.PrimaryKey) {
+				for _, a := range ydbschema.FromYDB(desc.Columns, desc.PrimaryKey) {
 					if a.ColumnName == "_shard_key" && s.config.ShardCount > 0 {
 						continue
 					}
@@ -576,7 +577,7 @@ func (s *sinker) recursiveCleanupOldTables(currPath ydbPath, dir ydb_scheme.Dire
 					if err != nil {
 						return xerrors.Errorf("Cannot describe table %s: %w", childPath, err)
 					}
-					if err := s.checkTable(nextTablePath, abstract.NewTableSchema(FromYdbSchema(desc.Columns, desc.PrimaryKey))); err != nil {
+					if err := s.checkTable(nextTablePath, abstract.NewTableSchema(ydbschema.FromYDB(desc.Columns, desc.PrimaryKey))); err != nil {
 						s.logger.Warn("Unable to init clone", log.Error(err))
 					}
 

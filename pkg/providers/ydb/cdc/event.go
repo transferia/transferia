@@ -1,6 +1,4 @@
-package ydb
-
-import "encoding/json"
+package cdc
 
 type cdcEvent struct {
 	Key       []interface{}          `json:"key"`
@@ -14,8 +12,6 @@ type cdcEvent struct {
 	YSON map[string]map[string][]byte `json:"yson,omitempty"`
 }
 
-func (c cdcEvent) ToJSONString() string {
-	c.YSON = nil
-	result, _ := json.Marshal(c)
-	return string(result)
+func (c *cdcEvent) columnValues() [3]map[string]any {
+	return [3]map[string]any{c.Update, c.NewImage, c.OldImage}
 }

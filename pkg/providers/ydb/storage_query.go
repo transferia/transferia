@@ -14,6 +14,7 @@ import (
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/pkg/abstract"
 	"github.com/transferia/transferia/pkg/abstract/changeitem"
+	ydbschema "github.com/transferia/transferia/pkg/providers/ydb/schema"
 	"github.com/transferia/transferia/pkg/util"
 	"github.com/transferia/transferia/pkg/util/jsonx"
 	ydb_query "github.com/ydb-platform/ydb-go-sdk/v3/query"
@@ -182,7 +183,7 @@ func (s *Storage) LoadTableViaQueryService(ctx context.Context, tableDescr abstr
 		return xerrors.Errorf("unable to filter table columns: %w", err)
 	}
 
-	schema := abstract.NewTableSchema(FromYdbSchema(tableColumns, tableDescription.PrimaryKey))
+	schema := abstract.NewTableSchema(ydbschema.FromYDB(tableColumns, tableDescription.PrimaryKey))
 
 	selectQuery, err := s.buildSelectQuery(ctx, tableColumns, *tableDescription, tableDescr)
 	if err != nil {

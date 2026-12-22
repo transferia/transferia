@@ -17,6 +17,7 @@ import (
 	"github.com/transferia/transferia/pkg/abstract"
 	"github.com/transferia/transferia/pkg/abstract/changeitem"
 	"github.com/transferia/transferia/pkg/abstract/model"
+	ydbschema "github.com/transferia/transferia/pkg/providers/ydb/schema"
 	"github.com/transferia/transferia/pkg/stats"
 	"github.com/transferia/transferia/pkg/util"
 	"github.com/transferia/transferia/pkg/util/jsonx"
@@ -211,7 +212,7 @@ func (s *Storage) TableList(includeTableFilter abstract.IncludeTableList) (abstr
 		if desc.Stats != nil {
 			tInfo.EtaRow = desc.Stats.RowsEstimate
 		}
-		tInfo.Schema = abstract.NewTableSchema(FromYdbSchema(desc.Columns, desc.PrimaryKey))
+		tInfo.Schema = abstract.NewTableSchema(ydbschema.FromYDB(desc.Columns, desc.PrimaryKey))
 		tableMap[*abstract.NewTableID("", tableName)] = tInfo
 	}
 	return model.FilteredMap(tableMap, includeTableFilter), nil
@@ -275,7 +276,7 @@ func (s *Storage) LoadTable(ctx context.Context, tableDescr abstract.TableDescri
 		if err != nil {
 			return xerrors.Errorf("unable to read table: %w", err)
 		}
-		schema = abstract.NewTableSchema(FromYdbSchema(tableColumns, tableDescription.PrimaryKey))
+		schema = abstract.NewTableSchema(ydbschema.FromYDB(tableColumns, tableDescription.PrimaryKey))
 		return nil
 	})
 
