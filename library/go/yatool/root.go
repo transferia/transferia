@@ -67,7 +67,8 @@ func ArcadiaRoot() (string, error) {
 	return arcadiaRoot, arcadiaRootErr
 }
 
-func findGoModDir(arcPath string) (string, error) {
+// FindGoModDir finds the Go module root for the Arcadia or Cloudia checkout containing arcPath.
+func FindGoModDir(arcPath string) (string, error) {
 	isRoot := func(arcPath string) (bool, string) {
 		if _, err := os.Stat(filepath.Join(arcPath, ".arcadia.root")); err == nil {
 			return true, arcPath
@@ -104,7 +105,7 @@ func findGoModDir(arcPath string) (string, error) {
 
 func FindRepositoryGoModDir() (string, error) {
 	goModDirOnce.Do(func() {
-		goModDir, goModDirErr = findGoModDir(".")
+		goModDir, goModDirErr = FindGoModDir(".")
 	})
 
 	return goModDir, goModDirErr
