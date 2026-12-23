@@ -773,3 +773,36 @@ func TestPush_UniqueTableRepeatedBatch(t *testing.T) {
 	require.Equal(t, 2*devices, total)
 	require.Equal(t, 2*devices, correct)
 }
+
+func TestPushAppliesPartsBeforeGroupingByTable(t *testing.T) {
+	dst, db := recipeTarget(t)
+	dst.IsSchemaMigrationDisabled = true
+	_, err := db.Exec("CREATE TABLE split_batch_test (id INT PRIMARY KEY)")
+	require.NoError(t, err)
+	defer db.Exec("DROP TABLE split_batch_test")
+	sink, err := NewSinker(logger.Log, dst, solomon.NewRegistry(solomon.NewRegistryOpts()))
+	require.NoError(t, err)
+	defer sink.Close()
+	s := sink.(*sinker)
+	s.splitBatch = func(items []abstract.ChangeItem) [][]abstract.ChangeItem {
+		return [][]abstract.ChangeItem{items[:1], items[1:2], items[2:]}
+	}
+	insert := abstract.ChangeItem{
+		Table: "split_batch_test", Kind: abstract.InsertKind,
+		TableSchema: abstract.NewTableSchema([]abstract.ColSchema{{ColumnName: "id", PrimaryKey: true}}),
+		ColumnNames: []string{"id"}, ColumnValues: []any{1},
+	}
+	second := insert
+	second.ColumnValues = []any{2}
+	err = s.Push([]abstract.ChangeItem{
+		insert,
+		{Kind: abstract.DDLKind, ColumnValues: []any{"CREATE TABLE broken("}},
+		second,
+	})
+	require.Error(t, err)
+	require.True(t, codes.MySQLIncorrectSyntax.Contains(err))
+	var count, id int
+	require.NoError(t, db.QueryRow("SELECT COUNT(*), MIN(id) FROM split_batch_test").Scan(&count, &id))
+	require.Equal(t, 1, count)
+	require.Equal(t, 1, id)
+}

@@ -112,7 +112,16 @@ type tableIndexes struct {
 	hasUnique    bool
 }
 
+// Each part is applied completely before the next one is grouped by table.
+// Parts may share the backing array with the input batch.
+type batchSplitter func([]abstract.ChangeItem) [][]abstract.ChangeItem
+
+func wholeBatch(items []abstract.ChangeItem) [][]abstract.ChangeItem {
+	return [][]abstract.ChangeItem{items}
+}
+
 type sinker struct {
+	splitBatch         batchSplitter
 	cache              abstract.DBSchema
 	db                 *sql.DB
 	metrics            *stats.SinkerStats
@@ -156,8 +165,11 @@ func (s *sinker) Push(input []abstract.ChangeItem) error {
 		if err := s.perTransactionPush(input); err != nil {
 			return xerrors.Errorf("unable to execute per transaction push: %w", err)
 		}
-	} else {
-		tables, err := s.prepareInputPerTables(input)
+		return nil
+	}
+
+	for _, part := range s.splitBatch(input) {
+		tables, err := s.prepareInputPerTables(part)
 		if err != nil {
 			return xerrors.Errorf("unable to prepare per table input: %w", err)
 		}
@@ -910,6 +922,7 @@ func NewSinker(lgr log.Logger, cfg *MysqlDestination, mtrcs core_metrics.Registr
 
 	rollbacks.Cancel()
 	return &sinker{
+		splitBatch:         wholeBatch,
 		cache:              make(map[abstract.TableID]*abstract.TableSchema),
 		db:                 db,
 		metrics:            stats.NewSinkerStats(mtrcs),
