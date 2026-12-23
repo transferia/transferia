@@ -76,6 +76,7 @@
         "postgres.duplicate_key_violation": "unknown",
         "postgres.generated_column_write_attempt": "unknown",
         "postgres.invalid_snapshot_identifier": "unknown",
+        "postgres.keeper_permission_denied": "user",
         "postgres.lock_timeout": "unknown",
         "postgres.master_unavailable": "unknown",
         "postgres.no_primary_key": "user",

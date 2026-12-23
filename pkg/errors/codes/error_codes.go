@@ -98,6 +98,7 @@ var (
 	PostgresWal2JSONParseFailed             = coded.Register("postgres", "wal2json_parse_failed")
 	PostgresTableSchemaUnavailable          = coded.Register("postgres", "table_schema_unavailable")
 	PostgresPgDumpPermissionDenied          = coded.Register("postgres", "pg_dump_permission_denied").SetFault(coded.User)
+	PostgresKeeperPermissionDenied          = coded.Register("postgres", "keeper_permission_denied").SetFault(coded.User)
 	PostgresReplicationSlotPermissionDenied = coded.Register("postgres", "replication_slot_permission_denied").
 						SetFault(coded.User)
 

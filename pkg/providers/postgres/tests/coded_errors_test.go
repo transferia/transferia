@@ -78,3 +78,40 @@ func TestCodedErrors_DropTableWithDependencies(t *testing.T) {
 	require.ErrorAs(t, err, &codedErr)
 	require.Equal(t, error_codes.PostgresDropTableWithDependencies, codedErr.Code())
 }
+
+func TestCodedErrors_KeeperPermissionDenied(t *testing.T) {
+	ctx := context.Background()
+	target := pgrecipe.RecipeTarget(pgrecipe.WithPrefix(""))
+	admin, err := provider_postgres.NewStorage(target.ToStorageParams())
+	require.NoError(t, err)
+	t.Cleanup(admin.Close)
+	execAll(t, admin.Conn, "CREATE ROLE keeper_limited LOGIN PASSWORD 'keeper_limited'")
+	t.Cleanup(func() { execAll(t, admin.Conn, "DROP ROLE keeper_limited") })
+	target.User = "keeper_limited"
+	target.Password = model.SecretString("keeper_limited")
+	config, err := provider_postgres.MakeConnConfigFromStorage(logger.Log, target.ToStorageParams())
+	require.NoError(t, err)
+	conn, err := provider_postgres.NewPgConnPool(config, logger.Log)
+	require.NoError(t, err)
+	defer conn.Close()
+
+	// A missing schema also requires CREATE on the database.
+	keeper, err := provider_postgres.NewKeeper(conn, logger.Log, "keeper_permissions")
+	require.Nil(t, keeper)
+	requireCodedError(t, err, error_codes.PostgresKeeperPermissionDenied)
+	execAll(t, admin.Conn, "CREATE SCHEMA keeper_permissions")
+	t.Cleanup(func() { execAll(t, admin.Conn, "DROP SCHEMA keeper_permissions CASCADE") })
+	execAll(t, admin.Conn, "GRANT USAGE ON SCHEMA keeper_permissions TO keeper_limited")
+
+	keeper, err = provider_postgres.NewKeeper(conn, logger.Log, "keeper_permissions")
+	require.Nil(t, keeper)
+	requireCodedError(t, err, error_codes.PostgresKeeperPermissionDenied)
+	require.Equal(t, coded.User, coded.GetResponsibility(error_codes.PostgresKeeperPermissionDenied))
+	require.False(t, abstract.IsFatal(err))
+
+	_, err = admin.Conn.Exec(ctx, "GRANT CREATE ON SCHEMA keeper_permissions TO keeper_limited")
+	require.NoError(t, err)
+	keeper, err = provider_postgres.NewKeeper(conn, logger.Log, "keeper_permissions")
+	require.NoError(t, err)
+	keeper.Stop()
+}

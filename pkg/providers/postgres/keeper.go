@@ -13,6 +13,9 @@ import (
 	internal_config "github.com/transferia/transferia/internal/config"
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/pkg/abstract"
+	"github.com/transferia/transferia/pkg/errors/coded"
+	error_codes "github.com/transferia/transferia/pkg/errors/codes"
+	"github.com/transferia/transferia/pkg/providers/postgres/pgerrors"
 	"go.ytsaurus.tech/library/go/core/log"
 )
 
@@ -206,6 +209,9 @@ func NewKeeper(conn *pgxpool.Pool, logger log.Logger, schema string) (*Keeper, e
 	}
 
 	if err := kpr.init(); err != nil {
+		if pgerrors.IsPgError(err, pgerrors.ErrcInsufficientPrivilege) {
+			return nil, coded.Errorf(error_codes.PostgresKeeperPermissionDenied, "unable to initialize consumer keeper in schema %q: %w", schema, err)
+		}
 		return nil, xerrors.Errorf("unable to initialize consumer keeper: %w", err)
 	}
 
