@@ -127,18 +127,15 @@ func TestDiscoverReadyPrefersCompleteAttemptAcrossShards(test *testing.T) {
 		if shardIndex == 1 {
 			partialSuffix = "_loading"
 		}
-		mock.ExpectQuery("SELECT name FROM system.tables").WithArgs("test", table.TemporaryTablePrefix).
-			WillReturnRows(sqlmock.NewRows([]string{"name"}).
-				AddRow(table.TemporaryTablePrefix + partialAttempt + partialSuffix).
-				AddRow(completeReadyName).
-				AddRow(table.TemporaryTablePrefix + unverifiedAttempt + "_loading"))
 		hostName := fmt.Sprintf("host%d", shardIndex)
 		completeUUID := ch_eo_common.PartTableUUID(table.TemporaryTablePrefix, completeAttempt, hostName)
-		expectReadyAttemptUUID(mock, table.TemporaryTablePrefix+completeAttempt+"_loading", "")
-		expectReadyAttemptUUID(mock, completeReadyName, completeUUID)
-		expectReadyAttemptUUID(mock, completeReadyName, completeUUID)
-		mock.ExpectQuery("SELECT sum\\(rows\\) FROM system.parts").WithArgs("test", completeReadyName).
-			WillReturnRows(sqlmock.NewRows([]string{"rows"}).AddRow(shardIndex + 2))
+		mock.ExpectQuery("SELECT name, toString\\(uuid\\) FROM system.tables").WithArgs("test", table.TemporaryTablePrefix).
+			WillReturnRows(sqlmock.NewRows([]string{"name", "uuid"}).
+				AddRow(table.TemporaryTablePrefix+partialAttempt+partialSuffix, ch_eo_common.PartTableUUID(table.TemporaryTablePrefix, partialAttempt, hostName)).
+				AddRow(completeReadyName, completeUUID).
+				AddRow(table.TemporaryTablePrefix+unverifiedAttempt+"_loading", ch_eo_common.PartTableUUID(table.TemporaryTablePrefix, unverifiedAttempt, hostName)))
+		mock.ExpectQuery("SELECT table, partition_id, sum\\(rows\\) FROM system.parts").WithArgs("test", table.TemporaryTablePrefix).
+			WillReturnRows(sqlmock.NewRows([]string{"table", "partition_id", "rows"}).AddRow(completeReadyName, "all", shardIndex+2))
 	}
 
 	readyParts, err := DiscoverReady(context.Background(), client, operations, "test", table)

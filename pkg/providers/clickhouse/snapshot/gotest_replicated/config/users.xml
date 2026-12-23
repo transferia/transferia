@@ -7,6 +7,14 @@
             <use_uncompressed_cache>0</use_uncompressed_cache>
             <load_balancing>random</load_balancing>
         </default>
+        <metadata_fixed_modes>
+            <group_by_overflow_mode>any</group_by_overflow_mode>
+            <sort_overflow_mode>break</sort_overflow_mode>
+            <constraints>
+                <group_by_overflow_mode><const/></group_by_overflow_mode>
+                <sort_overflow_mode><const/></sort_overflow_mode>
+            </constraints>
+        </metadata_fixed_modes>
     </profiles>
     <users>
         <default>
@@ -17,6 +25,14 @@
             <profile>default</profile>
             <quota>default</quota>
         </default>
+        <metadata_fixed_modes>
+            <password></password>
+            <networks>
+                <ip>::/0</ip>
+            </networks>
+            <profile>metadata_fixed_modes</profile>
+            <quota>default</quota>
+        </metadata_fixed_modes>
     </users>
     <quotas>
         <default>

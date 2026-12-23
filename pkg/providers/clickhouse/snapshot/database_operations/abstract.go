@@ -17,7 +17,7 @@ type DatabaseOperations interface {
 	// Builds 'candidate'
 	// 'candidate' - it's table, which will be EXCHANGEd with target table!
 	// For 'Atomic'
-	//     - On one node of every shard - build one MergeTree table, by one-by-one part ATTACH - it becames "assembly" table
+	//     - On one node of every shard - build one MergeTree table, by batched part ATTACH - it becames "assembly" table
 	//     - On every available node of every shard - create "candidate" table - "CREATE TABLE ..." (without 'ON CLUSTER')
 	//     - On one node of every shard - exec "REPLACE PARTITION ... FROM assembly": "assembly" copied to "candidate'
 	//     - On every replica exec "SYSTEM SYNC REPLICA db.candidate_table"

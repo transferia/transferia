@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -34,6 +35,8 @@ func newTableCommands(logger log.Logger, databaseName string, tablesClient *ch_e
 }
 
 const (
+	notImplementedCode = 48
+	syntaxErrorCode    = 62
 	unknownSettingCode = 115
 	sessionLockedCode  = 373
 )
@@ -167,15 +170,33 @@ func (s *tableCommands) fenceStagingCommands(ctx context.Context, tableState *ch
 	return nil
 }
 
-func (s *tableCommands) attachAllPartitionsFromTable(ctx context.Context, destinationTable *ch_eo_common.OwnedTable, sourceTableName string) error {
+func (s *tableCommands) attachAllPartitionsFromTable(ctx context.Context, destinationTable *ch_eo_common.OwnedTable, sourceTableName string, batchSize int) error {
 	partitionIDs, err := s.tablesClient.PartitionIDs(ctx, destinationTable.CommandHostName, sourceTableName)
 	if err != nil {
 		return xerrors.Errorf("attachAllPartitionsFromTable: %w", err)
 	}
+	clauses := make([]string, 0, len(partitionIDs))
 	for _, partitionID := range partitionIDs {
-		attachPartitionSQL := fmt.Sprintf("ALTER TABLE %s ATTACH PARTITION ID %s FROM %s", s.tablesClient.QualifiedTableName(destinationTable.TableName), ch_eo_common.QuoteStringLiteral(partitionID), s.tablesClient.QualifiedTableName(sourceTableName))
-		if err := s.executeOwnedTableCommand(ctx, destinationTable, attachPartitionSQL); err != nil {
-			return xerrors.Errorf("attachAllPartitionsFromTable: %w", err)
+		clauses = append(clauses, fmt.Sprintf("ATTACH PARTITION ID %s FROM %s", ch_eo_common.QuoteStringLiteral(partitionID), s.tablesClient.QualifiedTableName(sourceTableName)))
+	}
+	return s.executePartitionClauses(ctx, destinationTable, clauses, batchSize)
+}
+
+// Keep each SQL command bounded. A partial ATTACH is handled exactly like a
+// lost acknowledgement of a single ATTACH: discard the entire private assembly.
+const snapshotCommandBatchSize = 16
+
+var errPartitionBatchUnsupported = xerrors.New("ClickHouse rejected a partition batch")
+
+func (s *tableCommands) executePartitionClauses(ctx context.Context, destinationTable *ch_eo_common.OwnedTable, clauses []string, batchSize int) error {
+	for batch := range slices.Chunk(clauses, batchSize) {
+		statement := "ALTER TABLE " + s.tablesClient.QualifiedTableName(destinationTable.TableName) + " " + strings.Join(batch, ", ")
+		if err := s.executeOwnedTableCommand(ctx, destinationTable, statement); err != nil {
+			var serverError *clickhouse_go.Exception
+			if len(batch) > 1 && xerrors.As(err, &serverError) && (serverError.Code == syntaxErrorCode || serverError.Code == notImplementedCode) {
+				return xerrors.Errorf("%w: %w", errPartitionBatchUnsupported, err)
+			}
+			return xerrors.Errorf("execute partition commands: %w", err)
 		}
 	}
 	return nil
@@ -571,69 +592,86 @@ func (s *tableCommands) pendingTable(tableUUID string) *ch_eo_common.OwnedTable 
 }
 
 func (s *tableCommands) dropTemporaryTablesOnNode(ctx context.Context, tableState *ch_eo_common.SnapshotTable, node ch_eo_common.Node) error {
-	discoveredTableNames, err := s.tablesClient.ReadStrings(ctx, node.Host.Name, "SELECT name FROM system.tables WHERE database = ? AND startsWith(name, ?)", s.databaseName, tableState.TemporaryTablePrefix)
+	tables, err := s.discoverOwnedTemporaryTables(ctx, tableState, node.Host.Name)
 	if err != nil {
-		return xerrors.Errorf("dropDiscoveredTemporaryTables: %w", err)
+		return err
 	}
-	for _, tableName := range discoveredTableNames {
+	for _, table := range tables {
+		if err := s.dropOwnedTemporaryTable(ctx, table); err != nil {
+			return xerrors.Errorf("dropDiscoveredTemporaryTables: %w", err)
+		}
+	}
+	return nil
+}
+
+func (s *tableCommands) discoverOwnedTemporaryTables(ctx context.Context, tableState *ch_eo_common.SnapshotTable, hostName string) ([]*ch_eo_common.OwnedTable, error) {
+	identities, err := s.tablesClient.TableUUIDsByPrefix(ctx, hostName, tableState.TemporaryTablePrefix)
+	if err != nil {
+		return nil, xerrors.Errorf("discover owned temporary tables: %w", err)
+	}
+	names := make([]string, 0, len(identities))
+	for name := range identities {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	tables := make([]*ch_eo_common.OwnedTable, 0, len(names))
+	for _, tableName := range names {
 		if tableName == tableState.DestinationTableName {
-			return xerrors.New("temporary prefix overlaps destination table")
+			return nil, xerrors.New("temporary prefix overlaps destination table")
 		}
-		actualTableUUID, err := s.tablesClient.TableUUID(ctx, node.Host.Name, tableName)
-		if err != nil {
-			return xerrors.Errorf("dropDiscoveredTemporaryTables: %w", err)
+		actualTableUUID := identities[tableName]
+		if err := s.checkTemporaryTableOwnership(ctx, tableState, hostName, tableName, actualTableUUID); err != nil {
+			return nil, xerrors.Errorf("discover owned temporary tables: %w", err)
 		}
-		if actualTableUUID == "" {
-			continue
-		}
-		// Part names encode the inputs for a deterministic UUID; other
-		// temporary names end with their UUID. EXCHANGE can replace it.
-		if len(tableName) < 36 {
-			return xerrors.New("invalid temporary table name")
-		}
-		expectedTableUUID := tableName[len(tableName)-36:]
-		if attemptKey, isPartTable := ch_eo_common.PartAttemptKeyFromTableName(tableState.TemporaryTablePrefix, tableName); isPartTable {
-			identityHostName := s.databaseOperations.PartTableIdentityHostName(node.Host.Name)
-			expectedTableUUID = ch_eo_common.PartTableUUID(tableState.TemporaryTablePrefix, attemptKey, identityHostName)
-		}
-		if _, err := uuid.Parse(expectedTableUUID); err != nil {
-			return xerrors.Errorf("invalid temporary table UUID in %s: %w", tableName, err)
-		}
-		if actualTableUUID != expectedTableUUID {
-			isOwnedPreviousTable := false
-			for _, nodeState := range tableState.NodeStates {
-				if nodeState.HostName != node.Host.Name || nodeState.CandidateTable.TableName != tableName || nodeState.PreviousTableUUID != actualTableUUID {
-					continue
-				}
-				destinationTableUUID, err := s.tablesClient.TableUUID(ctx, node.Host.Name, tableState.DestinationTableName)
-				if err != nil {
-					return xerrors.Errorf("check exchanged table: %w", err)
-				}
-				isOwnedPreviousTable = destinationTableUUID == nodeState.CandidateTable.ExpectedTableUUID
+		tables = append(tables, ch_eo_common.NewOwnedTable(hostName, tableName, actualTableUUID))
+	}
+	return tables, nil
+}
+
+func (s *tableCommands) checkTemporaryTableOwnership(ctx context.Context, tableState *ch_eo_common.SnapshotTable, hostName string, tableName string, actualTableUUID string) error {
+	// Part names encode the inputs for a deterministic UUID; other
+	// temporary names end with their UUID. EXCHANGE can replace it.
+	if len(tableName) < 36 {
+		return xerrors.New("invalid temporary table name")
+	}
+	expectedTableUUID := tableName[len(tableName)-36:]
+	if attemptKey, isPartTable := ch_eo_common.PartAttemptKeyFromTableName(tableState.TemporaryTablePrefix, tableName); isPartTable {
+		identityHostName := s.databaseOperations.PartTableIdentityHostName(hostName)
+		expectedTableUUID = ch_eo_common.PartTableUUID(tableState.TemporaryTablePrefix, attemptKey, identityHostName)
+	}
+	if _, err := uuid.Parse(expectedTableUUID); err != nil {
+		return xerrors.Errorf("invalid temporary table UUID in %s: %w", tableName, err)
+	}
+	if actualTableUUID != expectedTableUUID {
+		isOwnedPreviousTable := false
+		for _, nodeState := range tableState.NodeStates {
+			if nodeState.HostName != hostName || nodeState.CandidateTable.TableName != tableName || nodeState.PreviousTableUUID != actualTableUUID {
+				continue
 			}
-			if !isOwnedPreviousTable {
-				return xerrors.Errorf("refusing to drop %s: unexpected UUID %s", tableName, actualTableUUID)
+			destinationTableUUID, err := s.tablesClient.TableUUID(ctx, hostName, tableState.DestinationTableName)
+			if err != nil {
+				return xerrors.Errorf("check exchanged table: %w", err)
 			}
+			isOwnedPreviousTable = destinationTableUUID == nodeState.CandidateTable.ExpectedTableUUID
 		}
-		if tableState.PublicationDecided() {
-			for _, nodeState := range tableState.NodeStates {
-				if nodeState.HostName != node.Host.Name || nodeState.CandidateTable.TableName != tableName || nodeState.CandidateTable.ExpectedTableUUID != actualTableUUID {
-					continue
-				}
-				// A replica can return after publication skipped it. Keep its
-				// verified candidate until publication reaches this host too.
-				destinationTableUUID, err := s.tablesClient.TableUUID(ctx, node.Host.Name, tableState.DestinationTableName)
-				if err != nil {
-					return xerrors.Errorf("check candidate publication before cleanup: %w", err)
-				}
-				if destinationTableUUID != nodeState.CandidateTable.ExpectedTableUUID {
-					return xerrors.Errorf("refusing to drop unpublished snapshot candidate %s/%s: destination UUID %s is not candidate UUID %s", node.Host.Name, tableName, destinationTableUUID, nodeState.CandidateTable.ExpectedTableUUID)
-				}
+		if !isOwnedPreviousTable {
+			return xerrors.Errorf("refusing to drop %s: unexpected UUID %s", tableName, actualTableUUID)
+		}
+	}
+	if tableState.PublicationDecided() {
+		for _, nodeState := range tableState.NodeStates {
+			if nodeState.HostName != hostName || nodeState.CandidateTable.TableName != tableName || nodeState.CandidateTable.ExpectedTableUUID != actualTableUUID {
+				continue
 			}
-		}
-		temporaryTable := ch_eo_common.NewOwnedTable(node.Host.Name, tableName, actualTableUUID)
-		if err := s.dropOwnedTemporaryTable(ctx, temporaryTable); err != nil {
-			return xerrors.Errorf("dropDiscoveredTemporaryTables: %w", err)
+			// A replica can return after publication skipped it. Keep its
+			// verified candidate until publication reaches this host too.
+			destinationTableUUID, err := s.tablesClient.TableUUID(ctx, hostName, tableState.DestinationTableName)
+			if err != nil {
+				return xerrors.Errorf("check candidate publication before cleanup: %w", err)
+			}
+			if destinationTableUUID != nodeState.CandidateTable.ExpectedTableUUID {
+				return xerrors.Errorf("refusing to drop unpublished snapshot candidate %s/%s: destination UUID %s is not candidate UUID %s", hostName, tableName, destinationTableUUID, nodeState.CandidateTable.ExpectedTableUUID)
+			}
 		}
 	}
 	return nil

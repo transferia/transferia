@@ -2,6 +2,7 @@ package part_uploader
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 
@@ -44,13 +45,8 @@ func restoreReady(ctx context.Context, client *ch_eo_common.Client, operations T
 		hostName := shardNodes[0].Host.Name
 		identityHostName := operations.PartTableIdentityHostName(hostName)
 		expectedTableUUID := ch_eo_common.PartTableUUID(tableState.TemporaryTablePrefix, attemptKey, identityHostName)
-		for _, actualTableUUID := range []string{loadingUUIDsByShard[shardIndex], readyUUIDsByShard[shardIndex]} {
-			if actualTableUUID != "" && actualTableUUID != expectedTableUUID {
-				return nil, xerrors.New("part table UUID changed")
-			}
-		}
-		if loadingUUIDsByShard[shardIndex] != "" && readyUUIDsByShard[shardIndex] != "" {
-			return nil, xerrors.New("part has both loading and ready tables")
+		if err := validateAttemptUUIDs(loadingUUIDsByShard[shardIndex], readyUUIDsByShard[shardIndex], expectedTableUUID); err != nil {
+			return nil, xerrors.Errorf("validate ready attempt UUIDs: %w", err)
 		}
 		hasReadyTable = hasReadyTable || readyUUIDsByShard[shardIndex] != ""
 	}
@@ -122,6 +118,16 @@ func restoreReady(ctx context.Context, client *ch_eo_common.Client, operations T
 	return readyPart, nil
 }
 
+func validateAttemptUUIDs(loadingUUID string, readyUUID string, expectedUUID string) error {
+	if (loadingUUID != "" && loadingUUID != expectedUUID) || (readyUUID != "" && readyUUID != expectedUUID) {
+		return xerrors.New("part table UUID changed")
+	}
+	if loadingUUID != "" && readyUUID != "" {
+		return xerrors.New("part has both loading and ready tables")
+	}
+	return nil
+}
+
 // discoverReadyAttempts groups table names by logical part. Prefer an attempt
 // ready on every shard, then use a stable order if several attempts completed.
 // An abandoned loading attempt must not hide another attempt's verified rows.
@@ -142,6 +148,10 @@ func discoverReadyAttempts(ctx context.Context, client *ch_eo_common.Client, dat
 	if err := discoveries.Wait(); err != nil {
 		return nil, xerrors.Errorf("discover snapshot shards: %w", err)
 	}
+	return groupReadyAttempts(tableNamesByShard, tablePrefix), nil
+}
+
+func groupReadyAttempts(tableNamesByShard [][]string, tablePrefix string) map[string][]string {
 	attemptsByPart := make(map[string][]string)
 	readyShardCounts := make(map[string]int)
 	for _, tableNames := range tableNamesByShard {
@@ -171,27 +181,60 @@ func discoverReadyAttempts(ctx context.Context, client *ch_eo_common.Client, dat
 			return strings.Compare(first, second)
 		})
 	}
-	return attemptsByPart, nil
+	return attemptsByPart
 }
 
-func DiscoverReady(ctx context.Context, client *ch_eo_common.Client, operations TableOperations, databaseName string, tableState *ch_eo_common.SnapshotTable) ([]ch_eo_common.ReadyPart, error) {
-	attemptsByPart, err := discoverReadyAttempts(ctx, client, databaseName, tableState.TemporaryTablePrefix, tableState.TemporaryTablePrefix)
-	if err != nil {
-		return nil, xerrors.Errorf("discover ready parts: %w", err)
+// DiscoverReady runs after the loader barrier. One metadata scan per shard
+// supplies the same identity and row-count checks as restoreReady, without
+// executing individual SELECTs for every part.
+func DiscoverReady(ctx context.Context, client *ch_eo_common.Client, operations TableOperations, _ string, tableState *ch_eo_common.SnapshotTable) ([]ch_eo_common.ReadyPart, error) {
+	nodesByShard := client.NodesByShard()
+	metadataByShard := make([]map[string]ch_eo_common.TableMetadata, len(nodesByShard))
+	tableNamesByShard := make([][]string, len(nodesByShard))
+	var discoveries errgroup.Group
+	discoveries.SetLimit(32)
+	for shardIndex, shardNodes := range nodesByShard {
+		discoveries.Go(func() error {
+			metadata, err := client.TableMetadataByPrefix(ctx, shardNodes[0].Host.Name, tableState.TemporaryTablePrefix)
+			if err != nil {
+				return xerrors.Errorf("discover snapshot parts: %w", err)
+			}
+			metadataByShard[shardIndex] = metadata
+			tableNamesByShard[shardIndex] = slices.Collect(maps.Keys(metadata))
+			return nil
+		})
 	}
+	if err := discoveries.Wait(); err != nil {
+		return nil, err
+	}
+	attemptsByPart := groupReadyAttempts(tableNamesByShard, tableState.TemporaryTablePrefix)
 	var readyParts []ch_eo_common.ReadyPart
 	for _, attempts := range attemptsByPart {
 		if len(attempts) == 0 {
 			return nil, xerrors.New("no verified attempt for a discovered loading part")
 		}
-		readyPart, err := restoreReady(ctx, client, operations, tableState, attempts[0], false)
-		if err != nil {
-			return nil, xerrors.Errorf("read discovered part: %w", err)
+		attemptKey := attempts[0]
+		loadingName := tableState.TemporaryTablePrefix + attemptKey + "_loading"
+		readyName := tableState.TemporaryTablePrefix + attemptKey + "_ready"
+		part := ch_eo_common.NewReadyPart()
+		for shardIndex, shardNodes := range nodesByShard {
+			identityHostName := operations.PartTableIdentityHostName(shardNodes[0].Host.Name)
+			expectedUUID := ch_eo_common.PartTableUUID(tableState.TemporaryTablePrefix, attemptKey, identityHostName)
+			metadata := metadataByShard[shardIndex]
+			loading := metadata[loadingName]
+			ready := metadata[readyName]
+			if err := validateAttemptUUIDs(loading.UUID, ready.UUID, expectedUUID); err != nil {
+				return nil, xerrors.Errorf("validate ready attempt UUIDs: %w", err)
+			}
+			if ready.UUID == "" {
+				if loading.UUID == "" {
+					return nil, xerrors.New("verified part is missing on a shard")
+				}
+				return nil, xerrors.New("part publication is incomplete after the loader barrier")
+			}
+			part.AddShard(*ch_eo_common.NewOwnedTable(identityHostName, readyName, expectedUUID), ready.RowCount)
 		}
-		if readyPart == nil {
-			return nil, xerrors.New("verified part disappeared after the loader barrier")
-		}
-		readyParts = append(readyParts, *readyPart)
+		readyParts = append(readyParts, *part)
 	}
 	return readyParts, nil
 }

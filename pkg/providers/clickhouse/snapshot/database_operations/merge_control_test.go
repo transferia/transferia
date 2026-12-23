@@ -124,7 +124,7 @@ func TestPrivateTablesPauseMergesByEngine(test *testing.T) {
 					)
 				}
 				part := ch_eo_common.NewReadyPart()
-				ready := ch_eo_common.NewOwnedTable(host, "part_ready", "ready-uuid")
+				ready := ch_eo_common.NewOwnedTable(host, table.TemporaryTablePrefix()+"part_ready", "ready-uuid")
 				part.AddShard(*ready, 2)
 				server.tables[ready.TableName] = newShardBuildTable(ready.ExpectedTableUUID, 2)
 

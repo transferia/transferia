@@ -401,6 +401,94 @@ func (s *Client) TableUUID(ctx context.Context, hostName string, tableName strin
 	return tableUUID, nil
 }
 
+// Bulk metadata is authoritative for snapshot assembly and cleanup. A limit
+// must fail the query even if the user's profile permits partial results.
+const completeMetadataScanSettings = " SETTINGS result_overflow_mode = 'throw', read_overflow_mode = 'throw', timeout_overflow_mode = 'throw'"
+const completeMetadataAggregationSettings = completeMetadataScanSettings + ", group_by_overflow_mode = 'throw', sort_overflow_mode = 'throw'"
+
+// TableUUIDsByPrefix returns the actual identities of all tables in this
+// operation namespace. A missing map entry means the table does not exist.
+func (s *Client) TableUUIDsByPrefix(ctx context.Context, hostName string, tablePrefix string) (map[string]string, error) {
+	node, err := s.NodeByHostName(hostName)
+	if err != nil {
+		return nil, xerrors.Errorf("read snapshot metadata on %s: %w", hostName, err)
+	}
+	var result map[string]string
+	err = s.RetrySafeQuery(ctx, hostName, func() error {
+		result = make(map[string]string)
+		rows, err := node.DB.QueryContext(ctx, "SELECT name, toString(uuid) FROM system.tables WHERE database = ? AND startsWith(name, ?)"+completeMetadataScanSettings, s.dstConfig.Database, tablePrefix)
+		if err != nil {
+			return xerrors.Errorf("read snapshot metadata: %w", err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var name, tableUUID string
+			if err := rows.Scan(&name, &tableUUID); err != nil {
+				return xerrors.Errorf("read snapshot metadata: %w", err)
+			}
+			result[name] = tableUUID
+		}
+		if err := rows.Err(); err != nil {
+			return xerrors.Errorf("read snapshot metadata rows: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, xerrors.Errorf("read snapshot table UUIDs: %w", err)
+	}
+	return result, nil
+}
+
+// TableMetadataByPrefix reads physical rows and partitions after staging has
+// been fenced. Empty tables retain their UUID and have zero physical rows.
+func (s *Client) TableMetadataByPrefix(ctx context.Context, hostName string, tablePrefix string) (map[string]TableMetadata, error) {
+	identities, err := s.TableUUIDsByPrefix(ctx, hostName, tablePrefix)
+	if err != nil {
+		return nil, xerrors.Errorf("read snapshot metadata on %s: %w", hostName, err)
+	}
+	node, err := s.NodeByHostName(hostName)
+	if err != nil {
+		return nil, xerrors.Errorf("read snapshot metadata on %s: %w", hostName, err)
+	}
+	var result map[string]TableMetadata
+	err = s.RetrySafeQuery(ctx, hostName, func() error {
+		result = make(map[string]TableMetadata, len(identities))
+		for name, tableUUID := range identities {
+			result[name] = NewTableMetadata(tableUUID)
+		}
+		rows, err := node.DB.QueryContext(ctx, "SELECT table, partition_id, sum(rows) FROM system.parts WHERE active AND database = ? AND startsWith(table, ?) GROUP BY table, partition_id ORDER BY table, partition_id"+completeMetadataAggregationSettings, s.dstConfig.Database, tablePrefix)
+		if err != nil {
+			return xerrors.Errorf("read snapshot metadata: %w", err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var name, partitionID string
+			var rowCount uint64
+			if err := rows.Scan(&name, &partitionID, &rowCount); err != nil {
+				return xerrors.Errorf("read snapshot metadata: %w", err)
+			}
+			metadata, exists := result[name]
+			if !exists {
+				return xerrors.Errorf("snapshot table %s appeared during metadata read", name)
+			}
+			if ^uint64(0)-metadata.RowCount < rowCount {
+				return xerrors.New("snapshot row count overflow")
+			}
+			metadata.RowCount += rowCount
+			metadata.PartitionIDs = append(metadata.PartitionIDs, partitionID)
+			result[name] = metadata
+		}
+		if err := rows.Err(); err != nil {
+			return xerrors.Errorf("read snapshot metadata rows: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, xerrors.Errorf("read snapshot table parts: %w", err)
+	}
+	return result, nil
+}
+
 func (s *Client) CountPhysicalRows(ctx context.Context, hostName string, tableName string) (uint64, error) {
 	var rowCount uint64
 	// Count physical rows from active part metadata without scanning table data

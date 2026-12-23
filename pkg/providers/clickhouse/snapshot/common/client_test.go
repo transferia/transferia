@@ -755,3 +755,33 @@ func TestSessionFenceRechecksLockedSession(test *testing.T) {
 	require.NoError(test, fixture.tablesClient.FenceSession(ctx, "unused", "session"))
 	require.Equal(test, 3, calls)
 }
+
+func TestTableMetadataByPrefixKeepsEmptyTablesAndAllPartitions(test *testing.T) {
+	fixture, mock := newReadRetryClientFixture(test)
+	mock.ExpectQuery("SELECT name, toString\\(uuid\\) FROM system.tables").WithArgs("test", "prefix_").
+		WillReturnRows(sqlmock.NewRows([]string{"name", "uuid"}).AddRow("prefix_empty", "empty").AddRow("prefix_full", "full"))
+	mock.ExpectQuery("SELECT table, partition_id, sum\\(rows\\) FROM system.parts").WithArgs("test", "prefix_").
+		WillReturnRows(sqlmock.NewRows([]string{"table", "partition_id", "rows"}).AddRow("prefix_full", "a", 2).AddRow("prefix_full", "b", 3))
+	metadata, err := fixture.tablesClient.TableMetadataByPrefix(context.Background(), "unused", "prefix_")
+	require.NoError(test, err)
+	require.Equal(test, map[string]TableMetadata{
+		"prefix_empty": {UUID: "empty", RowCount: 0},
+		"prefix_full":  {UUID: "full", RowCount: 5, PartitionIDs: []string{"a", "b"}},
+	}, metadata)
+	require.NoError(test, metadata["prefix_empty"].Check(*NewOwnedTable("unused", "prefix_empty", "empty"), 0))
+	require.Error(test, metadata["prefix_missing"].Check(*NewOwnedTable("unused", "prefix_missing", "missing"), 0))
+	require.Error(test, metadata["prefix_full"].Check(*NewOwnedTable("unused", "prefix_full", "full"), 4))
+}
+
+func TestTableMetadataByPrefixRetriesWithoutCombiningRows(test *testing.T) {
+	fixture, mock := newReadRetryClientFixture(test)
+	mock.ExpectQuery("SELECT name, toString\\(uuid\\) FROM system.tables").WithArgs("test", "prefix_").
+		WillReturnRows(sqlmock.NewRows([]string{"name", "uuid"}).AddRow("prefix_part", "uuid"))
+	mock.ExpectQuery("SELECT table, partition_id, sum\\(rows\\) FROM system.parts").WithArgs("test", "prefix_").
+		WillReturnRows(sqlmock.NewRows([]string{"table", "partition_id", "rows"}).AddRow("prefix_part", "a", 2).AddRow("prefix_part", "b", 3).RowError(1, io.ErrUnexpectedEOF))
+	mock.ExpectQuery("SELECT table, partition_id, sum\\(rows\\) FROM system.parts").WithArgs("test", "prefix_").
+		WillReturnRows(sqlmock.NewRows([]string{"table", "partition_id", "rows"}).AddRow("prefix_part", "a", 2).AddRow("prefix_part", "b", 3))
+	metadata, err := fixture.tablesClient.TableMetadataByPrefix(context.Background(), "unused", "prefix_")
+	require.NoError(test, err)
+	require.Equal(test, TableMetadata{UUID: "uuid", RowCount: 5, PartitionIDs: []string{"a", "b"}}, metadata["prefix_part"])
+}

@@ -40,17 +40,20 @@ func newShardBuildTable(uuid string, rows int64) shardBuildTable {
 
 type shardBuildServer struct {
 	httpclient.HTTPClient
-	mu          sync.Mutex
-	tables      map[string]shardBuildTable
-	creates     []string
-	attaches    []string
-	mergeSQL    []string
-	syncSQL     []string
-	failure     error
-	unavailable bool
-	failures    int
-	entered     chan<- struct{}
-	release     <-chan struct{}
+	mu             sync.Mutex
+	tables         map[string]shardBuildTable
+	creates        []string
+	attaches       []string
+	mergeSQL       []string
+	syncSQL        []string
+	failure        error
+	unavailable    bool
+	failures       int
+	dropFailures   int
+	dropStatements []string
+	fencedSessions []string
+	entered        chan<- struct{}
+	release        <-chan struct{}
 }
 
 func newShardBuildServer() *shardBuildServer {
@@ -78,6 +81,9 @@ func (s *shardBuildServer) QueryStream(ctx context.Context, _ log.Logger, _ *con
 		return nil, io.ErrUnexpectedEOF
 	}
 	if statement == "SELECT 1 FORMAT Null" && params.Get("session_check") == "1" {
+		s.mu.Lock()
+		s.fencedSessions = append(s.fencedSessions, params.Get("session_id"))
+		s.mu.Unlock()
 		return nil, &clickhouse_go.Exception{Code: sessionNotFoundCode, Message: "absent"}
 	}
 	if strings.HasPrefix(statement, "CREATE TABLE ") {
@@ -114,28 +120,39 @@ func (s *shardBuildServer) QueryStream(ctx context.Context, _ log.Logger, _ *con
 	}
 	if strings.HasPrefix(statement, "ALTER TABLE ") || strings.HasPrefix(statement, "INSERT INTO ") {
 		names := shardBuildNames.FindAllStringSubmatch(statement, -1)
-		if len(names) != 2 {
+		if len(names) < 2 {
 			return nil, xerrors.Errorf("unexpected copy: %s", statement)
 		}
 		s.mu.Lock()
 		dst := s.tables[names[0][1]]
-		dst.rows += s.tables[names[1][1]].rows
-		s.tables[names[0][1]] = dst
 		s.attaches = append(s.attaches, names[0][1])
-		// Lose a response after applying the data change, not before admission.
+		// Simulate failure after the first action of a multi-action ALTER.
 		fail := s.failures > 0 && strings.Contains(names[0][1], string(ch_eo_common.RoleAssembly))
-		if fail {
-			s.failures--
+		for _, name := range names[1:] {
+			dst.rows += s.tables[name[1]].rows
+			if fail {
+				s.failures--
+				break
+			}
 		}
+		s.tables[names[0][1]] = dst
 		s.mu.Unlock()
 		if fail {
 			return nil, s.failure
 		}
 	}
 	if strings.HasPrefix(statement, "DROP TABLE ") {
-		names := shardBuildNames.FindStringSubmatch(statement)
+		names := shardBuildNames.FindAllStringSubmatch(statement, -1)
 		s.mu.Lock()
-		delete(s.tables, names[1])
+		s.dropStatements = append(s.dropStatements, statement)
+		for _, name := range names {
+			delete(s.tables, name[1])
+			if s.dropFailures > 0 {
+				s.dropFailures--
+				s.mu.Unlock()
+				return nil, s.failure
+			}
+		}
 		s.mu.Unlock()
 	}
 	return io.NopCloser(strings.NewReader("")), nil
@@ -199,6 +216,22 @@ func (c shardBuildConn) QueryContext(_ context.Context, statement string, args [
 			}
 		}
 		return newShardBuildRows(names...), nil
+	case strings.HasPrefix(statement, "SELECT name, toString(uuid)"):
+		rows := &shardBuildRows{columns: []string{"name", "uuid"}}
+		for name, table := range c.server.tables {
+			if strings.HasPrefix(name, args[1].Value.(string)) {
+				rows.values = append(rows.values, []sql_driver.Value{name, table.uuid})
+			}
+		}
+		return rows, nil
+	case strings.HasPrefix(statement, "SELECT table, partition_id, sum(rows)"):
+		rows := &shardBuildRows{columns: []string{"table", "partition_id", "rows"}}
+		for name, table := range c.server.tables {
+			if strings.HasPrefix(name, args[1].Value.(string)) && table.rows > 0 {
+				rows.values = append(rows.values, []sql_driver.Value{name, "all", table.rows})
+			}
+		}
+		return rows, nil
 	case strings.Contains(statement, "toString(uuid)"):
 		table, found := c.server.tables[args[1].Value.(string)]
 		if !found {
@@ -213,7 +246,7 @@ func (c shardBuildConn) QueryContext(_ context.Context, statement string, args [
 	case strings.HasPrefix(statement, "SELECT total_replicas, zookeeper_path, replica_name FROM system.replicas"):
 		return &shardBuildRows{
 			columns: []string{"total_replicas", "zookeeper_path", "replica_name"},
-			values:  []sql_driver.Value{int64(1), "/tables/shard0", "replica0"},
+			values:  [][]sql_driver.Value{{int64(1), "/tables/shard0", "replica0"}},
 		}, nil
 	default:
 		return nil, xerrors.Errorf("unexpected read: %s", statement)
@@ -222,11 +255,15 @@ func (c shardBuildConn) QueryContext(_ context.Context, statement string, args [
 
 type shardBuildRows struct {
 	columns []string
-	values  []sql_driver.Value
+	values  [][]sql_driver.Value
 }
 
 func newShardBuildRows(values ...sql_driver.Value) *shardBuildRows {
-	return &shardBuildRows{columns: []string{"value"}, values: values}
+	rows := &shardBuildRows{columns: []string{"value"}}
+	for _, value := range values {
+		rows.values = append(rows.values, []sql_driver.Value{value})
+	}
+	return rows
 }
 
 func (r *shardBuildRows) Columns() []string {
@@ -236,11 +273,11 @@ func (r *shardBuildRows) Close() error {
 	return nil
 }
 func (r *shardBuildRows) Next(dst []sql_driver.Value) error {
-	if r.values == nil {
+	if len(r.values) == 0 {
 		return io.EOF
 	}
-	copy(dst, r.values)
-	r.values = nil
+	copy(dst, r.values[0])
+	r.values = r.values[1:]
 	return nil
 }
 
@@ -651,4 +688,150 @@ func TestLoadingTableCreationRunsAllShardsConcurrently(test *testing.T) {
 	}
 	close(release)
 	require.NoError(test, <-result)
+}
+
+func TestCandidateBuildRecoversFromPartialAttachBatch(test *testing.T) {
+	for _, testCase := range []struct {
+		name             string
+		failure          error
+		expectedAttaches int
+		restart          bool
+	}{
+		{name: "lost_reply", failure: io.ErrUnexpectedEOF, expectedAttaches: 3},
+		{name: "restart", failure: context.Canceled, expectedAttaches: 3, restart: true},
+		{name: "legacy_syntax", failure: &clickhouse_go.Exception{Code: syntaxErrorCode}, expectedAttaches: 4},
+		{name: "legacy_unsupported", failure: &clickhouse_go.Exception{Code: notImplementedCode}, expectedAttaches: 4},
+	} {
+		test.Run(testCase.name, func(test *testing.T) {
+			fixture, state, _, servers := newShardBuildTest(test)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			prefix := state.TemporaryTablePrefix()
+			attemptKey := ch_eo_common.Murmur128Hex("second-part") + "_" + ch_eo_common.Murmur128Hex("second-attempt")
+			for shardIndex, server := range servers {
+				host := fmt.Sprintf("host%d", shardIndex)
+				server.tables[prefix+attemptKey+"_ready"] = newShardBuildTable(ch_eo_common.PartTableUUID(prefix, attemptKey, host), 3)
+			}
+			operations := fixture.databaseOperations.ForTable(state.Snapshot(), testCheckpoint(state))
+			parts, err := part_uploader.DiscoverReady(ctx, fixture.tablesClient, operations, fixture.dstConfig.Database, state.Snapshot())
+			require.NoError(test, err)
+			require.Len(test, parts, 2)
+			servers[0].failure = testCase.failure
+			servers[0].failures = 1
+			err = fixture.buildCandidateTable(ctx, state, parts)
+			if testCase.restart {
+				require.ErrorIs(test, err, context.Canceled)
+				require.Len(test, state.PendingTableUUIDs(), 1)
+				pending := state.TableWithPendingCommand(state.PendingTableUUIDs()[0])
+				require.Contains(test, pending.PendingCommand.SQL, ", ")
+				require.EqualValues(test, 1, len(servers[0].attaches))
+				servers[0].fencedSessions = nil
+				state, err = fixture.store.LoadTable(ctx, state.StateKey())
+				require.NoError(test, err)
+				require.NoError(test, fixture.buildCandidateTable(ctx, state, parts))
+				require.Contains(test, servers[0].fencedSessions, pending.PendingCommand.SessionID)
+			} else {
+				require.NoError(test, err)
+			}
+			require.Len(test, servers[0].creates, 3) // Failed assembly, fresh assembly, candidate.
+			require.Len(test, servers[0].attaches, testCase.expectedAttaches)
+			require.NotEqual(test, servers[0].attaches[0], servers[0].attaches[1])
+			if testCase.restart {
+				require.Len(test, servers[1].attaches, 4)
+			} else {
+				require.Len(test, servers[1].attaches, 2)
+			}
+			for _, node := range state.Replicas() {
+				require.NoError(test, fixture.tablesClient.CheckTableUUIDAndRowCount(ctx, node.HostName, node.CandidateTable.TableName, node.CandidateTable.ExpectedTableUUID, 5))
+			}
+			require.Empty(test, state.PendingTableUUIDs())
+		})
+	}
+}
+
+func TestCleanupRecoversFromPartialDropBatch(test *testing.T) {
+	fixture, state, _, servers := newShardBuildTest(test)
+	ctx := context.Background()
+	prefix := state.TemporaryTablePrefix()
+	for shardIndex, server := range servers {
+		host := fmt.Sprintf("host%d", shardIndex)
+		assembly := ch_eo_common.NewTemporaryTable(prefix, host, ch_eo_common.RoleAssembly)
+		server.tables[assembly.TableName] = newShardBuildTable(assembly.ExpectedTableUUID, 2)
+		server.tables["t"] = newShardBuildTable("live", 7)
+	}
+	servers[0].failure = context.Canceled // Stop the attempt after one DROP was applied.
+	servers[0].dropFailures = 1
+	operations := fixture.databaseOperations.ForTable(state.Snapshot(), testCheckpoint(state))
+	require.ErrorIs(test, operations.DropTemporaryTables(ctx), context.Canceled)
+	require.Len(test, state.PendingTableUUIDs(), 1)
+	pending := state.TableWithPendingCommand(state.PendingTableUUIDs()[0])
+	require.Contains(test, pending.PendingCommand.SQL, ", ")
+	require.NotContains(test, servers[0].tables, pending.TableName)
+	servers[0].fencedSessions = nil
+	require.Len(test, servers[0].tables, 2) // One temporary name and the live table.
+	// Reopen the durable journal in a fresh operations instance. The batch's
+	// first table may be gone, but the pending session must still be fenced.
+	recovered, err := fixture.store.LoadTable(ctx, state.StateKey())
+	require.NoError(test, err)
+	operations = fixture.databaseOperations.ForTable(recovered.Snapshot(), testCheckpoint(recovered))
+	require.NoError(test, operations.DropTemporaryTables(ctx))
+	require.Empty(test, recovered.PendingTableUUIDs())
+	require.Contains(test, servers[0].fencedSessions, pending.PendingCommand.SessionID)
+	for _, server := range servers {
+		require.Equal(test, map[string]shardBuildTable{"t": newShardBuildTable("live", 7)}, server.tables)
+	}
+	require.Contains(test, servers[0].dropStatements[0], ", ")
+}
+
+func TestCandidateBuildBatchesReadyParts(test *testing.T) {
+	fixture, state, _, servers := newShardBuildTest(test)
+	ctx := context.Background()
+	prefix := state.TemporaryTablePrefix()
+	for index := 0; index < snapshotCommandBatchSize; index++ {
+		attemptKey := ch_eo_common.Murmur128Hex(fmt.Sprint(index)) + "_" + ch_eo_common.Murmur128Hex("attempt")
+		for shardIndex, server := range servers {
+			host := fmt.Sprintf("host%d", shardIndex)
+			server.tables[prefix+attemptKey+"_ready"] = newShardBuildTable(ch_eo_common.PartTableUUID(prefix, attemptKey, host), 1)
+		}
+	}
+	operations := fixture.databaseOperations.ForTable(state.Snapshot(), testCheckpoint(state))
+	parts, err := part_uploader.DiscoverReady(ctx, fixture.tablesClient, operations, fixture.dstConfig.Database, state.Snapshot())
+	require.NoError(test, err)
+	require.Len(test, parts, snapshotCommandBatchSize+1)
+	require.NoError(test, fixture.buildCandidateTable(ctx, state, parts))
+	for shardIndex, server := range servers {
+		require.Len(test, server.attaches, 3) // Two staging batches and one candidate import.
+		candidate := state.Replicas()[shardIndex].CandidateTable
+		require.EqualValues(test, snapshotCommandBatchSize+2, server.tables[candidate.TableName].rows)
+	}
+}
+
+func TestCleanupBatchRefusesForeignUUID(test *testing.T) {
+	fixture, state, _, servers := newShardBuildTest(test)
+	ctx := context.Background()
+	foreign := ch_eo_common.NewTemporaryTable(state.TemporaryTablePrefix(), "host0", ch_eo_common.RoleAssembly)
+	servers[0].tables[foreign.TableName] = newShardBuildTable("foreign", 8)
+	operations := fixture.databaseOperations.ForTable(state.Snapshot(), testCheckpoint(state))
+	require.ErrorContains(test, operations.DropTemporaryTables(ctx), "unexpected UUID")
+	require.Empty(test, servers[0].dropStatements)
+	require.Len(test, servers[0].tables, 2)
+}
+
+func TestCleanupLegacyBatchFallback(test *testing.T) {
+	fixture, state, _, servers := newShardBuildTest(test)
+	for shardIndex, server := range servers {
+		assembly := ch_eo_common.NewTemporaryTable(state.TemporaryTablePrefix(), fmt.Sprintf("host%d", shardIndex), ch_eo_common.RoleAssembly)
+		server.tables[assembly.TableName] = newShardBuildTable(assembly.ExpectedTableUUID, 2)
+	}
+	servers[0].failure = &clickhouse_go.Exception{Code: syntaxErrorCode}
+	servers[0].dropFailures = 1
+	operations := fixture.databaseOperations.ForTable(state.Snapshot(), testCheckpoint(state))
+	require.NoError(test, operations.DropTemporaryTables(context.Background()))
+	require.Empty(test, state.PendingTableUUIDs())
+	require.Len(test, servers[0].dropStatements, 2)
+	require.Contains(test, servers[0].dropStatements[0], ", ")
+	require.NotContains(test, servers[0].dropStatements[1], ", ")
+	for _, server := range servers {
+		require.Empty(test, server.tables)
+	}
 }

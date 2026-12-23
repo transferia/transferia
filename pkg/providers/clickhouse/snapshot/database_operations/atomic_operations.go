@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
+	clickhouse_go "github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/google/uuid"
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/pkg/abstract/model"
@@ -96,7 +98,7 @@ func (d *atomicOperations) resolveCandidateReplicaName(ctx context.Context, host
 	return hostName, nil
 }
 
-func (d *atomicOperations) buildShardCandidatesOnce(ctx context.Context, tableState *ch_eo_common.SnapshotTable, readyParts []ch_eo_common.ReadyPart, shardIndex int, assemblyEngine string, availableHosts map[string]bool, cleanupTables *[]*ch_eo_common.OwnedTable, candidates *[]ch_eo_common.NodeState) error {
+func (d *atomicOperations) buildShardCandidatesOnce(ctx context.Context, tableState *ch_eo_common.SnapshotTable, readyParts []ch_eo_common.ReadyPart, shardIndex int, assemblyEngine string, availableHosts map[string]bool, batchSize int, cleanupTables *[]*ch_eo_common.OwnedTable, candidates *[]ch_eo_common.NodeState) error {
 	candidateGenerationID := uuid.NewString()
 	shardNodes := d.tableCommands.tablesClient.NodesByShard()[shardIndex]
 	assemblyHostName := shardNodes[0].Host.Name
@@ -139,7 +141,7 @@ func (d *atomicOperations) buildShardCandidatesOnce(ctx context.Context, tableSt
 			if err != nil {
 				return xerrors.Errorf("buildShardCandidatesOnce: %w", err)
 			}
-			if err := d.tableCommands.attachAllPartitionsFromTable(ctx, assemblyTable, tableState.DestinationTableName); err != nil {
+			if err := d.tableCommands.attachAllPartitionsFromTable(ctx, assemblyTable, tableState.DestinationTableName, batchSize); err != nil {
 				return xerrors.Errorf("buildShardCandidatesOnce: %w", err)
 			}
 			activePartNamesAfterAttach, err := d.tableCommands.tablesClient.JoinedActivePartNames(ctx, assemblyHostName, tableState.DestinationTableName)
@@ -155,34 +157,48 @@ func (d *atomicOperations) buildShardCandidatesOnce(ctx context.Context, tableSt
 			}
 		}
 	}
-	for _, currPart := range readyParts {
-		if currPart.ShardCount() != len(d.tableCommands.tablesClient.NodesByShard()) {
-			return xerrors.New("part load attempt topology differs from snapshot topology")
-		}
-		partTableValue, expectedPartRows := currPart.Shard(shardIndex)
-		partTable := &partTableValue
-		if partTable.ExpectedTableUUID == "" {
-			return xerrors.New("missing part table for snapshot load attempt")
-		}
-		if partTable.CommandHostName != assemblyHostName {
-			return xerrors.New("part load attempt belongs to a different ClickHouse host")
-		}
-		// check one more time that 'partID' still same UUID & same amount of rows
-		if err := d.tableCommands.tablesClient.CheckTableUUIDAndRowCount(ctx, assemblyHostName, partTable.TableName, partTable.ExpectedTableUUID, expectedPartRows); err != nil {
-			return xerrors.Errorf("buildShardCandidatesOnce: %w", err)
-		}
-		if strings.HasPrefix(assemblyEngine, "VersionedCollapsingMergeTree(") {
-			err = d.tableCommands.insertAllRowsFromTable(ctx, assemblyTable, partTable.TableName)
-		} else {
-			err = d.tableCommands.attachAllPartitionsFromTable(ctx, assemblyTable, partTable.TableName)
-		}
+	if len(readyParts) != 0 {
+		metadata, err := d.tablesClient.TableMetadataByPrefix(ctx, assemblyHostName, tableState.TemporaryTablePrefix)
 		if err != nil {
-			return xerrors.Errorf("buildShardCandidatesOnce: %w", err)
+			return xerrors.Errorf("read staging metadata: %w", err)
 		}
-		if ^uint64(0)-expectedShardRowCount < expectedPartRows {
-			return xerrors.New("snapshot row count overflow")
+		var attachClauses []string
+		var insertTables []string
+		for _, currPart := range readyParts {
+			if currPart.ShardCount() != len(d.tablesClient.NodesByShard()) {
+				return xerrors.New("part load attempt topology differs from snapshot topology")
+			}
+			partTable, expectedPartRows := currPart.Shard(shardIndex)
+			if partTable.ExpectedTableUUID == "" {
+				return xerrors.New("missing part table for snapshot load attempt")
+			}
+			if partTable.CommandHostName != assemblyHostName {
+				return xerrors.New("part load attempt belongs to a different ClickHouse host")
+			}
+			partMetadata := metadata[partTable.TableName]
+			if err := partMetadata.Check(partTable, expectedPartRows); err != nil {
+				return xerrors.Errorf("validate staging metadata: %w", err)
+			}
+			if ^uint64(0)-expectedShardRowCount < expectedPartRows {
+				return xerrors.New("snapshot row count overflow")
+			}
+			expectedShardRowCount += expectedPartRows
+			if strings.HasPrefix(assemblyEngine, "VersionedCollapsingMergeTree(") {
+				insertTables = append(insertTables, partTable.TableName)
+				continue
+			}
+			for _, partitionID := range partMetadata.PartitionIDs {
+				attachClauses = append(attachClauses, fmt.Sprintf("ATTACH PARTITION ID %s FROM %s", ch_eo_common.QuoteStringLiteral(partitionID), d.tablesClient.QualifiedTableName(partTable.TableName)))
+			}
 		}
-		expectedShardRowCount += expectedPartRows
+		if err := d.executePartitionClauses(ctx, assemblyTable, attachClauses, batchSize); err != nil {
+			return xerrors.Errorf("assemble staging partitions: %w", err)
+		}
+		for _, tableName := range insertTables {
+			if err := d.insertAllRowsFromTable(ctx, assemblyTable, tableName); err != nil {
+				return xerrors.Errorf("assemble staging rows: %w", err)
+			}
+		}
 	}
 	// check fully-built assembly_table of current shard
 	if err := d.tableCommands.tablesClient.CheckTableUUIDAndRowCount(ctx, assemblyHostName, assemblyTable.TableName, assemblyTable.ExpectedTableUUID, expectedShardRowCount); err != nil {
@@ -251,13 +267,14 @@ func (d *atomicOperations) buildShardCandidatesOnce(ctx context.Context, tableSt
 		if err != nil {
 			return xerrors.Errorf("buildShardCandidatesOnce: %w", err)
 		}
+		clauses := make([]string, 0, len(partitionIDs))
 		for _, partitionID := range partitionIDs {
-			replacePartitionSQL := fmt.Sprintf("ALTER TABLE %s REPLACE PARTITION ID %s FROM %s", d.tableCommands.tablesClient.QualifiedTableName(candidateOnAssemblyHost.TableName), ch_eo_common.QuoteStringLiteral(partitionID), d.tableCommands.tablesClient.QualifiedTableName(assemblyTable.TableName))
-			if err := d.tableCommands.executeOwnedTableCommand(ctx, candidateOnAssemblyHost, replacePartitionSQL); err != nil {
-				return xerrors.Errorf("buildShardCandidatesOnce: %w", err)
-			}
+			clauses = append(clauses, fmt.Sprintf("REPLACE PARTITION ID %s FROM %s", ch_eo_common.QuoteStringLiteral(partitionID), d.tablesClient.QualifiedTableName(assemblyTable.TableName)))
 		}
-	} else if err := d.tableCommands.attachAllPartitionsFromTable(ctx, candidateOnAssemblyHost, assemblyTable.TableName); err != nil {
+		if err := d.executePartitionClauses(ctx, candidateOnAssemblyHost, clauses, batchSize); err != nil {
+			return xerrors.Errorf("import assembly partitions: %w", err)
+		}
+	} else if err := d.tableCommands.attachAllPartitionsFromTable(ctx, candidateOnAssemblyHost, assemblyTable.TableName, batchSize); err != nil {
 		return xerrors.Errorf("buildShardCandidatesOnce: %w", err)
 	}
 	verifiedCandidates := make([]ch_eo_common.NodeState, 0, len(*candidates))
@@ -305,15 +322,17 @@ func (d *atomicOperations) buildShardCandidatesOnce(ctx context.Context, tableSt
 }
 
 func (d *atomicOperations) buildShardCandidates(ctx context.Context, tableState *ch_eo_common.SnapshotTable, readyParts []ch_eo_common.ReadyPart, shardIndex int, assemblyEngine string, availableHosts map[string]bool) ([]ch_eo_common.NodeState, error) {
+	batchSize := snapshotCommandBatchSize
 	for buildAttemptNumber := 1; buildAttemptNumber <= 3; buildAttemptNumber++ {
 		var cleanupTables []*ch_eo_common.OwnedTable
 		var candidates []ch_eo_common.NodeState
-		err := d.buildShardCandidatesOnce(ctx, tableState, readyParts, shardIndex, assemblyEngine, availableHosts, &cleanupTables, &candidates)
+		err := d.buildShardCandidatesOnce(ctx, tableState, readyParts, shardIndex, assemblyEngine, availableHosts, batchSize, &cleanupTables, &candidates)
 		if err == nil {
 			return candidates, nil
 		}
 		stateWritesBlocked := d.tableCommands.checkpointFailed()
-		if stateWritesBlocked || ctx.Err() != nil || !ch_eo_common.IsRetryableReadError(err) || buildAttemptNumber == 3 {
+		batchUnsupported := xerrors.Is(err, errPartitionBatchUnsupported)
+		if stateWritesBlocked || ctx.Err() != nil || (!batchUnsupported && !ch_eo_common.IsRetryableReadError(err)) || buildAttemptNumber == 3 {
 			return nil, xerrors.Errorf("buildShardCandidates: %w", err)
 		}
 		// Never replay an ambiguous ATTACH into the same generation. Fencing and
@@ -322,6 +341,11 @@ func (d *atomicOperations) buildShardCandidates(ctx context.Context, tableState 
 			if cleanupErr := d.tableCommands.dropOwnedTemporaryTable(ctx, temporaryTable); cleanupErr != nil {
 				return nil, xerrors.Errorf("discard failed shard build (%v): %w", err, cleanupErr)
 			}
+		}
+		if batchUnsupported {
+			// A legacy server may reject batched partition commands. Retry only
+			// in a new assembly even if some clauses have already executed.
+			batchSize = 1
 		}
 		d.tableCommands.logger.Warn("Retrying ClickHouse snapshot shard with fresh tables", log.Int("shard", shardIndex), log.Int("Attempt", buildAttemptNumber), log.Error(err))
 		if err := ch_eo_common.WaitOrCancel(ctx, time.Second); err != nil {
@@ -572,11 +596,7 @@ func (d *atomicOperations) DropTemporaryTables(ctx context.Context) error {
 		attemptLimit += len(shardNodes)
 	}
 	for attemptNumber := 1; attemptNumber <= attemptLimit; attemptNumber++ {
-		commands, err := d.availableTableCommands(ctx)
-		if err != nil {
-			return xerrors.Errorf("select temporary Atomic tables: %w", err)
-		}
-		if commands.table.TemporaryTablePrefix == "" {
+		if d.table.TemporaryTablePrefix == "" {
 			return xerrors.New("snapshot temporary table prefix is missing")
 		}
 		nodesByShard, err := d.SelectNodesByShard(ctx)
@@ -587,16 +607,89 @@ func (d *atomicOperations) DropTemporaryTables(ctx context.Context) error {
 		drops.SetLimit(32)
 		for _, shardNodes := range nodesByShard {
 			for _, node := range shardNodes {
-				drops.Go(func() error { return commands.dropTemporaryTablesOnNode(ctx, d.table, node) })
+				drops.Go(func() error { return d.dropTemporaryTablesOnNode(ctx, d.table, node) })
 			}
 		}
 		err = drops.Wait()
 		if err == nil {
 			return nil
 		}
-		if d.requireAllReplicas || commands.checkpointFailed() || ctx.Err() != nil || !ch_eo_common.IsRetryableReadError(err) || attemptNumber == attemptLimit {
+		if d.requireAllReplicas || d.checkpointFailed() || ctx.Err() != nil || !ch_eo_common.IsRetryableReadError(err) || attemptNumber == attemptLimit {
 			return xerrors.Errorf("drop temporary Atomic tables: %w", err)
 		}
 	}
 	return xerrors.New("Atomic temporary table cleanup attempts exhausted")
+}
+
+// A batch's first owned table records its single-use session and complete SQL.
+// Fence all previously recorded commands on this host before discovery, even
+// if the first table of an interrupted DROP has already disappeared. No other
+// worker can create a table in this operation namespace after the loader barrier.
+func (d *atomicOperations) dropTemporaryTablesOnNode(ctx context.Context, tableState *ch_eo_common.SnapshotTable, node ch_eo_common.Node) error {
+	for _, key := range d.pendingTableUUIDs() {
+		pending := d.pendingTable(key)
+		if pending != nil && pending.CommandHostName == node.Host.Name {
+			if err := d.fencePendingTableCommand(ctx, key); err != nil {
+				return xerrors.Errorf("drop temporary Atomic tables: %w", err)
+			}
+		}
+	}
+	tables, err := d.discoverOwnedTemporaryTables(ctx, tableState, node.Host.Name)
+	if err != nil {
+		return xerrors.Errorf("drop temporary Atomic tables: %w", err)
+	}
+	for batch := range slices.Chunk(tables, snapshotCommandBatchSize) {
+		if err := d.dropTemporaryTableBatch(ctx, batch); err != nil {
+			return xerrors.Errorf("drop temporary Atomic tables: %w", err)
+		}
+	}
+	if len(tables) == 0 {
+		return nil
+	}
+	remaining, err := d.tablesClient.TableUUIDsByPrefix(ctx, node.Host.Name, tableState.TemporaryTablePrefix)
+	if err != nil {
+		return xerrors.Errorf("drop temporary Atomic tables: %w", err)
+	}
+	for _, table := range tables {
+		if remaining[table.TableName] != "" {
+			return xerrors.Errorf("snapshot table %s still exists after DROP", table.TableName)
+		}
+	}
+	return nil
+}
+
+func (d *atomicOperations) dropTemporaryTableBatch(ctx context.Context, tables []*ch_eo_common.OwnedTable) error {
+	if len(tables) == 1 {
+		if err := d.dropOwnedTemporaryTable(ctx, tables[0]); err != nil {
+			return xerrors.Errorf("drop temporary table: %w", err)
+		}
+		return nil
+	}
+	names := make([]string, 0, len(tables))
+	for _, table := range tables {
+		names = append(names, d.tablesClient.QualifiedTableName(table.TableName))
+	}
+	statement := "DROP TABLE IF EXISTS " + strings.Join(names, ", ") + " SYNC"
+	err := d.executeOwnedTableCommand(ctx, tables[0], statement)
+	if err == nil {
+		return nil
+	}
+	var serverError *clickhouse_go.Exception
+	if !xerrors.As(err, &serverError) || serverError.Code != syntaxErrorCode || d.checkpointFailed() {
+		return xerrors.Errorf("drop temporary Atomic tables: %w", err)
+	}
+	// Older ClickHouse versions may reject multi-table DROP. Settle the batch
+	// first, then recheck each owned UUID before using the single-table syntax.
+	d.checkpointMutex.Lock()
+	key := d.table.PendingTableKey(tables[0])
+	d.checkpointMutex.Unlock()
+	if err := d.fencePendingTableCommand(ctx, key); err != nil {
+		return xerrors.Errorf("drop temporary Atomic tables: %w", err)
+	}
+	for _, table := range tables {
+		if err := d.dropOwnedTemporaryTable(ctx, table); err != nil {
+			return xerrors.Errorf("drop temporary Atomic tables: %w", err)
+		}
+	}
+	return nil
 }

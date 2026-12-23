@@ -45,10 +45,8 @@ func TestCleanupKeepsUnpublishedCandidate(test *testing.T) {
 						checkpoints++
 						return nil
 					})
-					mock.ExpectQuery("SELECT name FROM system.tables").WithArgs("test", table.TemporaryTablePrefix).
-						WillReturnRows(sqlmock.NewRows([]string{"name"}).AddRow(candidate.TableName))
-					mock.ExpectQuery("SELECT toString\\(uuid\\)").WithArgs("test", candidate.TableName).
-						WillReturnRows(sqlmock.NewRows([]string{"uuid"}).AddRow(candidate.ExpectedTableUUID))
+					mock.ExpectQuery("SELECT name, toString\\(uuid\\) FROM system.tables").WithArgs("test", table.TemporaryTablePrefix).
+						WillReturnRows(sqlmock.NewRows([]string{"name", "uuid"}).AddRow(candidate.TableName, candidate.ExpectedTableUUID))
 					destinationRows := sqlmock.NewRows([]string{"uuid"})
 					if previousTableUUID != "" {
 						destinationRows.AddRow(previousTableUUID)
@@ -106,10 +104,8 @@ func TestCleanupDropsPublishedAndDiscardedTables(test *testing.T) {
 				return nodes
 			})
 			operations := newAtomic(fixture.logger, fixture.transferID, fixture.dstConfig.Database, fixture.dstConfig.Cleanup, fixture.tablesClient, table, testCheckpoint(fixture.table))
-			mock.ExpectQuery("SELECT name FROM system.tables").WithArgs("test", table.TemporaryTablePrefix).
-				WillReturnRows(sqlmock.NewRows([]string{"name"}).AddRow(temporaryTable.TableName))
-			mock.ExpectQuery("SELECT toString\\(uuid\\)").WithArgs("test", temporaryTable.TableName).
-				WillReturnRows(sqlmock.NewRows([]string{"uuid"}).AddRow(actualTableUUID))
+			mock.ExpectQuery("SELECT name, toString\\(uuid\\) FROM system.tables").WithArgs("test", table.TemporaryTablePrefix).
+				WillReturnRows(sqlmock.NewRows([]string{"name", "uuid"}).AddRow(temporaryTable.TableName, actualTableUUID))
 			if scenario == "published_previous" {
 				mock.ExpectQuery("SELECT toString\\(uuid\\)").WithArgs("test", table.DestinationTableName).
 					WillReturnRows(sqlmock.NewRows([]string{"uuid"}).AddRow(candidate.ExpectedTableUUID))
@@ -118,6 +114,8 @@ func TestCleanupDropsPublishedAndDiscardedTables(test *testing.T) {
 				WillReturnRows(sqlmock.NewRows([]string{"uuid"}).AddRow(actualTableUUID))
 			mock.ExpectQuery("SELECT toString\\(uuid\\)").WithArgs("test", temporaryTable.TableName).
 				WillReturnRows(sqlmock.NewRows([]string{"uuid"}))
+			mock.ExpectQuery("SELECT name, toString\\(uuid\\) FROM system.tables").WithArgs("test", table.TemporaryTablePrefix).
+				WillReturnRows(sqlmock.NewRows([]string{"name", "uuid"}))
 
 			require.NoError(test, operations.dropTemporaryTablesOnNode(context.Background(), table, fixture.tablesClient.NodesByShard()[0][0]))
 			require.Equal(test, 1, dropRequests)
@@ -158,15 +156,14 @@ func TestAtomicCleanupKeepsCandidateWhenReplicaReturnsBetweenProbes(test *testin
 	secondary.ExpectQuery("SELECT toUInt8").WillReturnError(io.ErrUnexpectedEOF)
 	primary.ExpectQuery("SELECT toUInt8").WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(1))
 	secondary.ExpectQuery("SELECT toUInt8").WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(1))
-	primary.ExpectQuery("SELECT name FROM system.tables").WithArgs("test", table.TemporaryTablePrefix).
-		WillReturnRows(sqlmock.NewRows([]string{"name"}))
-	secondary.ExpectQuery("SELECT name FROM system.tables").WithArgs("test", table.TemporaryTablePrefix).
-		WillReturnRows(sqlmock.NewRows([]string{"name"}).AddRow(candidate.TableName))
-	secondary.ExpectQuery("SELECT toString\\(uuid\\)").WithArgs("test", candidate.TableName).
-		WillReturnRows(sqlmock.NewRows([]string{"uuid"}).AddRow(candidate.ExpectedTableUUID))
+	primary.ExpectQuery("SELECT name, toString\\(uuid\\) FROM system.tables").WithArgs("test", table.TemporaryTablePrefix).
+		WillReturnRows(sqlmock.NewRows([]string{"name", "uuid"}))
+	secondary.ExpectQuery("SELECT name, toString\\(uuid\\) FROM system.tables").WithArgs("test", table.TemporaryTablePrefix).
+		WillReturnRows(sqlmock.NewRows([]string{"name", "uuid"}).AddRow(candidate.TableName, candidate.ExpectedTableUUID))
 	secondary.ExpectQuery("SELECT toString\\(uuid\\)").WithArgs("test", table.DestinationTableName).
 		WillReturnRows(sqlmock.NewRows([]string{"uuid"}))
 
+	require.NoError(test, operations.WaitForPendingCommandsAndClearRecords(context.Background()))
 	err = operations.DropTemporaryTables(context.Background())
 	require.ErrorContains(test, err, "refusing to drop unpublished snapshot candidate returning/"+candidate.TableName)
 	require.Zero(test, httpRequests)
