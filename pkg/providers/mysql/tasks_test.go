@@ -4,15 +4,19 @@ import (
 	"context"
 	"errors"
 	"math"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/transferia/transferia/internal/logger"
+	"github.com/transferia/transferia/library/go/core/metrics/solomon"
 	"github.com/transferia/transferia/pkg/abstract"
 	"github.com/transferia/transferia/pkg/abstract/coordinator"
 	"github.com/transferia/transferia/pkg/abstract/model"
 	"github.com/transferia/transferia/pkg/errors/coded"
 	"github.com/transferia/transferia/pkg/errors/codes"
 	"github.com/transferia/transferia/pkg/providers"
+	"github.com/transferia/transferia/pkg/providers/mysql/schemacopy"
 	"go.ytsaurus.tech/yt/go/schema"
 )
 
@@ -36,9 +40,71 @@ func TestLoadMysqlSchemaRejectsInvalidSettings(t *testing.T) {
 	err := LoadMysqlSchema(transfer, new(model.TransferOperation), nil, "unknown")
 	require.ErrorContains(t, err, "unknown MySQL schema phase")
 
+	err = LoadMysqlSchemaWithTableDDL(transfer, new(model.TransferOperation), nil, MysqlSchemaPhasePre, nil)
+	require.ErrorContains(t, err, "captured MySQL table DDL is nil")
+
 	src.ObjectTransferSettings.IndexesAndForeignKeys = "INVALID"
 	err = LoadMysqlSchema(transfer, new(model.TransferOperation), nil, MysqlSchemaPhasePre)
 	require.ErrorContains(t, err, "IndexesAndForeignKeys")
+}
+
+func TestCopyCapturedTableDDLByPhase(t *testing.T) {
+	dst, db := recipeTarget(t)
+	sourceDB := os.Getenv("RECIPE_MYSQL_SOURCE_DATABASE")
+	require.NotEmpty(t, sourceDB)
+	require.NotEqual(t, sourceDB, dst.Database)
+
+	const name = "captured`table"
+	table := func(database string) string { return "`" + database + "`.`captured``table`" }
+	for _, database := range []string{sourceDB, dst.Database} {
+		drop := "DROP TABLE IF EXISTS " + table(database)
+		_, err := db.Exec(drop)
+		require.NoError(t, err)
+		t.Cleanup(func() { _, _ = db.Exec(drop) })
+	}
+	expectedDefault := "see " + table(sourceDB) + " here"
+	_, err := db.Exec("CREATE TABLE " + table(sourceDB) +
+		" (id INT PRIMARY KEY, payload VARCHAR(128) DEFAULT '" + expectedDefault + "', KEY idx_payload (payload))")
+	require.NoError(t, err)
+
+	tx, err := db.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	ids := []abstract.TableID{{Namespace: sourceDB, Name: name}}
+	captured, err := schemacopy.ReadTableDDLInTx(t.Context(), tx, ids, DefaultMysqlDumpPreSteps().SchemaCopyPlan())
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit())
+	_, err = db.Exec("ALTER TABLE " + table(sourceDB) + " DROP INDEX idx_payload")
+	require.NoError(t, err)
+
+	// A table-only plan must work without reconnecting to the source.
+	src := &MysqlSource{ObjectTransferSettings: DefaultMysqlObjectTransferSettings()}
+	dst.PerTransactionPush = false
+	sink, err := NewSinker(logger.Log, dst, solomon.NewRegistry(solomon.NewRegistryOpts()))
+	require.NoError(t, err)
+	defer sink.Close()
+	indexCount := func(database string) int {
+		var n int
+		err := db.QueryRow("SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=? AND table_name=? AND index_name='idx_payload'", database, name).Scan(&n)
+		require.NoError(t, err)
+		return n
+	}
+	for _, phase := range []MysqlSchemaPhase{MysqlSchemaPhasePre, MysqlSchemaPhasePost} {
+		steps, err := src.SchemaCopySteps(phase)
+		require.NoError(t, err)
+		request := mysqlSchemaLoadRequest{phase: phase, steps: steps, capturedTables: captured}
+		require.NoError(t, copySchema(src, request, []abstract.Pusher{sink.Push}, src, nil))
+		if phase == MysqlSchemaPhasePre {
+			_, err := db.Exec("INSERT INTO " + table(dst.Database) + " (id) VALUES (1)")
+			require.NoError(t, err)
+			var payload string
+			require.NoError(t, db.QueryRow("SELECT payload FROM "+table(dst.Database)+" WHERE id = 1").Scan(&payload))
+			require.Equal(t, expectedDefault, payload)
+			require.Zero(t, indexCount(dst.Database))
+		}
+	}
+	require.Zero(t, indexCount(sourceDB))
+	require.Equal(t, 1, indexCount(dst.Database))
 }
 
 func TestMysqlSchemaLoadRequestForUpdateUsesPrePhaseAndTableFilter(t *testing.T) {

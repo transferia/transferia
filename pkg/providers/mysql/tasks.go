@@ -13,6 +13,7 @@ import (
 	"github.com/transferia/transferia/pkg/errors/coded"
 	error_codes "github.com/transferia/transferia/pkg/errors/codes"
 	"github.com/transferia/transferia/pkg/middlewares"
+	"github.com/transferia/transferia/pkg/providers/mysql/schemacopy"
 	"github.com/transferia/transferia/pkg/sink_factory"
 )
 
@@ -36,12 +37,39 @@ func RemoveTracker(src *MysqlSource, id string, cp coordinator.Coordinator, regi
 }
 
 type mysqlSchemaLoadRequest struct {
-	phase       MysqlSchemaPhase
-	steps       *MysqlDumpSteps
-	tableFilter schemaTableFilter
+	phase          MysqlSchemaPhase
+	steps          *MysqlDumpSteps
+	tableFilter    schemaTableFilter
+	capturedTables *schemacopy.TableDDL
 }
 
 func LoadMysqlSchema(transfer *model.Transfer, task *model.TransferOperation, registry core_metrics.Registry, phase MysqlSchemaPhase) error {
+	return loadMysqlSchemaPhase(transfer, task, registry, phase, nil)
+}
+
+// LoadMysqlSchemaWithTableDDL applies the definitions DBLog captured before cleanup.
+// A second SHOW CREATE after releasing metadata locks could see a newer schema
+// than the saved binlog position. Other objects keep their usual phase order.
+func LoadMysqlSchemaWithTableDDL(
+	transfer *model.Transfer,
+	task *model.TransferOperation,
+	registry core_metrics.Registry,
+	phase MysqlSchemaPhase,
+	tables *schemacopy.TableDDL,
+) error {
+	if tables == nil {
+		return xerrors.New("captured MySQL table DDL is nil")
+	}
+	return loadMysqlSchemaPhase(transfer, task, registry, phase, tables)
+}
+
+func loadMysqlSchemaPhase(
+	transfer *model.Transfer,
+	task *model.TransferOperation,
+	registry core_metrics.Registry,
+	phase MysqlSchemaPhase,
+	tables *schemacopy.TableDDL,
+) error {
 	mysqlSource, ok := transfer.Src.(*MysqlSource)
 	if !ok {
 		return nil
@@ -57,9 +85,10 @@ func LoadMysqlSchema(transfer *model.Transfer, task *model.TransferOperation, re
 		return nil
 	}
 	return loadMysqlSchema(transfer, task, registry, mysqlSchemaLoadRequest{
-		phase:       phase,
-		steps:       steps,
-		tableFilter: nil,
+		phase:          phase,
+		steps:          steps,
+		tableFilter:    nil,
+		capturedTables: tables,
 	})
 }
 
@@ -83,22 +112,24 @@ func mysqlSchemaLoadRequestForUpdate(
 	transfer *model.Transfer,
 	addedTables []abstract.TableDescription,
 ) (mysqlSchemaLoadRequest, bool, error) {
+	var empty mysqlSchemaLoadRequest
 	if len(addedTables) == 0 {
-		return mysqlSchemaLoadRequest{phase: "", steps: nil, tableFilter: nil}, false, nil
+		return empty, false, nil
 	}
 	mysqlSource, ok := transfer.Src.(*MysqlSource)
 	if !ok || transfer.SrcType() != transfer.DstType() {
-		return mysqlSchemaLoadRequest{phase: "", steps: nil, tableFilter: nil}, false, nil
+		return empty, false, nil
 	}
 	steps, err := mysqlSource.SchemaCopySteps(MysqlSchemaPhasePre)
 	if err != nil {
-		return mysqlSchemaLoadRequest{}, false, xerrors.Errorf("prepare added tables: %w", err)
+		return empty, false, xerrors.Errorf("prepare added tables: %w", err)
 	}
 
 	return mysqlSchemaLoadRequest{
-		phase:       MysqlSchemaPhasePre,
-		steps:       steps,
-		tableFilter: newSchemaTableFilter(addedTables),
+		phase:          MysqlSchemaPhasePre,
+		steps:          steps,
+		tableFilter:    newSchemaTableFilter(addedTables),
+		capturedTables: nil,
 	}, true, nil
 }
 
@@ -115,35 +146,51 @@ func loadMysqlSchema(
 	if transfer.SrcType() != transfer.DstType() || !request.steps.AnyStepIsTrue() {
 		return nil
 	}
-	logger.Log.Infof(
-		"Applying MySQL schema %s phase (all tables: %t, selected tables: %d)",
-		request.phase,
-		request.tableFilter == nil,
-		len(request.tableFilter),
-	)
-
-	schemaTransfer, err := mysqlSchemaTransfer(transfer)
-	if err != nil {
-		return xerrors.Errorf("unable to prepare MySQL schema transfer: %w", err)
+	if request.capturedTables != nil {
+		logger.Log.Infof("Applying MySQL schema %s phase with captured table DDL", request.phase)
+	} else {
+		logger.Log.Infof(
+			"Applying MySQL schema %s phase (all tables: %t, selected tables: %d)",
+			request.phase,
+			request.tableFilter == nil,
+			len(request.tableFilter),
+		)
 	}
 
-	sinkCount := 1
-	if request.steps.IndexesAndForeignKeys {
-		sinkCount = indexBuildConcurrency
-	}
-	sinks, pushers, err := makeMysqlSchemaSinks(schemaTransfer, task, registry, request.phase, sinkCount)
+	sinks, pushers, err := openSchemaSinks(transfer, task, registry, request)
 	if err != nil {
-		return xerrors.Errorf("unable to create MySQL schema sinks: %w", err)
+		return err
 	}
 	defer func() {
 		resultErr = multierr.Combine(resultErr, closeMysqlSchemaSinks(sinks))
 	}()
 
 	objectFilter := abstract.NewIntersectionIncludeable(mysqlSource, transfer)
-	if err = copySchema(mysqlSource, request.steps, pushers, objectFilter, request.tableFilter, registry); err != nil {
+	if err = copySchema(mysqlSource, request, pushers, objectFilter, registry); err != nil {
 		return xerrors.Errorf("unable to copy MySQL schema during %s phase: %w", request.phase, err)
 	}
 	return nil
+}
+
+func openSchemaSinks(
+	transfer *model.Transfer,
+	task *model.TransferOperation,
+	registry core_metrics.Registry,
+	request mysqlSchemaLoadRequest,
+) ([]abstract.AsyncSink, []abstract.Pusher, error) {
+	schemaTransfer, err := mysqlSchemaTransfer(transfer)
+	if err != nil {
+		return nil, nil, xerrors.Errorf("unable to prepare MySQL schema transfer: %w", err)
+	}
+	count := 1
+	if request.steps.IndexesAndForeignKeys {
+		count = indexBuildConcurrency
+	}
+	sinks, pushers, err := makeMysqlSchemaSinks(schemaTransfer, task, registry, request.phase, count)
+	if err != nil {
+		return nil, nil, xerrors.Errorf("unable to create MySQL schema sinks: %w", err)
+	}
+	return sinks, pushers, nil
 }
 
 func mysqlSchemaTransfer(transfer *model.Transfer) (*model.Transfer, error) {

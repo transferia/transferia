@@ -959,3 +959,18 @@ END;`,
 		fixedTableDDL,
 	)
 }
+
+func TestSetFqtnTriggerComment(t *testing.T) {
+	// Equal schema and trigger names expose a partial match before the dot.
+	source := abstract.TableID{Namespace: "trg", Name: "trg"}
+	destination := abstract.TableID{Namespace: "dst", Name: "trg"}
+	const suffix = "/* trg.trg */ BEFORE INSERT ON t FOR EACH ROW SET NEW.v = 'trg.trg'"
+	const expected = "drop trigger if exists `dst`.`trg`;\nCREATE TRIGGER `dst`.`trg`" + suffix + ";"
+
+	for _, name := range []string{"trg.trg", "`trg`.`trg`", "trg.`trg`", "`trg`.trg", "trg. trg", "`trg` . `trg`"} {
+		t.Run(name, func(t *testing.T) {
+			ddl := "drop trigger if exists `trg`;\nCREATE TRIGGER " + name + suffix
+			require.Equal(t, expected, setFqtn(ddl, source, destination, true))
+		})
+	}
+}

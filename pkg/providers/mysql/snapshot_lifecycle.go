@@ -58,9 +58,10 @@ func (p *standardSnapshot) Activate(
 		return xerrors.Errorf("Sinker cleanup failed: %w", err)
 	}
 	if err := loadMysqlSchema(p.transfer, task, registry, mysqlSchemaLoadRequest{
-		phase:       MysqlSchemaPhasePre,
-		steps:       preSteps,
-		tableFilter: nil,
+		phase:          MysqlSchemaPhasePre,
+		steps:          preSteps,
+		tableFilter:    nil,
+		capturedTables: nil,
 	}); err != nil {
 		return xerrors.Errorf("Cannot load schema from source database: %w", err)
 	}
@@ -76,9 +77,10 @@ func (p *standardSnapshot) Activate(
 	}
 	if afterSnapshotSteps.AnyStepIsTrue() {
 		if err := loadMysqlSchema(p.transfer, task, registry, mysqlSchemaLoadRequest{
-			phase:       MysqlSchemaPhaseAfterSnapshot,
-			steps:       afterSnapshotSteps,
-			tableFilter: newSchemaTableFilter(tables.ConvertToTableDescriptions()),
+			phase:          MysqlSchemaPhaseAfterSnapshot,
+			steps:          afterSnapshotSteps,
+			tableFilter:    newSchemaTableFilter(tables.ConvertToTableDescriptions()),
+			capturedTables: nil,
 		}); err != nil {
 			return xerrors.Errorf("finalize snapshot schema: %w", err)
 		}

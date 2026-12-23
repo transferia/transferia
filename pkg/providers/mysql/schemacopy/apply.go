@@ -2,7 +2,6 @@ package schemacopy
 
 import (
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
@@ -165,7 +164,7 @@ func isFulltextIndexDDL(ddl string) bool {
 }
 
 func groupIndexDDLs(table statementID, ddls []string) string {
-	prefix := fmt.Sprintf("ALTER TABLE `%s`.`%s` ", table.Namespace, table.Name)
+	prefix := "ALTER TABLE " + table.qualifiedName() + " "
 	clauses := make([]string, 0, len(ddls))
 	for _, ddl := range ddls {
 		clauses = append(clauses, strings.TrimPrefix(ddl, prefix))
@@ -174,7 +173,7 @@ func groupIndexDDLs(table statementID, ddls []string) string {
 }
 
 func alterTableAdd(table statementID, clause string) string {
-	return fmt.Sprintf("ALTER TABLE `%s`.`%s` ADD %s", table.Namespace, table.Name, clause)
+	return "ALTER TABLE " + table.qualifiedName() + " ADD " + clause
 }
 
 func isMySQLErrorCode(err error, code uint16) bool {

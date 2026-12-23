@@ -2,11 +2,12 @@ package mysql
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/pkg/abstract"
-	"github.com/transferia/transferia/pkg/util"
+	"github.com/transferia/transferia/pkg/providers/mysql/schemacopy"
 )
 
 const (
@@ -540,58 +541,89 @@ func buildStatementOnDuplicateKeyUpdate(tableSchema *[]abstract.ColSchema) []str
 	return conflictUpd
 }
 
+const (
+	ddlBlockComment = `/\*(?:[^*]|\*+[^*/])*\*+/`
+	// MySQL requires whitespace or a control character after --. Match --\n
+	// first so an empty comment cannot consume the next line.
+	ddlLineComment = `(?:--\n|(?:#|--[[:space:][:cntrl:]])[^\n]*\n)`
+)
+
+// Match the headers emitted by schema copy. A fully qualified name in a
+// DEFAULT, comment or reference must never take precedence over the object name.
+var ddlObjectHeader = regexp.MustCompile(
+	`(?i)^\s*(?:CREATE(?:\s+OR\s+REPLACE)?|ALTER|DROP)\s+` +
+		`(?:(?:TEMPORARY\s+)?TABLE|(?:ALGORITHM\s*=\s*\w+\s+)?VIEW|FUNCTION|PROCEDURE|TRIGGER)` +
+		`(?:\s|` + ddlBlockComment + `|` + ddlLineComment + `)+` +
+		`(?:IF\s+(?:NOT\s+)?EXISTS\s+)?`,
+)
+
 func setFqtn(ddl string, sourceTableID, destinationTableID abstract.TableID, needSetDB bool) string {
 	if sourceTableID == destinationTableID && !needSetDB {
 		return ddl
 	}
 
-	res := ""
-	for _, statement := range util.SplitStatements(ddl) {
-		if statement == "" {
+	var result strings.Builder
+	remaining := ddl
+	for remaining != "" {
+		header, body, ok := cutDDLName(remaining, sourceTableID)
+		if !ok {
+			break
+		}
+		result.WriteString(header)
+		result.WriteString(quotedTableName(destinationTableID))
+		remaining = body
+
+		// Routines and triggers start with DROP ... name; CREATE ...
+		// Only a semicolon directly after the name can introduce another header.
+		if !strings.HasPrefix(body, ";") {
+			break
+		}
+		result.WriteByte(';')
+		remaining = body[1:]
+	}
+	result.WriteString(remaining)
+	if ddl != "" && !strings.HasSuffix(ddl, ";") {
+		result.WriteByte(';')
+	}
+	return result.String()
+}
+
+func quotedTableName(id abstract.TableID) string {
+	return schemacopy.QuoteIdentifier(id.Namespace) + "." + schemacopy.QuoteIdentifier(id.Name)
+}
+
+func cutDDLName(ddl string, source abstract.TableID) (string, string, bool) {
+	header := ddlObjectHeader.FindString(ddl)
+	if header == "" {
+		return "", ddl, false
+	}
+
+	const whitespace = " \t\r\n"
+	const nameSeparators = whitespace + ";,.()[]{}\\/"
+
+	// Match the optional schema first, since it can have the same name as the object.
+	rest := ddl[len(header):]
+	for _, schema := range []string{schemacopy.QuoteIdentifier(source.Namespace), source.Namespace} {
+		afterSchema, ok := strings.CutPrefix(rest, schema)
+		if !ok {
 			continue
 		}
-		var fixedStatement string
-		idx, sourceFqtn := findFqtn(statement, sourceTableID)
-		if idx == -1 {
-			fixedStatement = statement
-		} else {
-			fixedStatement = strings.Replace(
-				statement,
-				sourceFqtn,
-				fmt.Sprintf("`%v`.`%v`", destinationTableID.Namespace, destinationTableID.Name),
-				1,
-			)
+		if afterDot, ok := strings.CutPrefix(strings.TrimLeft(afterSchema, whitespace), "."); ok {
+			rest = strings.TrimLeft(afterDot, whitespace)
+			break
 		}
-		res += fmt.Sprintf("%v;", fixedStatement)
 	}
-	return res
-}
 
-func findFqtn(ddl string, table abstract.TableID) (int, string) {
 	variants := []string{
-		fmt.Sprintf("`%v`.`%v`", table.Namespace, table.Name),
-		fmt.Sprintf("`%v.%v`", table.Namespace, table.Name),
-		fmt.Sprintf("%v.%v", table.Namespace, table.Name),
-		fmt.Sprintf("`%v`", table.Name),
-		fmt.Sprintf("%v", table.Name),
+		schemacopy.QuoteIdentifier(source.Namespace + "." + source.Name),
+		schemacopy.QuoteIdentifier(source.Name),
+		source.Name,
 	}
-
-	for _, fqtn := range variants {
-		idx := strings.Index(ddl, fqtn)
-		if idx != -1 && isFqtn(ddl, fqtn, idx) {
-			return idx, fqtn
+	for _, name := range variants {
+		body, ok := strings.CutPrefix(rest, name)
+		if ok && (body == "" || strings.ContainsRune(nameSeparators, rune(body[0]))) {
+			return header, body, true
 		}
 	}
-	return -1, ""
-}
-
-func isFqtn(ddl, fqtn string, i int) bool {
-	separateSymbols := " ;,.()[]{}\\/\n"
-	if i > 0 && !strings.ContainsAny(ddl[i-1:i], separateSymbols) {
-		return false
-	}
-	if i+len(fqtn) < len(ddl) && !strings.ContainsAny(ddl[i+len(fqtn):i+len(fqtn)+1], separateSymbols) {
-		return false
-	}
-	return true
+	return "", ddl, false
 }

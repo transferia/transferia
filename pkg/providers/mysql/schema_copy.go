@@ -30,43 +30,47 @@ func (f schemaTableFilter) includes(table abstract.TableID) bool {
 	return ok
 }
 
+// SchemaCopyPlan translates the phase settings for both capture and application.
+func (s *MysqlDumpSteps) SchemaCopyPlan() schemacopy.Plan {
+	return schemacopy.Plan{
+		Tables:                s.Tables,
+		Views:                 s.View,
+		Routines:              s.Routine,
+		Triggers:              s.Trigger,
+		IndexesAndForeignKeys: s.IndexesAndForeignKeys,
+	}
+}
+
 func copySchema(
 	source *MysqlSource,
-	steps *MysqlDumpSteps,
+	load mysqlSchemaLoadRequest,
 	pushers []abstract.Pusher,
 	objectFilter abstract.Includeable,
-	tableFilter schemaTableFilter,
 	registry core_metrics.Registry,
 ) error {
-	if !steps.AnyStepIsTrue() {
-		return nil
-	}
-
-	storage, err := NewStorage(source.ToStorageParams(), registry)
-	if err != nil {
-		return xerrors.Errorf("unable to create mysql storage: %w", err)
-	}
-	defer storage.Close()
-
-	databases, err := listDatabases(source, storage)
-	if err != nil {
-		return xerrors.Errorf("Cannot discover databases list to be transfered: %w", err)
-	}
-
 	request := schemacopy.Request{
-		Connection:   sqlx.NewDb(storage.DB, "mysql"),
-		Databases:    databases,
-		RoutineUser:  storage.ConnectionParams.User,
-		ObjectFilter: objectFilter.Include,
-		TableFilter:  tableFilter.includes,
-		Plan: schemacopy.Plan{
-			Tables:                steps.Tables,
-			Views:                 steps.View,
-			Routines:              steps.Routine,
-			Triggers:              steps.Trigger,
-			IndexesAndForeignKeys: steps.IndexesAndForeignKeys,
-		},
-		Pushers: pushers,
+		Connection:     nil,
+		Databases:      nil,
+		RoutineUser:    "",
+		ObjectFilter:   objectFilter.Include,
+		TableFilter:    load.tableFilter.includes,
+		Plan:           load.steps.SchemaCopyPlan(),
+		Pushers:        pushers,
+		CapturedTables: load.capturedTables,
+	}
+	if request.NeedsSource() {
+		storage, err := NewStorage(source.ToStorageParams(), registry)
+		if err != nil {
+			return xerrors.Errorf("unable to create mysql storage: %w", err)
+		}
+		defer storage.Close()
+
+		request.Databases, err = listDatabases(source, storage)
+		if err != nil {
+			return xerrors.Errorf("cannot discover databases to transfer: %w", err)
+		}
+		request.Connection = sqlx.NewDb(storage.DB, "mysql")
+		request.RoutineUser = storage.ConnectionParams.User
 	}
 	if err := schemacopy.Copy(request); err != nil {
 		return xerrors.Errorf("unable to copy MySQL schema: %w", err)

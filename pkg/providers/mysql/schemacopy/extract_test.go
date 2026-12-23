@@ -1,12 +1,14 @@
 package schemacopy
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"net"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	mysql_driver "github.com/go-sql-driver/mysql"
 	"github.com/jmoiron/sqlx"
@@ -83,6 +85,130 @@ func TestExtractDDLs(t *testing.T) {
 		require.Contains(t, ddl.statement, "from-trigger")
 		require.NotContains(t, strings.ToUpper(ddl.statement), " DEFINER")
 	})
+}
+
+func TestReadTableDDLInTx(t *testing.T) {
+	fixture := newExtractFixture(t)
+	db := fixture.connection
+	db.SetMaxOpenConns(1)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+
+	child := qualifiedTestName(fixture.database, extractChildTable)
+	_, err = tx.ExecContext(ctx, "SET SESSION sql_mode = 'ANSI_QUOTES'")
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, "SELECT id FROM "+child+" LIMIT 0")
+	require.NoError(t, err)
+	tables := []abstract.TableID{{Namespace: fixture.database, Name: extractChildTable}}
+	waits := db.Stats().WaitCount
+	ddl, err := ReadTableDDLInTx(ctx, tx, tables, Plan{Tables: true, IndexesAndForeignKeys: true})
+	require.NoError(t, err)
+	require.Equal(t, waits, db.Stats().WaitCount)
+	require.Len(t, ddl.tables, 1)
+	require.Equal(t, extractChildTable, ddl.tables[0].name)
+	require.Contains(t, ddl.tables[0].statement, `"payload"`)
+
+	var name, original string
+	require.NoError(t, tx.QueryRowContext(ctx, "SHOW CREATE TABLE "+child).Scan(&name, &original))
+	require.NoError(t, tx.Commit())
+
+	// Applying the captured schema must still work when the source table is gone.
+	_, err = db.ExecContext(ctx, "DROP TABLE "+child)
+	require.NoError(t, err)
+	push := func(items []abstract.ChangeItem) error {
+		for _, item := range items {
+			if _, err := db.ExecContext(ctx, item.ColumnValues[0].(string)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	require.NoError(t, ddl.Apply([]abstract.Pusher{push}))
+	var restored string
+	require.NoError(t, db.QueryRowContext(ctx, "SHOW CREATE TABLE "+child).Scan(&name, &restored))
+	require.Equal(t, original, restored)
+}
+
+func TestReadTableDDLInTxSelection(t *testing.T) {
+	fixture := newExtractFixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	tx, err := fixture.connection.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+
+	tables := []abstract.TableID{{Namespace: fixture.database, Name: extractChildTable}}
+	ddl, err := ReadTableDDLInTx(ctx, tx, tables, Plan{IndexesAndForeignKeys: true})
+	require.NoError(t, err)
+	require.Empty(t, ddl.tables)
+	require.Len(t, ddl.indexes, 1)
+	require.Len(t, ddl.constraints, 1)
+	require.ErrorContains(t, Copy(Request{Plan: Plan{Tables: true}, CapturedTables: ddl}), "table definitions were not captured")
+
+	empty, err := ReadTableDDLInTx(ctx, tx, nil, Plan{Tables: true})
+	require.NoError(t, err)
+	require.NoError(t, Copy(Request{Plan: Plan{Tables: true}, CapturedTables: empty}))
+
+	missing := []abstract.TableID{{Namespace: fixture.database, Name: "schemacopy_missing_table"}}
+	empty, err = ReadTableDDLInTx(ctx, tx, missing, Plan{})
+	require.NoError(t, err)
+	require.NoError(t, empty.Apply(nil))
+	_, err = ReadTableDDLInTx(ctx, tx, missing, Plan{Tables: true})
+	var mysqlErr *mysql_driver.MySQLError
+	require.ErrorAs(t, err, &mysqlErr)
+	require.Equal(t, tableOrViewNotExistsErrorCode, mysqlErr.Number)
+
+	canceled, stop := context.WithCancel(ctx)
+	stop()
+	_, err = ReadTableDDLInTx(canceled, tx, tables, Plan{Tables: true})
+	require.ErrorIs(t, err, context.Canceled)
+	require.NoError(t, tx.Rollback())
+}
+
+func TestCopyWithCapturedTables(t *testing.T) {
+	fixture := newExtractFixture(t)
+	tx, err := fixture.connection.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	plan := Plan{Tables: true, IndexesAndForeignKeys: true, Views: true, Routines: true, Triggers: true}
+	tables := []abstract.TableID{{Namespace: fixture.database, Name: extractChildTable}}
+	captured, err := ReadTableDDLInTx(t.Context(), tx, tables, plan)
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit())
+
+	_, err = fixture.connection.Exec("ALTER TABLE " + qualifiedTestName(fixture.database, extractChildTable) + " ADD later INT")
+	require.NoError(t, err)
+	var statements []string
+	push := func(items []abstract.ChangeItem) error {
+		for _, item := range items {
+			switch item.Table {
+			case extractProcedure, extractChildTable, extractView, extractTrigger:
+				statements = append(statements, item.ColumnValues[0].(string))
+			}
+		}
+		return nil
+	}
+	err = Copy(Request{
+		Connection:     fixture.connection,
+		Databases:      []string{fixture.database},
+		RoutineUser:    fixture.user,
+		ObjectFilter:   filterExtractObject(fixture.database, extractView),
+		Plan:           plan,
+		Pushers:        []abstract.Pusher{push},
+		CapturedTables: captured,
+	})
+	require.NoError(t, err)
+	require.Len(t, statements, 6)
+	require.Contains(t, statements[0], "CREATE PROCEDURE")
+	require.Contains(t, statements[1], "CREATE TABLE")
+	require.NotContains(t, statements[1], "later")
+	require.Contains(t, statements[2], "ADD KEY")
+	require.Contains(t, statements[3], "ADD CONSTRAINT")
+	require.Contains(t, statements[4], "CREATE OR REPLACE")
+	require.Contains(t, statements[5], "CREATE TRIGGER")
 }
 
 func TestExtractTableDDLsSQLMode(t *testing.T) {

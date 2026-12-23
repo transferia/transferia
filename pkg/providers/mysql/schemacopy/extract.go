@@ -2,6 +2,7 @@ package schemacopy
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"strings"
 	"time"
@@ -17,15 +18,21 @@ type statementID struct {
 	Name      string `db:"Name"`
 }
 
-type createTableRow struct {
-	Name string `db:"Table"`
-	DDL  string `db:"Create Table"`
+// QuoteIdentifier escapes one MySQL identifier for schema reads and DDL remapping.
+func QuoteIdentifier(name string) string {
+	return "`" + strings.ReplaceAll(name, "`", "``") + "`"
 }
 
-type tableObjectDDLs struct {
+func (id statementID) qualifiedName() string {
+	return QuoteIdentifier(id.Namespace) + "." + QuoteIdentifier(id.Name)
+}
+
+// TableDDL owns the selected definitions, independent of the source session.
+type TableDDL struct {
 	tables      []ddlValue
 	indexes     []ddlValue
 	constraints []ddlValue
+	plan        Plan
 }
 
 func extractTableDDLs(
@@ -33,7 +40,7 @@ func extractTableDDLs(
 	databases []string,
 	objectFilter tableFilter,
 	tableFilter tableFilter,
-) (result *tableObjectDDLs, resultErr error) {
+) (result *TableDDL, resultErr error) {
 	var tables []statementID
 	err := connection.Select(&tables,
 		fmt.Sprintf(
@@ -45,7 +52,7 @@ func extractTableDDLs(
 	tables = filterTables(objectFilter, tables)
 	// SQL mode and SHOW CREATE must come from the same source session.
 	ctx := context.Background()
-	session, err := connection.Connx(ctx)
+	session, err := connection.Conn(ctx)
 	if err != nil {
 		return nil, xerrors.Errorf("unable to get table extraction connection: %w", err)
 	}
@@ -54,22 +61,34 @@ func extractTableDDLs(
 			resultErr = multierr.Append(resultErr, xerrors.Errorf("unable to close table extraction connection: %w", closeErr))
 		}
 	}()
+	return readTableDDLs(ctx, session, tables, tableFilter)
+}
+
+type tableDDLSession interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+var (
+	_ tableDDLSession = (*sql.Conn)(nil)
+	_ tableDDLSession = (*sql.Tx)(nil)
+)
+
+func readTableDDLs(ctx context.Context, session tableDDLSession, tables []statementID, filter tableFilter) (*TableDDL, error) {
 	var sqlMode string
-	if err := session.GetContext(ctx, &sqlMode, "SELECT @@SESSION.sql_mode"); err != nil {
+	if err := session.QueryRowContext(ctx, "SELECT @@SESSION.sql_mode").Scan(&sqlMode); err != nil {
 		return nil, xerrors.Errorf("unable to read table extraction SQL mode: %w", err)
 	}
 	parser := newTableDDLParser(sqlMode)
-	result = new(tableObjectDDLs)
+	result := new(TableDDL)
 	for _, table := range tables {
-		if !tableFilter.includes(abstract.TableID{Namespace: table.Namespace, Name: table.Name}) {
+		if !filter.includes(abstract.TableID(table)) {
 			continue
 		}
-		var output createTableRow
-		err := session.GetContext(ctx, &output, fmt.Sprintf("show create table `%v`.`%v`;", table.Namespace, table.Name))
-		if err != nil {
+		var name, ddl string
+		if err := session.QueryRowContext(ctx, "SHOW CREATE TABLE "+table.qualifiedName()).Scan(&name, &ddl); err != nil {
 			return nil, xerrors.Errorf("unable to get create table DDL for %s.%s: %w", table.Namespace, table.Name, err)
 		}
-		parsed, err := parser.parseTableDDL(table, output.DDL)
+		parsed, err := parser.parseTableDDL(table, ddl)
 		if err != nil {
 			return nil, xerrors.Errorf("unable to parse create table DDL for %s.%s: %w", table.Namespace, table.Name, err)
 		}

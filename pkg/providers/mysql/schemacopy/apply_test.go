@@ -80,6 +80,8 @@ func TestApplyDDLsConcurrentlyContinuesAfterDatabaseErrors(t *testing.T) {
 			fixture := newExtractFixture(t)
 			parent := statementID{Namespace: fixture.database, Name: extractParentTable}
 			child := statementID{Namespace: fixture.database, Name: extractChildTable}
+			_, err := fixture.connection.Exec("ALTER TABLE " + child.qualifiedName() + " DROP FOREIGN KEY fk_parent")
+			require.NoError(t, err)
 			ddls := []ddlValue{
 				buildIndexDDLValue(parent, []string{alterTableAdd(parent, "KEY `idx_missing` (`missing_column`)")}),
 				buildIndexDDLValue(child, []string{alterTableAdd(child, "KEY `idx_missing` (`missing_column`)")}),
@@ -238,4 +240,24 @@ func TestApplyDDLsMissingDependency(t *testing.T) {
 	})
 	require.Error(t, err)
 	require.ErrorContains(t, err, table.Name)
+}
+
+func TestCapturedTableDDL(t *testing.T) {
+	empty, err := ReadTableDDL(Request{})
+	require.NoError(t, err)
+	require.NoError(t, empty.Apply(nil))
+
+	objects := &TableDDL{
+		tables:      []ddlValue{{statement: "table"}},
+		indexes:     []ddlValue{{statement: "index"}},
+		constraints: []ddlValue{{statement: "foreign key"}},
+	}
+	require.Error(t, objects.Apply(nil))
+	var applied []string
+	push := func(items []abstract.ChangeItem) error {
+		applied = append(applied, items[0].ColumnValues[0].(string))
+		return nil
+	}
+	require.NoError(t, objects.Apply([]abstract.Pusher{push}))
+	require.Equal(t, []string{"table", "index", "foreign key"}, applied)
 }
