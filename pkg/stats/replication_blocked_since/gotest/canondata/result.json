@@ -115,6 +115,7 @@
         "ycdbaas.no_alive_hosts": "unknown",
         "ydb.access_denied": "user",
         "ydb.connection_failed": "unknown",
+        "ydb.database_not_found": "user",
         "ydb.not_found": "unknown",
         "ydb.overloaded": "unknown",
         "ydb.unavailable": "unknown",

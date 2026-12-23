@@ -48,6 +48,30 @@ func TestTopicDiscoveryAndMissingDatabase(t *testing.T) {
 	require.Same(t, legacy, WrapYDBError(legacy))
 }
 
+func TestUnknownDatabaseDuringDiscovery(t *testing.T) {
+	missing := grpc_status.Error(grpc_codes.Unauthenticated, "unauthenticated, unauthenticated, Unknown database")
+	wrapped := xerrors.Errorf("cluster discovery failed: %w", missing)
+	for _, err := range []error{missing, wrapped, errors.Join(grpc_status.Error(grpc_codes.Unavailable, "temporary unavailable"), wrapped)} {
+		result := WrapYDBError(err)
+		requireCode(t, result, error_codes.YDBDatabaseNotFound)
+		require.ErrorIs(t, result, missing)
+		requireCode(t, WrapUnknownDatabaseError(err), error_codes.YDBDatabaseNotFound)
+		require.Equal(t, coded.User, coded.GetResponsibility(error_codes.YDBDatabaseNotFound))
+	}
+	for _, cause := range []error{
+		grpc_status.Error(grpc_codes.Unauthenticated, "invalid token"),
+		grpc_status.Error(grpc_codes.Unavailable, "Unknown database"),
+		grpc_status.Error(grpc_codes.NotFound, "topic not found"),
+		xerrors.New("no access"),
+		xerrors.New("Unknown database"),
+	} {
+		wrapped := xerrors.Errorf("cluster discovery failed: %w", cause)
+		result := WrapYDBError(wrapped)
+		require.False(t, error_codes.YDBDatabaseNotFound.Contains(result))
+		require.Same(t, wrapped, WrapUnknownDatabaseError(wrapped))
+	}
+}
+
 func TestWrapYDBError(t *testing.T) {
 	t.Run("nil, unknown and already coded errors are returned unchanged", func(t *testing.T) {
 		require.NoError(t, WrapYDBError(nil))

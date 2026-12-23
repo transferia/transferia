@@ -16,8 +16,22 @@ import (
 // WrapYDBError marks well-known YDB failures with error codes; already coded and unknown errors are returned unchanged.
 // In particular, topic readers can already report some schema errors as MissingData.
 func WrapYDBError(err error) error {
+	return wrapYDBErrorWithCode(err, ydbErrorCode(err))
+}
+
+// WrapUnknownDatabaseError marks the explicit discovery error without
+// changing the classification of other errors at the calling site.
+func WrapUnknownDatabaseError(err error) error {
+	var code coded.Code
+	if isUnknownDatabase(err) {
+		code = error_codes.YDBDatabaseNotFound
+	}
+	return wrapYDBErrorWithCode(err, code)
+}
+
+func wrapYDBErrorWithCode(err error, code coded.Code) error {
 	var alreadyCoded coded.CodedError
-	if code := ydbErrorCode(err); code != "" && !xerrors.As(err, &alreadyCoded) {
+	if code != "" && !xerrors.As(err, &alreadyCoded) {
 		return coded.New(code, err)
 	}
 	return err
@@ -30,6 +44,9 @@ func ydbErrorCode(err error) coded.Code {
 
 	case ydb_go_sdk.IsOperationErrorOverloaded(err):
 		return error_codes.YDBOverloaded
+
+	case isUnknownDatabase(err):
+		return error_codes.YDBDatabaseNotFound
 
 	case ydb_go_sdk.IsOperationErrorSchemeError(err),
 		ydb_go_sdk.IsOperationErrorNotFoundError(err),
@@ -51,6 +68,25 @@ func ydbErrorCode(err error) coded.Code {
 		return error_codes.YDBConnectionFailed
 	}
 	return ""
+}
+
+// Internal YDB discovery reports a missing database as Unauthenticated.
+// Inspect the original gRPC status, since SDK wrappers include endpoint names
+// and stack traces in their error strings.
+func isUnknownDatabase(err error) bool {
+	for cause := err; cause != nil; cause = xerrors.Unwrap(cause) {
+		if transport, ok := cause.(interface{ GRPCStatus() *grpc_status.Status }); ok {
+			status := transport.GRPCStatus()
+			if status != nil && status.Code() == grpc_codes.Unauthenticated &&
+				(status.Message() == "Unknown database" || strings.HasSuffix(status.Message(), ", Unknown database")) {
+				return true
+			}
+		}
+		if joined, ok := cause.(interface{ Unwrap() []error }); ok {
+			return slices.ContainsFunc(joined.Unwrap(), isUnknownDatabase)
+		}
+	}
+	return false
 }
 
 func isTopicDiscoveryNotFound(err error) bool {
