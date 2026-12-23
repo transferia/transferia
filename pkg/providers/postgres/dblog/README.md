@@ -6,6 +6,31 @@ saved chunk cursors. The next scheduled activation of a completed snapshot-only
 transfer builds a fresh plan.
 Manual Upload, Reupload, and AddTables keep their existing snapshot path.
 
+## Reading chunks from a physical standby
+
+Both single-worker and sharded DBLog snapshots automatically prefer a physical
+standby for chunk queries. Each part independently selects a standby when
+opening its pool and reuses it across chunks. A single-worker snapshot makes
+one selection for the entire upload. Managed clusters pick a random available
+asynchronous replica, or a random synchronous replica if none are asynchronous.
+For explicit `Hosts`, HA discovery picks a random available standby. With no
+available standby the worker reads from the primary. Slots, WAL readers,
+signal writes and progress stay on the primary. The watermark probe also checks
+`pg_class.relpersistence`: only permanent tables are read from a standby.
+`UNLOGGED` tables are read from the primary even if the watermark is visible.
+
+For **each** chunk the worker commits `L` on the primary, then waits up to five
+seconds for that exact UUID in the table and transfer (or part) scope on the
+standby. The first check is immediate. The delay between checks doubles from
+1 ms to a maximum of 50 ms. Checks reuse a read-only `READ COMMITTED` transaction
+so each statement gets a fresh snapshot. If the signal table DDL is still in
+flight, a new transaction uses the remaining budget. The chunk read uses the
+transaction that observed `L` and is not subject to the five-second wait limit.
+If the check fails or times out, the worker reads this chunk from the primary
+and tries the standby again for the next chunk. Cancellation and errors after
+reading starts are propagated, not retried on another host. The worker writes
+`H` (or `T`) only after a successful read. There is no prefetch across windows.
+
 ## Components of a sharded snapshot
 
 A **part** is a primary-key range or a whole table assigned to a secondary

@@ -142,6 +142,11 @@ func (s *snapshotBackend) LoadSnapshotPart(
 		}
 		return nil
 	}
+	chunkReader, err := newDBLogChunkReader(ctx, storage, s.src, partScope)
+	if err != nil {
+		return xerrors.Errorf("open DBLog part chunk reader: %w", err)
+	}
+	defer chunkReader.closeReplica()
 	partSource := *s.src
 	partSource.DBTables = []string{part.Table.Fqtn()}
 	partSource.SlotID = postgres_dblog.PartSlotName(part)
@@ -178,7 +183,7 @@ func (s *snapshotBackend) LoadSnapshotPart(
 	loader, err := postgres_dblog.NewStorage(
 		p.logger,
 		source,
-		storage,
+		chunkReader,
 		storage.Conn,
 		s.src.ChunkSize,
 		partScope,

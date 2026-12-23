@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"math/rand/v2"
 	"net"
 	"strconv"
 	"time"
@@ -123,6 +124,10 @@ func getReplicaOnPrem(conn *connection.ConnectionPG) (*connection.Host, error) {
 }
 
 func detectHostsByRoles(lgr log.Logger, conn *connection.ConnectionPG) (master *connection.Host, aliveAsyncReplicas []*connection.Host, aliveSyncReplicas []*connection.Host, err error) {
+	return detectHostsByRolesContext(context.Background(), lgr, conn)
+}
+
+func detectHostsByRolesContext(ctx context.Context, lgr log.Logger, conn *connection.ConnectionPG) (master *connection.Host, aliveAsyncReplicas []*connection.Host, aliveSyncReplicas []*connection.Host, err error) {
 	aliveAsyncReplicas = make([]*connection.Host, 0)
 	aliveSyncReplicas = make([]*connection.Host, 0)
 
@@ -143,7 +148,7 @@ func detectHostsByRoles(lgr log.Logger, conn *connection.ConnectionPG) (master *
 	} else {
 		//roles are unknown - this is manual connection or on-premise pg installation
 		var clusterHosts []dbaas.ClusterHost
-		clusterHosts, err = dbaas.ResolveClusterHosts(context.Background(), dbaas.ProviderTypePostgresql, conn.ClusterID)
+		clusterHosts, err = dbaas.ResolveClusterHosts(ctx, dbaas.ProviderTypePostgresql, conn.ClusterID)
 		lgr.Info("Resolved cluster to hosts via dbaas", log.String("cluster", conn.ClusterID), log.Any("hosts", clusterHosts))
 		if err != nil {
 			return nil, nil, nil, xerrors.Errorf("unable to resolve postgres hosts: %w", err)
@@ -442,6 +447,86 @@ func MakeConnConfigFromStorage(lgr log.Logger, storage *PgStorageParams) (*pgx.C
 	return makeConnConfig(connParams, storage.ConnString, storage.TryHostCACertificates)
 }
 
+// getAnyReplica selects a standby without checking a replication slot. It is
+// only suitable for readers that establish their own visibility barrier.
+func getAnyReplica(ctx context.Context, lgr log.Logger, conn *connection.ConnectionPG) (*connection.Host, error) {
+	if conn.ClusterID != "" || conn.MasterHost() != nil {
+		_, asyncHosts, syncHosts, err := detectHostsByRolesContext(ctx, lgr, conn)
+		if err != nil {
+			return nil, xerrors.Errorf("detect PostgreSQL host roles: %w", err)
+		}
+		replicas := asyncHosts
+		if len(replicas) == 0 {
+			replicas = syncHosts
+		}
+		if len(replicas) == 0 {
+			return nil, nil
+		}
+		return replicas[rand.IntN(len(replicas))], nil
+	}
+	if len(conn.Hosts) < 2 {
+		return nil, nil
+	}
+	pg, err := pgha.NewFromConnectionContext(ctx, conn)
+	if err != nil {
+		return nil, xerrors.Errorf("initialize standby discovery: %w", err)
+	}
+	defer pg.Close()
+	node, err := pg.ReplicaHostContext(ctx)
+	if err != nil {
+		return nil, xerrors.Errorf("resolve standby: %w", err)
+	}
+	if node == nil {
+		return nil, nil
+	}
+	name, port, err := getHostPortFromMDBHostname(*node, conn)
+	if err != nil {
+		return nil, xerrors.Errorf("parse standby address: %w", err)
+	}
+	host := connection.SimpleHost(name, int(port))
+	host.Role = connection.Replica
+	return host, nil
+}
+
+// newReplicaPool returns nil when the primary is the only choice. Callers must
+// verify read visibility themselves; host selection does not wait for a slot.
+func newReplicaPool(ctx context.Context, src *PgSource, primary *pgxpool.Pool) (*pgxpool.Pool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	var conn *connection.ConnectionPG
+	if src.ConnectionID != "" {
+		var err error
+		conn, err = resolveConnectionContext(ctx, src.ConnectionID, src.Database)
+		if err != nil {
+			return nil, xerrors.Errorf("resolve replica connection: %w", err)
+		}
+	} else {
+		conn = makeConnectionFromSrc(src)
+	}
+	host, err := getAnyReplica(ctx, logger.Log, conn)
+	if err != nil {
+		return nil, xerrors.Errorf("resolve replica host: %w", err)
+	}
+	if host == nil {
+		return nil, nil
+	}
+	// Keep the storage's type registration, encoding checks and session settings.
+	cfg := primary.Config()
+	if host.Name == cfg.ConnConfig.Host && host.Port == int(cfg.ConnConfig.Port) {
+		return nil, nil
+	}
+	// A DBLog reader checks the watermark and reads each chunk sequentially.
+	cfg.MaxConns = 1
+	cfg.MinConns = 0
+	cfg.ConnConfig.Host = host.Name
+	cfg.ConnConfig.Port = uint16(host.Port)
+	cfg.ConnConfig.Fallbacks = nil
+	if tls := cfg.ConnConfig.TLSConfig; tls != nil {
+		tls.ServerName = host.Name
+	}
+	return NewPgConnPoolConfig(ctx, cfg)
+}
+
 // MakeConnPoolFrom*
 
 func MakeConnPoolFromSrc(pgSrc *PgSource, lgr log.Logger) (*pgxpool.Pool, error) {
@@ -686,7 +771,11 @@ func makeConnectionFromSink(dst PgSinkParams) *connection.ConnectionPG {
 }
 
 func resolveConnection(connectionID string, database string) (*connection.ConnectionPG, error) {
-	connCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	return resolveConnectionContext(context.Background(), connectionID, database)
+}
+
+func resolveConnectionContext(ctx context.Context, connectionID string, database string) (*connection.ConnectionPG, error) {
+	connCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	//DP agent token here
 	conn, err := connection.Resolver().ResolveConnection(connCtx, connectionID, ProviderType)

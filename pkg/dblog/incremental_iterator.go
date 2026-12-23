@@ -10,6 +10,12 @@ import (
 	"go.ytsaurus.tech/library/go/core/log"
 )
 
+// WatermarkedChunkReader reads a chunk on a connection that must first observe
+// the low watermark committed by the iterator. Primary readers need only TableQueryable.
+type WatermarkedChunkReader interface {
+	LoadChunkAfterWatermark(ctx context.Context, query tablequery.TableQuery, lowWatermarkUUID uuid.UUID, push abstract.Pusher) error
+}
+
 type IncrementalIterator struct {
 	logger log.Logger
 
@@ -101,7 +107,12 @@ func (i *IncrementalIterator) loadTablePart(ctx context.Context) ([]abstract.Cha
 		return nil
 	}
 
-	if err := i.storage.LoadQueryTable(ctx, *i.tableQuery, chunkPusher); err != nil {
+	if reader, ok := i.storage.(WatermarkedChunkReader); ok {
+		err = reader.LoadChunkAfterWatermark(ctx, *i.tableQuery, lowWatermarkUUID, chunkPusher)
+	} else {
+		err = i.storage.LoadQueryTable(ctx, *i.tableQuery, chunkPusher)
+	}
+	if err != nil {
 		return nil, xerrors.Errorf("unable to load table: %s, err: %w", i.tableQuery.TableID, err)
 	}
 

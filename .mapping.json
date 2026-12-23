@@ -1983,6 +1983,8 @@
   "pkg/providers/postgres/dblog/upload.go":"transfer_manager/go/pkg/providers/postgres/dblog/upload.go",
   "pkg/providers/postgres/dblog/wal_filter_test.go":"transfer_manager/go/pkg/providers/postgres/dblog/wal_filter_test.go",
   "pkg/providers/postgres/dblog_planner.go":"transfer_manager/go/pkg/providers/postgres/dblog_planner.go",
+  "pkg/providers/postgres/dblog_replica.go":"transfer_manager/go/pkg/providers/postgres/dblog_replica.go",
+  "pkg/providers/postgres/dblog_replica_test.go":"transfer_manager/go/pkg/providers/postgres/dblog_replica_test.go",
   "pkg/providers/postgres/dblog_snapshot_storage.go":"transfer_manager/go/pkg/providers/postgres/dblog_snapshot_storage.go",
   "pkg/providers/postgres/default_value_test.go":"transfer_manager/go/pkg/providers/postgres/default_value_test.go",
   "pkg/providers/postgres/drop_replication_slot.go":"transfer_manager/go/pkg/providers/postgres/drop_replication_slot.go",

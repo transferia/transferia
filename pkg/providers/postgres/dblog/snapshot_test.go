@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgtype"
 	"github.com/stretchr/testify/require"
 	"github.com/transferia/transferia/internal/logger"
@@ -123,4 +124,37 @@ func TestPartQueryStorageCursorReplacesLowerBound(t *testing.T) {
 		abstract.FiltersIntersection(base, `("a","b") > (20,3)`),
 		abstract.FiltersIntersection(base, `("a","b") > (50,7)`),
 	}, filters)
+}
+
+// Only the watermark path may be used for a reader that supports it.
+type partReaderProbe struct {
+	chunkQueryFunc
+	low    uuid.UUID
+	filter abstract.WhereStatement
+}
+
+func (r *partReaderProbe) LoadChunkAfterWatermark(_ context.Context, query tablequery.TableQuery, low uuid.UUID, _ abstract.Pusher) error {
+	r.low, r.filter = low, query.Filter
+	return nil
+}
+
+func TestPartQueryStorageForwardsLowWatermark(t *testing.T) {
+	reader := &partReaderProbe{chunkQueryFunc: func(context.Context, tablequery.TableQuery, abstract.Pusher) error {
+		t.Fatal("shard bypassed watermark reader")
+		return nil
+	}}
+	storage := partQueryStorage{TableQueryable: reader, lower: "id >= 10", baseFilter: "id < 20"}
+	signal := dblog.NewMockSignalTable()
+	signal.CreateWatermarkF = func(context.Context, abstract.TableID, dblog.WatermarkType, []string) (uuid.UUID, error) {
+		return uuid.New(), nil
+	}
+	query := tablequery.NewTableQuery(abstract.TableID{Name: "items"}, true, abstract.NoFilter, 0, 10)
+	iter, err := dblog.NewIncrementalIterator(logger.Log, storage, query, signal, nil, []string{"id"}, nil, 10)
+	require.NoError(t, err)
+	iter.IsPartScan = true
+	_, err = iter.Next(t.Context())
+	require.NoError(t, err)
+	require.NotEqual(t, uuid.Nil, reader.low)
+	require.Equal(t, iter.LowWatermarkUUID, reader.low)
+	require.Equal(t, abstract.FiltersIntersection("id < 20", "id >= 10"), reader.filter)
 }

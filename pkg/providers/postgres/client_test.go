@@ -676,3 +676,41 @@ func TestConnectPoolRetryDeadline(t *testing.T) {
 		})
 	}
 }
+
+func TestGetAnyReplica(t *testing.T) {
+	primary := &connection.Host{Name: "primary", Role: connection.Master}
+	syncHost := &connection.Host{Name: "sync", Role: connection.Replica}
+	asyncHost := &connection.Host{Name: "async", Role: connection.Replica, ReplicaType: connection.ReplicaAsync}
+	secondAsync := &connection.Host{Name: "async-2", Role: connection.Replica, ReplicaType: connection.ReplicaAsync}
+	secondSync := &connection.Host{Name: "sync-2", Role: connection.Replica}
+	conn := &connection.ConnectionPG{BaseSQLConnection: &connection.BaseSQLConnection{ClusterID: "cluster"}}
+	for _, tc := range []struct {
+		name  string
+		hosts []*connection.Host
+		want  []*connection.Host
+	}{
+		{"prefer async", []*connection.Host{primary, syncHost, asyncHost, secondAsync}, []*connection.Host{asyncHost, secondAsync}},
+		{"sync available", []*connection.Host{primary, syncHost, secondSync}, []*connection.Host{syncHost, secondSync}},
+		{"only primary", []*connection.Host{primary}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn.Hosts = tc.hosts
+			host, err := getAnyReplica(t.Context(), logger.Log, conn)
+			require.NoError(t, err)
+			if len(tc.want) == 0 {
+				require.Nil(t, host)
+			} else {
+				require.Contains(t, tc.want, host)
+			}
+		})
+	}
+}
+
+func TestReplicaDiscoveryHonorsCancelledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	conn := makeConnectionFromSrc(&PgSource{Hosts: []string{"primary", "standby"}, Port: 5432, Database: "postgres"})
+	host, err := getAnyReplica(ctx, logger.Log, conn)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Nil(t, host)
+}

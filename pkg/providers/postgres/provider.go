@@ -602,6 +602,11 @@ func (p *Provider) DBLogUpload(ctx context.Context, tables abstract.TableMap, ta
 		return xerrors.Errorf("failed to create postgres storage: %w", err)
 	}
 	defer pgStorage.Close()
+	chunkReader, err := newDBLogChunkReader(ctx, pgStorage, src, p.transfer.ID)
+	if err != nil {
+		return xerrors.Errorf("open DBLog chunk reader: %w", err)
+	}
+	defer chunkReader.closeReplica()
 
 	tableDescs := tables.ConvertToTableDescriptions()
 	if p.transfer.RegularSnapshot != nil {
@@ -613,7 +618,7 @@ func (p *Provider) DBLogUpload(ctx context.Context, tables abstract.TableMap, ta
 			return nil, xerrors.Errorf("failed to create source wrapper: %w", err)
 		}
 		dblogStorage, err := postgres_dblog.NewStorage(
-			p.logger, sourceWrapper, pgStorage, pgStorage.Conn, src.ChunkSize, p.transfer.ID, src.KeeperSchema, Represent, opts...,
+			p.logger, sourceWrapper, chunkReader, pgStorage.Conn, src.ChunkSize, p.transfer.ID, src.KeeperSchema, Represent, opts...,
 		)
 		if err != nil {
 			return nil, xerrors.Errorf("failed to create DBLog storage: %w", err)

@@ -80,6 +80,11 @@ func (pg *PgHA) ReplicaHost() (*string, error) {
 	return pg.hostByRole(ctx, dbaas.REPLICA)
 }
 
+// ReplicaHostContext waits for a standby within the caller's deadline.
+func (pg *PgHA) ReplicaHostContext(ctx context.Context) (*string, error) {
+	return pg.hostByRole(ctx, dbaas.REPLICA)
+}
+
 func (pg *PgHA) MasterHost() (*string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -205,15 +210,24 @@ func (pg *PgHA) PoolSize() int64 {
 }
 
 func NewFromConnection(managedConnection *connection.ConnectionPG) (*PgHA, error) {
+	return NewFromConnectionContext(context.Background(), managedConnection)
+}
+
+// NewFromConnectionContext bounds initial host probes and cluster discovery.
+func NewFromConnectionContext(ctx context.Context, managedConnection *connection.ConnectionPG) (*PgHA, error) {
 	hosts := make([]string, 0, len(managedConnection.Hosts))
 	for _, host := range managedConnection.Hosts {
 		hosts = append(hosts, fmt.Sprintf("%s:%v", host.Name, host.Port))
 	}
-	return NewFromHosts(managedConnection.Database, managedConnection.User, string(managedConnection.Password),
+	return newFromHosts(ctx, managedConnection.Database, managedConnection.User, string(managedConnection.Password),
 		hosts, 0, managedConnection.HasTLS)
 }
 
 func NewFromHosts(dbName, user, password string, hosts []string, port int, ssl bool) (*PgHA, error) {
+	return newFromHosts(context.Background(), dbName, user, password, hosts, port, ssl)
+}
+
+func newFromHosts(ctx context.Context, dbName, user, password string, hosts []string, port int, ssl bool) (*PgHA, error) {
 	if port == 0 {
 		port = 6432 // default port in MDB
 	}
@@ -221,8 +235,17 @@ func NewFromHosts(dbName, user, password string, hosts []string, port int, ssl b
 		return nil, xerrors.New("no host found")
 	}
 	var nodes []hasql.Node
+	// Until the cluster takes ownership, close any connections from earlier probes on failure.
+	defer func() {
+		for _, node := range nodes {
+			_ = node.DB().Close()
+		}
+	}()
 	var pingErrs []error
 	for _, host := range hosts {
+		if err := ctx.Err(); err != nil {
+			return nil, xerrors.Errorf("discover PostgreSQL hosts: %w", err)
+		}
 		// if port present in 'host' string - it overrides 'port' from config
 		realHost, realPort, err := dbaas.ResolveHostPortWithOverride(host, uint16(port))
 		if err != nil {
@@ -245,8 +268,8 @@ func NewFromHosts(dbName, user, password string, hosts []string, port int, ssl b
 		}
 		dsn.PreferSimpleProtocol = true
 		db := stdlib.OpenDB(*dsn)
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		if err := db.PingContext(ctx); err != nil {
+		pingCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		if err := db.PingContext(pingCtx); err != nil {
 			logger.Log.Warnf("Unable to ping host %v, err: %v", host, err)
 			pingErrs = append(pingErrs, err)
 			cancel()
@@ -257,6 +280,9 @@ func NewFromHosts(dbName, user, password string, hosts []string, port int, ssl b
 		}
 		cancel()
 		nodes = append(nodes, hasql.NewNode(host, db)) // we use here 'host', not 'realHost' intentionally - to be able to get further node port
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, xerrors.Errorf("discover PostgreSQL hosts: %w", err)
 	}
 	if len(pingErrs) > 0 && len(pingErrs) == len(hosts) {
 		logger.Log.Error("unable to ping any host", log.Any("error", pingErrs))
@@ -277,10 +303,12 @@ func NewFromHosts(dbName, user, password string, hosts []string, port int, ssl b
 	if err != nil {
 		return nil, xerrors.Errorf("Failed to create HA cluster: %w", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second*15)
+	nodes = nil // cluster now owns its nodes
+	ctx, cancel := context.WithTimeout(ctx, time.Second*15)
 	defer cancel()
 	_, err = c.WaitForAlive(ctx)
 	if err != nil {
+		_ = c.Close()
 		return nil, xerrors.Errorf("Failed to wait for cluster availability: %w", err)
 	}
 	return &PgHA{

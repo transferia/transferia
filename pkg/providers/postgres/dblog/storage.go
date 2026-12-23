@@ -3,6 +3,7 @@ package dblog
 import (
 	"context"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v4"
 	"github.com/jackc/pgx/v4/pgxpool"
 	"github.com/transferia/transferia/library/go/core/xerrors"
@@ -18,6 +19,7 @@ type queriableStorage interface {
 }
 
 var _ tablequery.TableQueryable = (*partQueryStorage)(nil)
+var _ dblog.WatermarkedChunkReader = (*partQueryStorage)(nil)
 
 type partQueryStorage struct {
 	tablequery.TableQueryable
@@ -43,13 +45,29 @@ func newPartQueryStorage(storage tablequery.TableQueryable, part Part, filter ab
 }
 
 func (s partQueryStorage) LoadQueryTable(ctx context.Context, query tablequery.TableQuery, pusher abstract.Pusher) error {
+	return s.TableQueryable.LoadQueryTable(ctx, s.applyPartFilter(query), pusher)
+}
+
+// Forward the watermark through the shard wrapper without changing its bounds.
+func (s partQueryStorage) LoadChunkAfterWatermark(ctx context.Context, query tablequery.TableQuery, low uuid.UUID, pusher abstract.Pusher) error {
+	reader, ok := s.TableQueryable.(dblog.WatermarkedChunkReader)
+	if !ok {
+		return s.LoadQueryTable(ctx, query, pusher)
+	}
+	if err := reader.LoadChunkAfterWatermark(ctx, s.applyPartFilter(query), low, pusher); err != nil {
+		return xerrors.Errorf("read DBLog part after low watermark %s: %w", low, err)
+	}
+	return nil
+}
+
+func (s partQueryStorage) applyPartFilter(query tablequery.TableQuery) tablequery.TableQuery {
 	// The iterator supplies only the cursor. With both lower bounds PostgreSQL
 	// may rescan a composite index from the start of the part on every chunk.
 	if query.Filter == dblog.AlwaysTrueWhereStatement || query.Filter == abstract.NoFilter {
 		query.Filter = s.lower
 	}
 	query.Filter = abstract.FiltersIntersection(s.baseFilter, query.Filter)
-	return s.TableQueryable.LoadQueryTable(ctx, query, pusher)
+	return query
 }
 
 type storageCallbacks struct {

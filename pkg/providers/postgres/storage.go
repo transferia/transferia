@@ -1381,6 +1381,10 @@ func (s *Storage) LoadQueryTable(ctx context.Context, tableQuery tablequery.Tabl
 	}
 	defer conn.Release()
 
+	return s.loadQueryOnConn(ctx, conn.Conn(), tableQuery, pusher)
+}
+
+func (s *Storage) loadQueryOnConn(ctx context.Context, conn *pgx.Conn, tableQuery tablequery.TableQuery, pusher abstract.Pusher) error {
 	tableDescription := abstract.TableDescription{
 		Name:   tableQuery.TableID.Name,
 		Schema: tableQuery.TableID.Namespace,
@@ -1399,7 +1403,7 @@ func (s *Storage) LoadQueryTable(ctx context.Context, tableQuery tablequery.Tabl
 		logger.Log.Infof("Use ONLY statement for selecting from table %v: %v", tableDescription.Fqtn(), reason)
 	}
 
-	schema, err := s.LoadSchemaForTable(ctx, conn.Conn(), tableDescription)
+	schema, err := s.LoadSchemaForTable(ctx, conn, tableDescription)
 	if err != nil {
 		return xerrors.Errorf("failed to get schema for table %s: %w", tableQuery.TableID.Fqtn(), err)
 	}
@@ -1408,7 +1412,7 @@ func (s *Storage) LoadQueryTable(ctx context.Context, tableQuery tablequery.Tabl
 
 	logger.Log.Infof("Storage::LoadQueryTable - built query: %s", query)
 
-	if err = s.loadTable(ctx, tableDescription, pusher, query, conn.Conn(), loadMode, schema, time.Now()); err != nil {
+	if err = s.loadTable(ctx, tableDescription, pusher, query, conn, loadMode, schema, time.Now()); err != nil {
 		return xerrors.Errorf("unable to load table : %w", err)
 	}
 
