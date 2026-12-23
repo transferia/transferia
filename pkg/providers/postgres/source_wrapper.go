@@ -10,6 +10,8 @@ import (
 	"github.com/transferia/transferia/pkg/abstract"
 	"github.com/transferia/transferia/pkg/abstract/coordinator"
 	"github.com/transferia/transferia/pkg/abstract/model"
+	"github.com/transferia/transferia/pkg/errors"
+	"github.com/transferia/transferia/pkg/errors/categories"
 	"github.com/transferia/transferia/pkg/errors/coded"
 	error_codes "github.com/transferia/transferia/pkg/errors/codes"
 	"github.com/transferia/transferia/pkg/stats"
@@ -65,7 +67,7 @@ func (w *Worker) run(sink abstract.AsyncSink) error {
 }
 
 func (w *Worker) runPublisher(sink io.Closer, includeTransactionPosition bool, run func(abstract.Source) error) error {
-	var lockCh chan bool
+	var lockCh <-chan error
 	for {
 		l, err := w.keeper.Lock(w.src.SlotID)
 		if err != nil {
@@ -109,28 +111,51 @@ func (w *Worker) runPublisher(sink io.Closer, includeTransactionPosition bool, r
 	defer w.metrics.Master.Set(0)
 	defer sink.Close()
 
+	//nolint:descriptiveerrors // waitForPublisher preserves the origin of the error.
+	return w.waitForPublisher(errCh, lockCh)
+}
+
+func (w *Worker) waitForPublisher(errCh <-chan error, lockCh <-chan error) error {
+	var lockErr error
+	publisherDone := false
 	select {
 	case err := <-errCh:
 		if err != nil {
 			w.logger.Error("stream closed", log.Error(err))
+			//nolint:descriptiveerrors // Preserve the publisher error and its category.
+			return err
 		}
-		//nolint:descriptiveerrors
-		return err
+		publisherDone = true
 	case <-w.keeper.CloseSign:
-	case <-lockCh:
+	case lockErr = <-lockCh:
 	}
 
 	// We check errCh again in case an error has arrived at the same time as other signals, wait 1 second to make sure there is no error
-	select {
-	case err := <-errCh:
-		if err != nil {
-			w.logger.Error("stream closed while receiving signal", log.Error(err))
+	if !publisherDone {
+		select {
+		case err := <-errCh:
+			if err != nil {
+				w.logger.Error("stream closed while receiving signal", log.Error(err))
+				//nolint:descriptiveerrors // Preserve the publisher error and its category.
+				return err
+			}
+		case <-time.After(time.Second):
 		}
-		//nolint:descriptiveerrors
-		return err
-	case <-time.After(time.Second):
-		return nil
 	}
+	// CloseSign can be closed by the renewal goroutine just after it sends
+	// an error. Preserve that error even if we received CloseSign first.
+	if lockErr == nil {
+		select {
+		case lockErr = <-lockCh:
+		default:
+		}
+	}
+	if xerrors.Is(lockErr, ErrConsumerLocked) {
+		return errors.CategorizedErrorf(categories.Source, "consumer keeper lock lost: %w", coded.New(error_codes.PostgresKeeperLockLost, lockErr))
+	}
+	// Other renewal failures keep the existing retry policy. Some raw
+	// PostgreSQL errors would otherwise restart the entire dataplane.
+	return nil
 }
 
 func (w *Worker) Stop() {

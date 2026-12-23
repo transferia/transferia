@@ -129,7 +129,9 @@ on conflict (consumer) do update set locked_till = EXCLUDED.locked_till, locked_
 	})
 }
 
-func (k *Keeper) Lock(consumer string) (chan bool, error) {
+// Lock returns a channel closed when lock renewal stops. A failed renewal
+// sends its error before closing the channel; intentional Stop sends nothing.
+func (k *Keeper) Lock(consumer string) (<-chan error, error) {
 	err := k.do(func(conn *pgxpool.Pool) error {
 		rows, err := conn.Query(context.TODO(), fmt.Sprintf(`
    select locked_by
@@ -162,10 +164,10 @@ func (k *Keeper) Lock(consumer string) (chan bool, error) {
 	}
 
 	k.logger.Info("Initial lock acquired, start polling process")
-	stopCh := make(chan bool)
+	lockErrCh := make(chan error, 1)
 
 	go func() {
-		defer close(stopCh)
+		defer close(lockErrCh)
 		defer k.Stop()
 		for {
 			select {
@@ -177,6 +179,11 @@ func (k *Keeper) Lock(consumer string) (chan bool, error) {
 			err := k.tryLock(consumer)
 			if err != nil {
 				k.logger.Warn("Keeper try lock failed", log.Error(err))
+				select {
+				case <-k.CloseSign:
+				default:
+					lockErrCh <- err
+				}
 				return
 			}
 
@@ -184,7 +191,7 @@ func (k *Keeper) Lock(consumer string) (chan bool, error) {
 		}
 	}()
 
-	return stopCh, nil
+	return lockErrCh, nil
 }
 
 func (k *Keeper) Stop() {

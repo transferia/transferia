@@ -81,6 +81,7 @@ var (
 	PostgresGeneratedColumnWriteAttempt     = coded.Register("postgres", "generated_column_write_attempt")
 	PostgresInvalidSnapshot                 = coded.Register("postgres", "invalid_snapshot_identifier")
 	PostgresLockTimeout                     = coded.Register("postgres", "lock_timeout")
+	PostgresKeeperLockLost                  = coded.Register("postgres", "keeper_lock_lost")
 	PostgresMasterUnavailable               = coded.Register("postgres", "master_unavailable")
 	PostgresNoPrimaryKeyCode                = coded.Register("postgres", "no_primary_key").SetFault(coded.User)
 	PostgresObjectInUse                     = coded.Register("postgres", "object_in_use")
