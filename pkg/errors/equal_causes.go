@@ -4,11 +4,19 @@ import (
 	"runtime"
 
 	"github.com/transferia/transferia/library/go/core/xerrors"
+	"github.com/transferia/transferia/pkg/errors/coded"
 )
 
-// EqualCauses checks if two errors have the same cause. This is determined by an heuristic defined in this function.
+// EqualCauses checks whether two errors have the same cause and code for retry warnings.
+// A changed error code can carry a new diagnosis even when the cause frame is unchanged.
 func EqualCauses(a error, b error) bool {
 	if a == nil || b == nil {
+		return false
+	}
+	var codeA, codeB coded.CodedError
+	hasCodeA := xerrors.As(a, &codeA)
+	hasCodeB := xerrors.As(b, &codeB)
+	if hasCodeA != hasCodeB || (hasCodeA && codeA.Code() != codeB.Code()) {
 		return false
 	}
 	frameA, exists := extractCauseFrame(a)

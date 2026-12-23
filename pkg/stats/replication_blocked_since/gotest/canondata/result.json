@@ -1,6 +1,7 @@
 {
     "gotest.gotest.TestBlockedSinceResponsibility": {
         "airbyte.connection_failed": "unknown",
+        "ch.cluster_stopped": "user",
         "ch.distributed_ddl_unavailable": "unknown",
         "ch.invalid_database_name": "unknown",
         "ch.ssl_required": "unknown",
@@ -110,6 +111,7 @@
         "yc.subnet_address_space_collision": "unknown",
         "yc.subnet_security_groups_do_not_match": "user",
         "yc.topology_no_common_zone": "unknown",
+        "ycdbaas.cluster_not_found": "user",
         "ycdbaas.no_alive_hosts": "unknown",
         "ydb.access_denied": "user",
         "ydb.connection_failed": "unknown",

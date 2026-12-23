@@ -6,8 +6,21 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/transferia/transferia/library/go/core/xerrors"
+	"github.com/transferia/transferia/pkg/errors/coded"
+	"github.com/transferia/transferia/pkg/errors/codes"
 	"github.com/transferia/transferia/pkg/util/castx"
 )
+
+func TestEqualCausesChangedCode(t *testing.T) {
+	cause := xerrors.New("no alive hosts")
+	initial := coded.New(codes.YcDBAASNoAliveHosts, cause)
+	retry := coded.New(codes.YcDBAASNoAliveHosts, cause)
+	stopped := coded.New(codes.ClickHouseClusterStopped, initial)
+	require.True(t, EqualCauses(initial, retry))
+	require.False(t, EqualCauses(initial, stopped))
+	require.False(t, EqualCauses(stopped, initial))
+	require.False(t, EqualCauses(cause, initial))
+}
 
 func TestEqualCausesDifferentFiles(t *testing.T) {
 	_, a := castx.ToByteSliceE(time.Unix(0, 0))

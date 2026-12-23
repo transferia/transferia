@@ -116,6 +116,7 @@ var (
 
 	// ycdbaas
 	YcDBAASNoAliveHosts      = coded.Register("ycdbaas", "no_alive_hosts")
+	YcDBAASClusterNotFound   = coded.Register("ycdbaas", "cluster_not_found").SetFault(coded.User)
 	MDBNotFound              = coded.Register("mdb", "not_found")
 	MDBEndpointNetworkFailed = coded.Register("mdb", "endpoint_network_failed")
 	// onprem
@@ -154,6 +155,7 @@ var (
 
 	// clickhouse
 	ClickHouseToastUpdate               = coded.Register("ch", "update_toast_error")
+	ClickHouseClusterStopped            = coded.Register("ch", "cluster_stopped").SetFault(coded.User)
 	ClickHouseSSLRequired               = coded.Register("ch", "ssl_required")
 	ClickHouseInvalidDatabaseName       = coded.Register("ch", "invalid_database_name")
 	ClickHouseDistributedDDLUnavailable = coded.Register("ch", "distributed_ddl_unavailable")
