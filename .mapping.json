@@ -1858,6 +1858,7 @@
   "pkg/providers/mysql/sync_binlog_position_test.go":"transfer_manager/go/pkg/providers/mysql/sync_binlog_position_test.go",
   "pkg/providers/mysql/system_tables.go":"transfer_manager/go/pkg/providers/mysql/system_tables.go",
   "pkg/providers/mysql/table_progress.go":"transfer_manager/go/pkg/providers/mysql/table_progress.go",
+  "pkg/providers/mysql/table_route.go":"transfer_manager/go/pkg/providers/mysql/table_route.go",
   "pkg/providers/mysql/tasks.go":"transfer_manager/go/pkg/providers/mysql/tasks.go",
   "pkg/providers/mysql/tasks_test.go":"transfer_manager/go/pkg/providers/mysql/tasks_test.go",
   "pkg/providers/mysql/tests/codes/binlog_missing_test.go":"transfer_manager/go/pkg/providers/mysql/tests/codes/binlog_missing_test.go",

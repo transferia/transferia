@@ -482,20 +482,14 @@ func newSourceWithLocation(
 	if err != nil {
 		return nil, abstract.NewFatalError(xerrors.Errorf("to build exclude map: %w", err))
 	}
-	config.Include = func(db, table string) bool {
-		if table == "__tm_keeper" || table == "__tm_gtid_keeper" {
-			return false
+	classify := func(id abstract.TableID) tableRoute {
+		if id.Name == TableTmKeeper || id.Name == TableTmGtidKeeper {
+			return skipTable
 		}
-		tid := abstract.TableID{Namespace: db, Name: table}
-		ok := src.Include(tid)
-		if !ok {
-			return false
+		if !src.Include(id) || (len(includeObjects) > 0 && !includeObjects[id]) {
+			return skipTable
 		}
-
-		if len(includeObjects) > 0 {
-			return ok && includeObjects[tid]
-		}
-		return ok
+		return rowsAndDDL
 	}
 
 	if connectionParams.TLS {
@@ -509,7 +503,7 @@ func newSourceWithLocation(
 		config.TLSConfig = tlsConfig
 	}
 
-	canal, err := NewCanal(config, sourceStats.SourceChecks())
+	canal, err := newCanal(config, sourceStats.SourceChecks(), classify)
 	if err != nil {
 		return nil, xerrors.Errorf("failed to create canal: %w", err)
 	}

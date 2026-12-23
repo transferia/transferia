@@ -55,7 +55,8 @@ type Canal struct {
 	tables             map[string]*mysql_schema.Table
 	errorTablesGetTime map[string]time.Time
 
-	tableMatchCache map[string]bool
+	classify        tableClassifier
+	tableMatchCache map[abstract.TableID]tableRoute
 
 	delay *uint32
 
@@ -70,6 +71,10 @@ var (
 )
 
 func NewCanal(cfg *Config, sourceChecksMetrics *sourcecheck.Checks) (*Canal, error) {
+	return newCanal(cfg, sourceChecksMetrics, routeIncluded(cfg.Include))
+}
+
+func newCanal(cfg *Config, sourceChecksMetrics *sourcecheck.Checks, classify tableClassifier) (*Canal, error) {
 	var rollbacks util.Rollbacks
 	defer rollbacks.Do()
 
@@ -100,12 +105,8 @@ func NewCanal(cfg *Config, sourceChecksMetrics *sourcecheck.Checks) (*Canal, err
 	if err := c.checkBinlogRowFormat(requireRowFormat); err != nil {
 		return nil, xerrors.Errorf("failed to check bin log row format: %w", err)
 	}
-	if c.cfg.Include == nil {
-		c.cfg.Include = func(db string, table string) bool {
-			return true
-		}
-	}
-	c.tableMatchCache = make(map[string]bool)
+	c.classify = classify
+	c.tableMatchCache = make(map[abstract.TableID]tableRoute)
 	rollbacks.Cancel()
 	return c, nil
 }
@@ -170,30 +171,6 @@ func (c *Canal) Ctx() context.Context {
 	return c.ctx
 }
 
-func (c *Canal) checkTableMatch(db, table string) bool {
-	key := fmt.Sprintf("%v.%v", db, table)
-	// no filter, return true
-	if c.tableMatchCache == nil {
-		return true
-	}
-
-	c.tableLock.RLock()
-	rst, ok := c.tableMatchCache[key]
-	c.tableLock.RUnlock()
-	if ok {
-		// cache hit
-		return rst
-	}
-	matchFlag := c.cfg.Include(db, table)
-	if matchFlag && c.globalExcluded(key) {
-		matchFlag = false
-	}
-	c.tableLock.Lock()
-	c.tableMatchCache[key] = matchFlag
-	c.tableLock.Unlock()
-	return matchFlag
-}
-
 func (c *Canal) globalExcluded(key string) bool {
 	for _, r := range globalExclude {
 		if r.MatchString(key) {
@@ -215,7 +192,7 @@ func findDecimalColumn(table *mysql_schema.Table) int {
 func (c *Canal) GetTable(db string, table string) (*mysql_schema.Table, error) {
 	key := fmt.Sprintf("%s.%s", db, table)
 	// if table is excluded, return error and skip parsing event or dump
-	if !c.checkTableMatch(db, table) {
+	if c.routeTable(abstract.TableID{Namespace: db, Name: table}) == skipTable {
 		return nil, xerrors.Errorf("%w", ErrExcludedTable)
 	}
 	c.tableLock.RLock()

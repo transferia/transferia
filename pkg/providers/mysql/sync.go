@@ -178,34 +178,11 @@ func (c *Canal) runSyncBinlog() error {
 				return xerrors.Errorf("OnGTID MySQL handler failed: %w", err)
 			}
 		case *mysql_replication.QueryEvent:
-			stmts, _, err := c.parser.Parse(string(event.Query), "", "")
+			savePos, err = c.handleQueryEvent(pos, event)
 			if err != nil {
-				c.logger.Errorf("parse query(%s) err %v, will skip this event", event.Query, err)
-				continue
+				return err
 			}
-			for _, stmt := range stmts {
-				stmntNodes := parseStmt(stmt)
-				includedNodes := make([]*node, 0)
-				for _, node := range stmntNodes {
-					if node.db == "" {
-						node.db = string(event.Schema)
-					}
-					if c.checkTableMatch(node.db, node.table) {
-						includedNodes = append(includedNodes, node)
-						if err = c.updateTable(node.db, node.table); err != nil {
-							return xerrors.Errorf("failed to process table update: %w", err)
-						}
-					}
-				}
-				if len(includedNodes) > 0 {
-					savePos = true
-					force = true
-					// Now we only handle Table Changed DDL, maybe we will support more later.
-					if err = c.eventHandler.OnDDL(pos, event); err != nil {
-						return xerrors.Errorf("OnDDL handler failed: %w", err)
-					}
-				}
-			}
+			force = savePos
 			if savePos && event.GSet != nil {
 				c.master.UpdateGTIDSet(event.GSet)
 			}
@@ -223,6 +200,38 @@ func (c *Canal) runSyncBinlog() error {
 			}
 		}
 	}
+}
+
+func (c *Canal) handleQueryEvent(pos mysql_driver.Position, event *mysql_replication.QueryEvent) (bool, error) {
+	savePos := false
+	stmts, _, err := c.parser.Parse(string(event.Query), "", "")
+	if err != nil {
+		c.logger.Errorf("parse query(%s) err %v, will skip this event", event.Query, err)
+		return false, nil
+	}
+	for _, stmt := range stmts {
+		route, replacement, err := c.routeDDL(string(event.Schema), stmt)
+		if err != nil {
+			return false, xerrors.Errorf("failed to process table update: %w", err)
+		}
+		if route == skipTable {
+			continue
+		}
+		savePos = true
+		if route == rowsAndDDL {
+			ddl := *event
+			if replacement != nil {
+				ddl.Query = replacement
+			} else if len(stmts) > 1 {
+				// Replaying the entire event could reintroduce a filtered DROP.
+				ddl.Query = []byte(stmt.Text())
+			}
+			if err := c.eventHandler.OnDDL(pos, &ddl); err != nil {
+				return false, xerrors.Errorf("OnDDL handler failed: %w", err)
+			}
+		}
+	}
+	return savePos, nil
 }
 
 type node struct {
