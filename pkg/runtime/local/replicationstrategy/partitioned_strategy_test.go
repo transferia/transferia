@@ -13,10 +13,12 @@ import (
 	"github.com/transferia/transferia/pkg/abstract"
 	"github.com/transferia/transferia/pkg/abstract/coordinator"
 	"github.com/transferia/transferia/pkg/abstract/model"
+	"github.com/transferia/transferia/pkg/config/env"
 	"github.com/transferia/transferia/pkg/errors"
 	"github.com/transferia/transferia/pkg/errors/categories"
 	"github.com/transferia/transferia/pkg/errors/coded"
 	"github.com/transferia/transferia/pkg/errors/codes"
+	"github.com/transferia/transferia/pkg/stats"
 	blockagemetrics "github.com/transferia/transferia/pkg/stats/replication_blocked_since"
 	mocksink "github.com/transferia/transferia/tests/helpers/mock_sink"
 	"go.ytsaurus.tech/yt/go/schema"
@@ -315,6 +317,53 @@ func TestSyncRunnersWithPartitions(t *testing.T) {
 		require.Len(t, partitionedStrategy.partitionToRunner, 1)
 		require.Contains(t, partitionedStrategy.partitionToRunner, partitions[0].String())
 	})
+}
+
+func TestPartitionedStrategyPublishesAssignedPartitions(t *testing.T) {
+	if !env.IsTest() {
+		t.Skip("the ya test runner installs the configurable environment provider")
+	}
+	previous := env.Get()
+	t.Cleanup(func() { env.Set(previous) })
+	env.Set(env.EnvironmentInternal)
+	registry := solomon.NewRegistry(nil)
+	attemptMetrics := stats.NewReplicationAttemptMetrics(registry)
+	stopMetrics := attemptMetrics.Start()
+	defer stopMetrics()
+	transfer := &model.Transfer{
+		ReplicationRuntime: &fakeRuntime{workerIdx: 1, workerNum: 2},
+	}
+	strategy, err := NewPartitionedStrategy(transfer, coordinator.NewStatefulFakeClient(), registry, logger.Log, attemptMetrics)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, strategy.stopRunnersAndLister()) }()
+	partitions := []abstract.Partition{abstract.NewPartition("test", 0)}
+	strategy.newLister = newMockListerFactory(func() ([]abstract.Partition, error) { return partitions, nil })
+	strategy.newSource = newMockSourceFactory(nil)
+	strategy.newSink = newMockQueueToS3SinkFactory(func([]abstract.ChangeItem) error { return nil })
+	requireAssignments := func(expected float64) {
+		snapshot, err := registry.Gather()
+		require.NoError(t, err)
+		var counts []float64
+		for _, metric := range snapshot.List() {
+			if metric.Name() == "replication.source_partitions_assigned" {
+				counts = append(counts, metric.Value().(float64))
+			}
+		}
+		require.Equal(t, []float64{expected}, counts)
+	}
+	require.NoError(t, strategy.syncRunnersWithPartitions())
+	requireAssignments(0)
+	partitions = append(partitions, abstract.NewPartition("test", 1))
+	require.NoError(t, strategy.syncRunnersWithPartitions())
+	requireAssignments(1)
+	partitions = partitions[:1]
+	require.NoError(t, strategy.syncRunnersWithPartitions())
+	requireAssignments(0)
+	cause := xerrors.New("source initialization failed")
+	strategy.newSource = func(abstract.Partition) (abstract.QueueToS3Source, error) { return nil, cause }
+	partitions = append(partitions, abstract.NewPartition("test", 1))
+	require.ErrorIs(t, strategy.syncRunnersWithPartitions(), cause)
+	requireAssignments(-1)
 }
 
 func TestGetOrderedPartitions(t *testing.T) {

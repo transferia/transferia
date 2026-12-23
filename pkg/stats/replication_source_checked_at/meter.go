@@ -15,23 +15,34 @@ type Meter struct {
 	oldest      int64
 	checked     metrics.GaugeVec
 	unconfirmed metrics.GaugeVec
+
+	assignmentRegistry       metrics.GaugeWithInitialValueRegistry
+	assignments              metrics.Gauge
+	sessions                 map[*AssignmentSession]int
+	workerManagesAssignments bool
 }
 
 func NewMeter(registry metrics.Registry) *Meter {
+	assignmentRegistry, _ := registry.(metrics.GaugeWithInitialValueRegistry)
 	// Prometheus requires both series of a metric to have the same label names.
 	return newMeter(
 		registry.WithTags(map[string]string{"unconfirmed": "0"}).GaugeVec(checkedAtName, nil),
 		registry.WithTags(map[string]string{"unconfirmed": "1"}).GaugeVec(checkedAtName, nil),
+		assignmentRegistry,
 	)
 }
 
-func newMeter(checked metrics.GaugeVec, unconfirmed metrics.GaugeVec) *Meter {
+func newMeter(checked metrics.GaugeVec, unconfirmed metrics.GaugeVec, assignmentRegistry metrics.GaugeWithInitialValueRegistry) *Meter {
 	return &Meter{
-		mu:          sync.Mutex{},
-		counts:      make(map[int64]int),
-		oldest:      0,
-		checked:     checked,
-		unconfirmed: unconfirmed,
+		mu:                       sync.Mutex{},
+		counts:                   make(map[int64]int),
+		oldest:                   0,
+		checked:                  checked,
+		unconfirmed:              unconfirmed,
+		assignmentRegistry:       assignmentRegistry,
+		assignments:              nil,
+		sessions:                 nil,
+		workerManagesAssignments: false,
 	}
 }
 
@@ -113,4 +124,8 @@ func (m *Meter) Close() {
 	defer m.mu.Unlock()
 	m.counts = nil
 	m.reset()
+	if m.sessions != nil || m.workerManagesAssignments {
+		m.sessions = nil
+		m.publishAssignments()
+	}
 }

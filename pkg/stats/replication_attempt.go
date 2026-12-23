@@ -35,6 +35,14 @@ func (m *ReplicationAttemptMetrics) BuildSourceStats(registry metrics.Registry) 
 	return sourceStats
 }
 
+// SetWorkerPartitionAssignments records the count after partitioned strategy
+// reconciliation. Use -1 while assignments are being reconciled.
+func (m *ReplicationAttemptMetrics) SetWorkerPartitionAssignments(count int) {
+	if m != nil {
+		m.sourceChecks.SetWorkerPartitionAssignments(count)
+	}
+}
+
 func (m *ReplicationAttemptMetrics) Start() func() {
 	stopPending := m.pending.Start()
 	return func() {

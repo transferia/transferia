@@ -2682,6 +2682,8 @@
   "pkg/stats/replication_pending/pending_test.go":"transfer_manager/go/pkg/stats/replication_pending/pending_test.go",
   "pkg/stats/replication_recovery.go":"transfer_manager/go/pkg/stats/replication_recovery.go",
   "pkg/stats/replication_source_checked_at/README.md":"transfer_manager/go/pkg/stats/replication_source_checked_at/README.md",
+  "pkg/stats/replication_source_checked_at/assignments.go":"transfer_manager/go/pkg/stats/replication_source_checked_at/assignments.go",
+  "pkg/stats/replication_source_checked_at/assignments_test.go":"transfer_manager/go/pkg/stats/replication_source_checked_at/assignments_test.go",
   "pkg/stats/replication_source_checked_at/checks.go":"transfer_manager/go/pkg/stats/replication_source_checked_at/checks.go",
   "pkg/stats/replication_source_checked_at/checks_test.go":"transfer_manager/go/pkg/stats/replication_source_checked_at/checks_test.go",
   "pkg/stats/replication_source_checked_at/meter.go":"transfer_manager/go/pkg/stats/replication_source_checked_at/meter.go",

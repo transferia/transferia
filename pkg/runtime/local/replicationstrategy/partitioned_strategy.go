@@ -133,6 +133,7 @@ func (s *PartitionedStrategy) syncRunnersWithPartitions() error {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
 
+	s.attemptMetrics.SetWorkerPartitionAssignments(-1)
 	partitions, err := s.getOrderedPartitions()
 	if err != nil {
 		return xerrors.Errorf("failed to get ordered partitions: %w", err)
@@ -184,6 +185,7 @@ func (s *PartitionedStrategy) syncRunnersWithPartitions() error {
 		}
 	}
 
+	s.attemptMetrics.SetWorkerPartitionAssignments(len(currWorkerPartitions))
 	return nil
 }
 

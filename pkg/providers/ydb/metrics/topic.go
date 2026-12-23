@@ -21,10 +21,11 @@ import (
 
 // TopicChecks tracks the reader's assigned partitions and probes their availability.
 type TopicChecks struct {
-	checks          *sourcecheck.Checks
-	partitionProbes *partitionProbeGroup
-	mu              sync.Mutex
-	streams         map[*topicReadStream]struct{}
+	checks                            *sourcecheck.Checks
+	partitionProbes                   *partitionProbeGroup
+	mu                                sync.Mutex
+	streams                           map[*topicReadStream]struct{}
+	disconnectedAssignmentsForMetrics map[string]*sourcecheck.AssignmentSession
 }
 
 func NewTopicChecks(checks *sourcecheck.Checks) *TopicChecks {
@@ -32,10 +33,11 @@ func NewTopicChecks(checks *sourcecheck.Checks) *TopicChecks {
 		return nil
 	}
 	return &TopicChecks{
-		checks:          checks,
-		partitionProbes: nil,
-		mu:              sync.Mutex{},
-		streams:         make(map[*topicReadStream]struct{}),
+		checks:                            checks,
+		partitionProbes:                   nil,
+		mu:                                sync.Mutex{},
+		streams:                           make(map[*topicReadStream]struct{}),
+		disconnectedAssignmentsForMetrics: make(map[string]*sourcecheck.AssignmentSession),
 	}
 }
 
@@ -136,8 +138,9 @@ type topicPartition struct {
 }
 
 type readPartition struct {
-	partition topicPartition
-	check     *sourcecheck.Check
+	partition          topicPartition
+	check              *sourcecheck.Check
+	stoppingForMetrics bool
 }
 
 type topicReadStream struct {
@@ -149,22 +152,29 @@ type topicReadStream struct {
 	ctx        context.Context
 	cancel     context.CancelFunc
 	partitions map[int64]readPartition // guarded by metrics.mu, keyed by the broker's partition session ID
+
+	assignmentsForMetrics *sourcecheck.AssignmentSession
 }
 
 var _ grpc.ClientStream = (*topicReadStream)(nil)
 
 func (m *TopicChecks) observeStream(ctx context.Context, cancel context.CancelFunc, stream grpc.ClientStream, driver *ydb.Driver, databaseID string) *topicReadStream {
 	reader := &topicReadStream{
-		ClientStream: stream,
-		metrics:      m,
-		driver:       driver,
-		databaseID:   databaseID,
-		ctx:          ctx,
-		cancel:       cancel,
-		partitions:   make(map[int64]readPartition),
+		ClientStream:          stream,
+		metrics:               m,
+		driver:                driver,
+		databaseID:            databaseID,
+		ctx:                   ctx,
+		cancel:                cancel,
+		partitions:            make(map[int64]readPartition),
+		assignmentsForMetrics: m.checks.NewAssignmentSession(),
 	}
 	m.mu.Lock()
 	m.streams[reader] = struct{}{}
+	// The new session is already marked unknown. It replaces the marker
+	// left by the disconnected session of this database.
+	m.disconnectedAssignmentsForMetrics[databaseID].Close()
+	delete(m.disconnectedAssignmentsForMetrics, databaseID)
 	m.mu.Unlock()
 	context.AfterFunc(ctx, reader.releasePartitions)
 	return reader
@@ -177,6 +187,9 @@ func (s *topicReadStream) SendMsg(message any) error {
 	if request, ok := message.(*Ydb_Topic.StreamReadMessage_FromClient); ok {
 		if start := request.GetStartPartitionSessionResponse(); start != nil {
 			s.confirmPartition(start.GetPartitionSessionId())
+		}
+		if stop := request.GetStopPartitionSessionResponse(); stop != nil {
+			s.confirmPartitionStop(stop.GetPartitionSessionId())
 		}
 	}
 	return nil
@@ -200,18 +213,33 @@ func (s *topicReadStream) observeAssignment(response *Ydb_Topic.StreamReadMessag
 		return
 	}
 	switch message := response.GetServerMessage().(type) {
+	case *Ydb_Topic.StreamReadMessage_FromServer_InitResponse:
+		s.assignmentsForMetrics.Set(len(s.partitions))
 	case *Ydb_Topic.StreamReadMessage_FromServer_StartPartitionSessionRequest:
 		partition := message.StartPartitionSessionRequest.GetPartitionSession()
 		if partition != nil {
 			s.partitions[partition.GetPartitionSessionId()] = readPartition{
-				partition: topicPartition{topic: partition.GetPath(), id: partition.GetPartitionId()},
-				check:     nil,
+				partition:          topicPartition{topic: partition.GetPath(), id: partition.GetPartitionId()},
+				check:              nil,
+				stoppingForMetrics: false,
 			}
+			s.assignmentsForMetrics.Set(len(s.partitions))
 		}
 	case *Ydb_Topic.StreamReadMessage_FromServer_StopPartitionSessionRequest:
 		id := message.StopPartitionSessionRequest.GetPartitionSessionId()
-		s.partitions[id].check.Close()
-		delete(s.partitions, id)
+		if assignment, ok := s.partitions[id]; ok {
+			assignment.check.Close()
+			if message.StopPartitionSessionRequest.GetGraceful() {
+				// The SDK may still be delivering buffered messages until it
+				// confirms a graceful stop. Stop probing, but count the assignment.
+				assignment.check = nil
+				assignment.stoppingForMetrics = true
+				s.partitions[id] = assignment
+			} else {
+				delete(s.partitions, id)
+			}
+			s.assignmentsForMetrics.Set(len(s.partitions))
+		}
 	}
 }
 
@@ -219,7 +247,7 @@ func (s *topicReadStream) confirmPartition(id int64) {
 	s.metrics.mu.Lock()
 	defer s.metrics.mu.Unlock()
 	assignment, ok := s.partitions[id]
-	if !ok || assignment.check != nil || s.ctx.Err() != nil {
+	if !ok || assignment.check != nil || assignment.stoppingForMetrics || s.ctx.Err() != nil {
 		return
 	}
 	assignment.check = s.metrics.checks.ReplacePartition(sourcecheck.Partition{
@@ -230,14 +258,43 @@ func (s *topicReadStream) confirmPartition(id int64) {
 	s.partitions[id] = assignment
 }
 
+func (s *topicReadStream) confirmPartitionStop(id int64) {
+	s.metrics.mu.Lock()
+	defer s.metrics.mu.Unlock()
+	if s.partitions[id].stoppingForMetrics {
+		delete(s.partitions, id)
+		s.assignmentsForMetrics.Set(len(s.partitions))
+	}
+}
+
 func (s *topicReadStream) releasePartitions() {
 	s.metrics.mu.Lock()
 	defer s.metrics.mu.Unlock()
+	if _, active := s.metrics.streams[s]; !active {
+		return
+	}
 	for _, partition := range s.partitions {
 		partition.check.Close()
 	}
 	clear(s.partitions)
 	delete(s.metrics.streams, s)
+	if s.assignmentsForMetrics == nil {
+		return
+	}
+	for stream := range s.metrics.streams {
+		if stream.databaseID == s.databaseID && stream.ctx.Err() == nil {
+			s.assignmentsForMetrics.Close()
+			return
+		}
+	}
+	if s.metrics.disconnectedAssignmentsForMetrics[s.databaseID] != nil {
+		s.assignmentsForMetrics.Close()
+		return
+	}
+	// The known database may still be reconnecting while other databases
+	// have zero partitions. Preserve unknown until its replacement stream.
+	s.assignmentsForMetrics.Set(-1)
+	s.metrics.disconnectedAssignmentsForMetrics[s.databaseID] = s.assignmentsForMetrics
 }
 
 func (s *topicReadStream) probe(ctx context.Context, partitions map[topicPartition]*sourcecheck.Check) {

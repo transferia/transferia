@@ -118,7 +118,7 @@ func (s *Checks) register(key Partition) *Check {
 			registry = registry.WithTags(tags)
 		}
 		// A standalone meter has only one assignment.
-		meter = newMeter(registry.GaugeVec(checkedAtName, nil), nil)
+		meter = newMeter(registry.GaugeVec(checkedAtName, nil), nil, nil)
 	}
 	sourceCheckMetrics := &Check{
 		owner:              s,
@@ -259,6 +259,7 @@ func (s *Checks) Close() {
 	for key := range s.readers {
 		s.remove(key)
 	}
+	s.meter.closeAssignmentSessions(s)
 	s.readers = nil
 	cancel, done := s.cancelProbe, s.probeDone
 	s.mu.Unlock()

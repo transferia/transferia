@@ -197,6 +197,91 @@ func startStatusTestPartition(topic string, sessionID int64, partitionID int64) 
 	}
 }
 
+type assignmentTestStream struct {
+	grpc.ClientStream
+	err error
+}
+
+var _ grpc.ClientStream = (*assignmentTestStream)(nil)
+
+func (s *assignmentTestStream) SendMsg(any) error { return s.err }
+
+func TestTopicStreamReportsAssignmentCount(t *testing.T) {
+	registry := solomon.NewRegistry(nil)
+	meter := sourcecheck.NewMeter(registry)
+	defer meter.Close()
+	metrics := NewTopicChecks(meter.NewChecks())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	transport := &assignmentTestStream{}
+	stream := metrics.observeStream(ctx, cancel, transport, nil, "crux")
+	assigned := func() float64 {
+		snapshot, err := registry.Gather()
+		require.NoError(t, err)
+		for _, metric := range snapshot.List() {
+			if metric.Name() == "replication.source_partitions_assigned" {
+				return metric.Value().(float64)
+			}
+		}
+		t.Fatal("assignment metric is absent")
+		return -2
+	}
+	require.EqualValues(t, -1, assigned())
+	initResponse := &Ydb_Topic.StreamReadMessage_FromServer{
+		Status: Ydb.StatusIds_SUCCESS,
+		ServerMessage: &Ydb_Topic.StreamReadMessage_FromServer_InitResponse{
+			InitResponse: &Ydb_Topic.StreamReadMessage_InitResponse{SessionId: "session"},
+		},
+	}
+	stream.observeAssignment(initResponse)
+	require.Zero(t, assigned())
+	stream.observeAssignment(startStatusTestPartition(statusTestTopic, statusTestSession, statusTestPartition))
+	require.EqualValues(t, 1, assigned(), "count the assignment even before accepting it")
+	stream.confirmPartition(statusTestSession)
+	require.EqualValues(t, 1, assigned())
+	stream.observeAssignment(&Ydb_Topic.StreamReadMessage_FromServer{
+		Status: Ydb.StatusIds_SUCCESS,
+		ServerMessage: &Ydb_Topic.StreamReadMessage_FromServer_StopPartitionSessionRequest{
+			StopPartitionSessionRequest: &Ydb_Topic.StreamReadMessage_StopPartitionSessionRequest{PartitionSessionId: statusTestSession, Graceful: true},
+		},
+	})
+	require.EqualValues(t, 1, assigned(), "graceful stop may still have buffered messages")
+	reply := &Ydb_Topic.StreamReadMessage_FromClient{
+		ClientMessage: &Ydb_Topic.StreamReadMessage_FromClient_StopPartitionSessionResponse{
+			StopPartitionSessionResponse: &Ydb_Topic.StreamReadMessage_StopPartitionSessionResponse{PartitionSessionId: statusTestSession},
+		},
+	}
+	transport.err = status.Error(codes.Unavailable, "send failed")
+	require.Error(t, stream.SendMsg(reply))
+	require.EqualValues(t, 1, assigned())
+	transport.err = nil
+	require.NoError(t, stream.SendMsg(reply))
+	require.Zero(t, assigned())
+	stream.observeAssignment(startStatusTestPartition(statusTestTopic, statusTestSession+1, statusTestPartition))
+	require.EqualValues(t, 1, assigned())
+	stream.observeAssignment(&Ydb_Topic.StreamReadMessage_FromServer{
+		Status: Ydb.StatusIds_SUCCESS,
+		ServerMessage: &Ydb_Topic.StreamReadMessage_FromServer_StopPartitionSessionRequest{
+			StopPartitionSessionRequest: &Ydb_Topic.StreamReadMessage_StopPartitionSessionRequest{PartitionSessionId: statusTestSession + 1},
+		},
+	})
+	require.Zero(t, assigned())
+	stream.observeAssignment(startStatusTestPartition(statusTestTopic, statusTestSession+2, statusTestPartition))
+	otherCtx, otherCancel := context.WithCancel(context.Background())
+	defer otherCancel()
+	other := metrics.observeStream(otherCtx, otherCancel, transport, nil, "another-db")
+	other.observeAssignment(initResponse)
+	require.EqualValues(t, 1, assigned())
+	cancel()
+	require.Eventually(t, func() bool { return assigned() == -1 }, time.Second, time.Millisecond)
+	reconnectCtx, reconnectCancel := context.WithCancel(context.Background())
+	defer reconnectCancel()
+	reconnected := metrics.observeStream(reconnectCtx, reconnectCancel, transport, nil, "crux")
+	require.EqualValues(t, -1, assigned(), "replacement stream is not initialized yet")
+	reconnected.observeAssignment(initResponse)
+	require.Zero(t, assigned())
+}
+
 func TestTopicChecksUseIdleReadSession(t *testing.T) {
 	type topicReader interface {
 		WaitInit(context.Context) error
