@@ -49,6 +49,19 @@ func (f *Splitter) StartNewFile(streamKey string) int {
 	return newCounter
 }
 
+// CloseFile releases the file limits but keeps the next file number for this stream.
+func (f *Splitter) CloseFile(streamKey string) {
+	delete(f.rowsByRef, streamKey)
+	delete(f.bytesByRef, streamKey)
+}
+
+// Reset starts a new batch with independent file numbering.
+func (f *Splitter) Reset() {
+	clear(f.counterByRef)
+	clear(f.rowsByRef)
+	clear(f.bytesByRef)
+}
+
 // KeyNumber returns the current 0-based file index for streamKey.
 func (f *Splitter) KeyNumber(streamKey string) int {
 	return f.counterByRef[streamKey]
@@ -86,23 +99,32 @@ func (f *Splitter) CanAddChangeItemsValues(streamKey string, items []abstract.Ch
 }
 
 func (f *Splitter) CanAddChangeItemsValuesBy(streamKey string, items []abstract.ChangeItem, sizeOf func(abstract.ChangeItem) int) bool {
-	rows, ok := f.rowsByRef[streamKey]
-	if !ok {
+	if _, ok := f.rowsByRef[streamKey]; !ok {
 		return false
 	}
-	bytes := f.bytesByRef[streamKey]
+	fits := f.Preview(streamKey)
 	for i := range items {
-		itemBytes := nonNegative(sizeOf(items[i]))
-		if f.maxItemsPerFile > 0 && rows >= f.maxItemsPerFile {
+		if !fits(sizeOf(items[i])) {
 			return false
 		}
-		if f.maxBytesPerFile > 0 && rows > 0 && exceedsLimit(bytes, itemBytes, f.maxBytesPerFile) {
+	}
+	return true
+}
+
+// Preview returns a per-file size check that accumulates accepted rows locally.
+// The real counters are unchanged; an unopened stream starts empty.
+func (f *Splitter) Preview(streamKey string) func(int) bool {
+	rows, bytes := f.rowsByRef[streamKey], f.bytesByRef[streamKey]
+	return func(itemBytes int) bool {
+		itemBytes = nonNegative(itemBytes)
+		if f.maxItemsPerFile > 0 && rows >= f.maxItemsPerFile ||
+			f.maxBytesPerFile > 0 && rows > 0 && exceedsLimit(bytes, itemBytes, f.maxBytesPerFile) {
 			return false
 		}
 		rows++
 		bytes = saturatingAdd(bytes, itemBytes)
+		return true
 	}
-	return true
 }
 
 func (f *Splitter) addItemsBounded(streamKey string, n int, sizeAt func(i int) int) int {
