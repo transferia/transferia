@@ -1,6 +1,9 @@
 package codes
 
-import "github.com/transferia/transferia/pkg/errors/coded"
+import (
+	"github.com/transferia/transferia/library/go/core/xerrors"
+	"github.com/transferia/transferia/pkg/errors/coded"
+)
 
 var (
 
@@ -190,3 +193,18 @@ var (
 	// unspecified
 	Unspecified = coded.Register("unspecified")
 )
+
+// IsMDBClusterNotFound recognizes the MDB error codes historically treated as a
+// missing cluster, including UnknownCluster (which may also mean access denied).
+func IsMDBClusterNotFound(err error) bool {
+	var codedError coded.CodedError
+	if !xerrors.As(err, &codedError) {
+		return false
+	}
+	switch codedError.Code() {
+	case UnknownCluster, MDBNotFound, YcDBAASClusterNotFound:
+		return true
+	default:
+		return false
+	}
+}
