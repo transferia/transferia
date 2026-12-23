@@ -99,6 +99,10 @@ func (s RegisteredSourceStats) ConfirmPosition(position PendingPosition) {
 	s.pending.Confirm(position)
 }
 
+func (s RegisteredSourceStats) RecordDelivery(position PendingPosition) {
+	s.pending.RecordDelivery(position)
+}
+
 // Close unregisters the source's pending reader.
 func (s RegisteredSourceStats) Close() {
 	s.pending.Close()
@@ -108,9 +112,23 @@ func (s RegisteredSourceStats) Close() {
 // BuildRegisteredSourceStats registers a new reader in the worker's meter.
 // The source closes the reader when it stops.
 func (s *SourceStats) BuildRegisteredSourceStats() RegisteredSourceStats {
+	return s.buildRegisteredSourceStats(false)
+}
+
+// BuildRegisteredSourceStatsWithDeliveryTracking tracks delivery and checkpoint
+// separately for sources that observe successful delivery before confirmation.
+func (s *SourceStats) BuildRegisteredSourceStatsWithDeliveryTracking() RegisteredSourceStats {
+	return s.buildRegisteredSourceStats(true)
+}
+
+func (s *SourceStats) buildRegisteredSourceStats(trackDelivery bool) RegisteredSourceStats {
 	var pending *pendingReader
 	if s != nil && s.attempt != nil && s.attempt.pending != nil {
-		pending = s.attempt.pending.NewReader()
+		if trackDelivery {
+			pending = s.attempt.pending.NewReaderWithDeliveryTracking()
+		} else {
+			pending = s.attempt.pending.NewReader()
+		}
 	}
 	return RegisteredSourceStats{SourceStats: s, pending: pending}
 }

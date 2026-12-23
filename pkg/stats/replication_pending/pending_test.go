@@ -2,10 +2,52 @@ package replication_pending
 
 import (
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"github.com/transferia/transferia/library/go/core/metrics/solomon"
 )
+
+func TestPendingDeliveryAndCheckpointAreIndependent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		registry := solomon.NewRegistry(nil)
+		meter := NewPendingMeter(registry)
+		read := func() map[string]float64 {
+			meter.publish()
+			got, err := registry.Gather()
+			require.NoError(t, err)
+			values := make(map[string]float64)
+			for _, metric := range got.List() {
+				values[metric.Name()] = metric.Value().(float64)
+			}
+			return values
+		}
+		const pending = "replication.oldest_pending_age_sec"
+		const delivery = "replication.oldest_undelivered_age_sec"
+		legacy := meter.NewReader()
+		require.NotContains(t, read(), delivery)
+		source := meter.NewReaderWithDeliveryTracking()
+		require.EqualValues(t, -1, read()[delivery], "partial coverage is not healthy delivery")
+		legacy.Close()
+		first, second := ExactKey(1), ExactKey(2)
+		source.StartWaitingForPositionConfirmation(first)
+		time.Sleep(2 * time.Minute)
+		source.StartWaitingForPositionConfirmation(second)
+		time.Sleep(10 * time.Second)
+		require.Equal(t, map[string]float64{pending: 130, delivery: 130}, read())
+		source.RecordDelivery(first)
+		require.Equal(t, map[string]float64{pending: 130, delivery: 10}, read())
+		source.RecordDelivery(second)
+		require.Equal(t, map[string]float64{pending: 130, delivery: 0}, read())
+		source.Confirm(first)
+		require.Equal(t, map[string]float64{pending: 10, delivery: 0}, read())
+		source.Confirm(second)
+		require.Equal(t, map[string]float64{pending: 0, delivery: 0}, read())
+		source.Close()
+		require.Equal(t, map[string]float64{pending: -1, delivery: -1}, read())
+	})
+}
 
 func TestOrderedDecimalCheckpoint(t *testing.T) {
 	registry := solomon.NewRegistry(nil)

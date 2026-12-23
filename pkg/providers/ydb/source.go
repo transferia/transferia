@@ -175,6 +175,10 @@ func (s *Source) ack(buffer []batchWithSize, pushSt time.Time) error {
 	pushed := sequencer.BuildMapTopicPartitionToOffsetsRange(batchesToQueueMessages(buffer))
 	s.logger.Info("Got ACK from sink; commiting read messages to the source", log.Duration("delay", time.Since(pushSt)), log.String("pushed", pushed))
 
+	// All these batches were delivered, even if committing the first one blocks.
+	for _, batch := range buffer {
+		s.metrics.RecordDelivery(stats.ExactKey(batch.pendingID))
+	}
 	for _, batch := range buffer {
 		err := func() error {
 			commitCtx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
@@ -295,7 +299,7 @@ func NewSource(transferID string, cfg *YdbSource, logger log.Logger, sourceStats
 	src := &Source{
 		cfg:          cfg,
 		logger:       logger,
-		metrics:      sourceStats.BuildRegisteredSourceStats(),
+		metrics:      sourceStats.BuildRegisteredSourceStatsWithDeliveryTracking(),
 		once:         sync.Once{},
 		ctx:          clientCtx,
 		cancelFunc:   cancelFunc,
