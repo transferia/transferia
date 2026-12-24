@@ -9,16 +9,15 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cenkalti/backoff/v4"
 	mysql_driver "github.com/go-mysql-org/go-mysql/mysql"
 	mysql_replication "github.com/go-mysql-org/go-mysql/replication"
-	mysql_driver2 "github.com/go-sql-driver/mysql"
 	core_metrics "github.com/transferia/transferia/library/go/core/metrics"
 	"github.com/transferia/transferia/library/go/core/xerrors"
+	"github.com/transferia/transferia/library/go/core/xerrors/multierr"
 	"github.com/transferia/transferia/pkg/abstract"
+	"github.com/transferia/transferia/pkg/abstract/changeitem"
 	"github.com/transferia/transferia/pkg/abstract/coordinator"
 	"github.com/transferia/transferia/pkg/abstract/model"
-	"github.com/transferia/transferia/pkg/format"
 	mysql_unmarshaller_replication "github.com/transferia/transferia/pkg/providers/mysql/unmarshaller/replication"
 	"github.com/transferia/transferia/pkg/stats"
 	"github.com/transferia/transferia/pkg/util"
@@ -32,27 +31,22 @@ func init() {
 
 type binlogHandler struct {
 	decodeValue      UnmarshallerF
-	inflight         []abstract.ChangeItem
+	queue            binlogQueue
+	delivery         binlogDelivery
 	logger           log.Logger
 	metrics          stats.RegisteredSourceStats
-	sink             abstract.AsyncSink
-	inflightSize     uint32
 	bufferLimit      uint32
-	rw               sync.Mutex
 	config           *MysqlSource
 	connectionParams *ConnectionParams
 	tracker          *Tracker
 	hasSystemDDL     bool
-	nextPos          mysql_driver.Position
 	expressions      map[string]string
 	requiredCols     map[string]map[string]bool
 	canal            *Canal
-	isClosed         bool
 }
 
 func (h *binlogHandler) Close() error {
 	h.metrics.Close()
-	h.isClosed = true
 	return h.tracker.Close()
 }
 
@@ -72,7 +66,7 @@ func (h *binlogHandler) OnGTID(gtid mysql_driver.GTIDSet) error {
 
 func (h *binlogHandler) OnPosSynced(pos mysql_driver.Position, set mysql_driver.GTIDSet, force bool) error {
 	h.logger.Debug("OnPosSynced", log.Any("event", set), log.Any("position", pos), log.Any("force", force))
-	h.nextPos = pos
+	h.queue.syncPosition(pos, set)
 	return nil
 }
 
@@ -88,16 +82,6 @@ func (h *binlogHandler) OnDDL(nextPos mysql_driver.Position, queryEvent *mysql_r
 	h.metrics.StartWaitingForPositionConfirmation(
 		stats.OrderedPosition(nil, CalculateLSN(nextPos.Name, uint64(nextPos.Pos))),
 	)
-	for {
-		if h.isClosed {
-			h.logger.Warn("unable to proceed DDL, handler is closed", log.Any("event", queryEvent))
-			return xerrors.New("handler is closed")
-		}
-		if len(h.inflight) == 0 {
-			break
-		}
-		time.Sleep(h.config.ReplicationFlushInterval)
-	}
 	h.logger.Warn("DDL Query", log.Any("query", string(queryEvent.Query)), log.Any("position", nextPos))
 	execTS := time.Now()
 	txSequence := nextPos.Pos
@@ -109,60 +93,39 @@ func (h *binlogHandler) OnDDL(nextPos mysql_driver.Position, queryEvent *mysql_r
 		gtidID = gtid.String()
 		h.logger.Infof("on ddl for TX:%v (%v): %v", gtid.String(), txSequence, string(queryEvent.Query))
 	}
-	ddl := []abstract.ChangeItem{{
-		ID:           txSequence,
-		TxID:         gtidID,
-		CommitTime:   uint64(execTS.UnixNano()),
-		Kind:         abstract.DDLKind,
-		ColumnNames:  []string{"query"},
-		ColumnValues: []interface{}{string(queryEvent.Query)},
-		TableSchema:  abstract.NewTableSchema([]abstract.ColSchema{{}}),
-		Size:         abstract.RawEventSize(uint64(len(queryEvent.Query))),
-	}}
-	h.metrics.ChangeItems.Inc()
-	if err := <-h.sink.AsyncPush(ddl); err != nil {
-		h.metrics.Error.Inc()
-		// Error code under 1000 is global error (usually network errors), above 2000 - client error codes;
-		// Error code [1000, 2000) - these are server error codes, that can be skipped;
-		var mySQLErr *mysql_driver2.MySQLError
-		if xerrors.As(err, &mySQLErr) && mySQLErr.Number >= 1000 && mySQLErr.Number < 2000 {
-			h.metrics.DDLError.Inc()
-			h.logger.Warn("Unable to apply ddl", log.Error(err), log.Any("ddl", string(queryEvent.Query)))
-			return nil
-		}
-		return xerrors.Errorf("sinker push failed: %w", err)
+	ddl := abstract.ChangeItem{
+		ID:               txSequence,
+		LSN:              0,
+		CommitTime:       uint64(execTS.UnixNano()),
+		Counter:          0,
+		Kind:             abstract.DDLKind,
+		Schema:           "",
+		Table:            "",
+		PartID:           "",
+		ColumnNames:      []string{"query"},
+		ColumnValues:     []interface{}{string(queryEvent.Query)},
+		TableSchema:      abstract.NewTableSchema([]abstract.ColSchema{{}}),
+		OldKeys:          abstract.EmptyOldKeys(),
+		Size:             abstract.RawEventSize(uint64(len(queryEvent.Query))),
+		TxID:             gtidID,
+		Query:            "",
+		QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0, SourcePositionV2: nil},
 	}
-	return nil
+	h.metrics.ChangeItems.Inc()
+	return h.delivery.DeliverDDL(ddl)
 }
 
 func (h *binlogHandler) OnXID(nextPos mysql_driver.Position) error {
 	h.logger.Debug("OnXID", log.Any("position", nextPos))
-	h.nextPos = nextPos
 	return nil
 }
 
 func (h *binlogHandler) OnRow(event *RowsEvent) error {
 	h.metrics.StartWaitingForPositionConfirmation(
-		stats.OrderedPosition(nil, CalculateLSN(h.nextPos.Name, uint64(event.Header.LogPos))),
+		stats.OrderedPosition(nil, CalculateLSN(h.canal.SyncedPosition().Name, uint64(event.Header.LogPos))),
 	)
-	throttled := false
-	throtleSt := time.Now()
-	for {
-		if h.isClosed {
-			h.logger.Warn("unable to proceed event, handler is closed", log.Any("event", event))
-			return xerrors.New("handler is closed")
-		}
-		if h.inflightSize < h.bufferLimit {
-			if throttled {
-				h.logger.Infof("throttled for %v", time.Since(throtleSt))
-			}
-			break
-		}
-		if !throttled {
-			h.logger.Infof("too big buffer, throttle read (%v / %v)", format.SizeUInt32(h.inflightSize), format.SizeUInt32(h.config.BufferLimit))
-			throttled = true
-		}
-		time.Sleep(time.Millisecond * 100)
+	if err := h.queue.waitForCapacity(h.canal.Ctx(), h.bufferLimit, h.logger); err != nil {
+		return xerrors.Errorf("failed to buffer binlog event: %w", err)
 	}
 	h.logger.Debugf("input row %v", event.Header)
 	h.metrics.Size.Add(int64(event.Header.EventSize))
@@ -178,7 +141,7 @@ func (h *binlogHandler) OnRow(event *RowsEvent) error {
 	}
 	schEvent := newSchematizedRowsEvent(event, h.expressions, reqCols)
 
-	lsn := CalculateLSN(h.nextPos.Name, uint64(event.Header.LogPos))
+	lsn := CalculateLSN(h.canal.SyncedPosition().Name, uint64(event.Header.LogPos))
 	txSequence := event.Header.Timestamp
 	gtidStr := ""
 	if gtid := h.canal.SyncedGTIDSet(); gtid != nil {
@@ -207,10 +170,7 @@ func (h *binlogHandler) OnRow(event *RowsEvent) error {
 		}
 	}
 	h.logger.Debugf("add commit %v from %v", event.Header.EventType, time.Unix(int64(event.Header.Timestamp), 0))
-	h.rw.Lock()
-	defer h.rw.Unlock()
-	h.inflightSize += event.Header.EventSize
-	h.inflight = append(h.inflight, res...)
+	h.queue.enqueue(res, event.Header.EventSize)
 	return nil
 }
 
@@ -242,8 +202,8 @@ func (h *binlogHandler) getRequiredCols(schema, table string) (map[string]bool, 
 type publisher struct {
 	logger          log.Logger
 	metrics         core_metrics.Registry
-	stopCh          chan bool
-	stopped         bool
+	deliveryCtx     context.Context
+	cancelDelivery  context.CancelFunc
 	once            sync.Once
 	canal           *Canal
 	handler         *binlogHandler
@@ -253,11 +213,25 @@ type publisher struct {
 	gtidReplication bool
 	cp              coordinator.Coordinator
 	objects         *model.DataObjects
-	flusherErr      error
 	storage         *Storage
 }
 
 func (p *publisher) Run(sink abstract.AsyncSink) error {
+	return p.run(&standardDelivery{
+		sink:     sink,
+		queue:    &p.handler.queue,
+		ctx:      p.deliveryCtx,
+		interval: p.config.ReplicationFlushInterval,
+		logger:   p.logger,
+		metrics:  p.handler.metrics,
+	})
+}
+
+func (p *publisher) run(delivery binlogDelivery) error {
+	defer p.Stop()
+	if p.stopped() {
+		return nil
+	}
 	sch, err := loadSchemaWithKeys(context.Background(), p.storage.DB, p.storage.keys, false, p.storage.database)
 	if err != nil {
 		return xerrors.Errorf("failed to load schema: %w", err)
@@ -282,8 +256,33 @@ func (p *publisher) Run(sink abstract.AsyncSink) error {
 			}
 		}
 	}
-	p.handler.sink = sink
+	p.handler.delivery = delivery
+	finished := make(chan flushResult, 1)
+	go func() {
+		finished <- p.flusher()
+		// Interrupt an active reader, but don't turn a read error into
+		// an explicit stop while stream is returning it.
+		if p.canal.Ctx().Err() == nil {
+			p.Stop()
+		}
+	}()
+	streamErr := p.stream()
+	return p.finish(streamErr, finished)
+}
 
+func (p *publisher) finish(streamErr error, finished <-chan flushResult) error {
+	// Also wake an idle flusher if reading the initial checkpoint failed
+	// before Canal.run could cancel its context.
+	p.canal.cancel()
+	deliveryErr := p.handler.delivery.Finish(finished)
+	if deliveryErr != nil {
+		deliveryErr = xerrors.Errorf("flusher error: %w", deliveryErr)
+	}
+	// Either failure can be fatal and must prevent an automatic restart.
+	return multierr.Combine(streamErr, deliveryErr)
+}
+
+func (p *publisher) stream() error {
 	checkpoint := checkpointFor(p.tracker, p.canal.cfg.Flavor, p.gtidReplication)
 	start, err := checkpoint.readStart()
 	if err != nil {
@@ -295,131 +294,29 @@ func (p *publisher) Run(sink abstract.AsyncSink) error {
 			p.logger.Error("fatal canal error", log.Error(mErr))
 			return xerrors.Errorf("fatal canal error (binlog): %w", abstract.NewFatalError(wrapReplicationError(err)))
 		}
-		if !p.gtidReplication && p.stopped {
+		if !p.gtidReplication && p.stopped() && !abstract.IsFatal(err) {
 			p.logger.Info("publisher was stopped, exiting...")
 			return nil
 		}
 		p.logger.Error("canal run failed", log.Error(err))
 		return xerrors.Errorf("failed to run canal: %w", wrapReplicationError(err))
 	}
-	if p.flusherErr != nil {
-		return xerrors.Errorf("flusher error: %w", p.flusherErr)
-	}
 	return nil
+}
+
+func (p *publisher) stopped() bool {
+	return p.deliveryCtx.Err() != nil
 }
 
 func (p *publisher) Stop() {
 	p.once.Do(func() {
-		close(p.stopCh)
+		p.cancelDelivery()
 		if err := p.handler.Close(); err != nil {
 			p.logger.Error("failed to close binlog handler", log.Error(err))
 		}
 		p.canal.Close()
 		p.storage.Close()
-		p.stopped = true
 	})
-}
-
-func (p *publisher) flusher() {
-	// Stop is idempotent. Both the flusher and the replication strategy may call it.
-	defer p.Stop()
-	lastPushedGTID := ""
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-p.stopCh:
-			return
-		case <-ticker.C:
-			if p.handler == nil || p.handler.nextPos.Name == "" {
-				continue
-			}
-			p.handler.rw.Lock()
-			lsn := CalculateLSN(p.handler.nextPos.Name, uint64(p.handler.nextPos.Pos))
-			txSequence := p.handler.nextPos.Pos
-			execTS := time.Now()
-			gtidStr := fmt.Sprintf("%v", txSequence)
-			if !p.gtidReplication {
-				// for none gtid mode we should emit tx-like position id
-				p.logger.Infof("tx done: %v %v", lastPushedGTID, p.gtidReplication)
-				p.handler.inflight = append(p.handler.inflight, abstract.MakeTxDone(txSequence, lsn, execTS, lastPushedGTID, gtidStr))
-				p.handler.metrics.ChangeItems.Inc()
-				lastPushedGTID = gtidStr
-				p.handler.rw.Unlock()
-				continue
-			}
-			gtid := p.handler.canal.SyncedGTIDSet()
-			if gtid == nil {
-				// no synced gtid, nothing to force flush
-				p.handler.rw.Unlock()
-				continue
-			}
-			if gtid.String() != lastPushedGTID && len(p.handler.inflight) == 0 {
-				execTS := time.Now()
-				hash := fnv.New32()
-				_, _ = hash.Write([]byte(gtid.String()))
-				txSequence = hash.Sum32()
-				gtidStr = gtid.String()
-				p.logger.Infof("tx done: %v | %v | %v", gtid.String(), lastPushedGTID, len(p.handler.inflight))
-				p.handler.inflight = append(p.handler.inflight, abstract.MakeTxDone(txSequence, lsn, execTS, lastPushedGTID, gtidStr))
-				p.handler.metrics.ChangeItems.Inc()
-				p.logger.Infof("gtid updated, need to flush")
-				lastPushedGTID = gtidStr
-			}
-			p.handler.rw.Unlock()
-		default:
-		}
-		h := p.handler
-		h.metrics.Master.Set(1)
-		if len(h.inflight) == 0 {
-			time.Sleep(h.config.ReplicationFlushInterval)
-			continue
-		}
-		start := time.Now()
-		h.rw.Lock()
-		infl := h.inflight
-		h.inflight = make([]abstract.ChangeItem, 0)
-		h.inflightSize = 0
-		nPos := h.nextPos
-		gtid := h.canal.SyncedGTIDSet()
-		h.rw.Unlock()
-		h.logger.Infof("push chunk total %v (gtid %v -> %v) next pos: %v", len(infl), infl[0].TxID, infl[len(infl)-1].TxID, h.nextPos.String())
-		if err := backoff.Retry(func() error {
-			if err := <-h.sink.AsyncPush(infl); err != nil {
-				h.logger.Warn("unable to push", log.Error(err))
-				if abstract.IsFatal(err) {
-					return backoff.Permanent(err)
-				}
-				return xerrors.Errorf("push async faile: %w", err)
-			}
-			return nil
-		}, backoff.WithMaxRetries(backoff.NewExponentialBackOff(), 3)); err != nil {
-			p.logger.Error("Unable to sink", log.Error(err))
-			p.flusherErr = err
-			return
-		}
-		h.metrics.PushTime.RecordDuration(time.Since(start))
-		if err := backoff.Retry(func() error {
-			if gtid != nil {
-				if err := h.tracker.StoreGtidset(gtid); err != nil {
-					h.logger.Warn("unable to store gtidset progress", log.Error(err))
-					return xerrors.Errorf("unable to store gtidset: %w", err)
-				}
-			} else {
-				if err := h.tracker.Store(nPos.Name, uint64(nPos.Pos)); err != nil {
-					h.logger.Warn("unable to store progress", log.Error(err))
-					return xerrors.Errorf("unable to store binlog position: %w", err)
-				}
-			}
-
-			return nil
-		}, backoff.WithMaxRetries(backoff.NewExponentialBackOff(), 5)); err != nil {
-			p.logger.Error("Unable to commit offset", log.Error(err))
-			return
-		}
-		h.metrics.ConfirmPosition(stats.OrderedPosition(nil, CalculateLSN(nPos.Name, uint64(nPos.Pos))))
-		lastPushedGTID = infl[len(infl)-1].TxID
-	}
 }
 
 func NewSource(src *MysqlSource, transferID string, objects *model.DataObjects, logger log.Logger, registry core_metrics.Registry, cp coordinator.Coordinator, failOnDecimal bool, sourceStats *stats.SourceStats) (abstract.Source, error) {
@@ -519,26 +416,25 @@ func newSourceWithLocation(
 		decodeValue = mysql_unmarshaller_replication.UnmarshalHomo
 	}
 	handler := &binlogHandler{
-		decodeValue:      decodeValue,
-		inflight:         make([]abstract.ChangeItem, 0),
+		decodeValue: decodeValue,
+		queue: binlogQueue{
+			mu:       sync.Mutex{},
+			items:    nil,
+			size:     0,
+			position: mysql_driver.Position{Name: "", Pos: 0},
+			gtid:     nil,
+		},
+		delivery:         nil,
 		logger:           logger,
 		metrics:          sourceStats.BuildRegisteredSourceStats(),
-		sink:             nil,
-		inflightSize:     0,
 		bufferLimit:      src.BufferLimit,
-		rw:               sync.Mutex{},
 		config:           src,
 		connectionParams: connectionParams,
 		tracker:          tr,
 		hasSystemDDL:     false,
-		nextPos:          mysql_driver.Position{},
 		expressions:      nil,
 		requiredCols:     map[string]map[string]bool{},
 		canal:            canal,
-		isClosed:         false,
-	}
-	if src.BufferLimit > 0 {
-		handler.bufferLimit = src.BufferLimit
 	}
 	rollbacks.Add(func() {
 		if err := handler.Close(); err != nil {
@@ -552,11 +448,14 @@ func newSourceWithLocation(
 	}
 
 	canal.SetEventHandler(handler)
+	// A read failure ends intake, but the last push and its checkpoint
+	// still belong to this attempt until Stop is called.
+	deliveryCtx, cancelDelivery := context.WithCancel(context.WithoutCancel(canal.Ctx()))
 	p := publisher{
 		logger:          logger,
 		metrics:         registry,
-		stopCh:          make(chan bool),
-		stopped:         false,
+		deliveryCtx:     deliveryCtx,
+		cancelDelivery:  cancelDelivery,
 		once:            sync.Once{},
 		canal:           canal,
 		handler:         handler,
@@ -566,10 +465,8 @@ func newSourceWithLocation(
 		gtidReplication: gtidReplication,
 		cp:              cp,
 		objects:         objects,
-		flusherErr:      nil,
 		storage:         storage,
 	}
-	go p.flusher()
 
 	rollbacks.Cancel()
 	return &p, nil

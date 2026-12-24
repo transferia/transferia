@@ -1,15 +1,21 @@
 package mysql
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	mysql_driver "github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/go-mysql-org/go-mysql/replication"
 	"github.com/pingcap/parser"
 	"github.com/stretchr/testify/require"
 	"github.com/transferia/transferia/internal/logger"
 	"github.com/transferia/transferia/pkg/abstract"
+	"github.com/transferia/transferia/pkg/abstract/coordinator"
 )
 
 func TestCreateTableExp(t *testing.T) {
@@ -317,4 +323,123 @@ func TestMixedDropTable(t *testing.T) {
 			require.Equal(t, "DROP TABLE `orders`", changes.queries[0])
 		})
 	}
+}
+
+type binlogAckSink struct {
+	received chan abstract.ChangeItem
+	ack      chan error
+}
+
+var _ abstract.AsyncSink = (*binlogAckSink)(nil)
+
+func (s *binlogAckSink) AsyncPush(items []abstract.ChangeItem) chan error {
+	s.received <- items[0]
+	items[0] = abstract.ChangeItem{}
+	return s.ack
+}
+
+func (s *binlogAckSink) Close() error { return nil }
+
+type binlogPositionRecorder struct {
+	coordinator.Coordinator
+	attempts []int64
+}
+
+func (c *binlogPositionRecorder) SetTransferState(_ string, values map[string]*coordinator.TransferStateData) error {
+	c.attempts = append(c.attempts, values[binlogPosKey].GetMysqlBinlogPosition().Position)
+	if len(c.attempts) == 1 {
+		return errors.New("temporary checkpoint failure")
+	}
+	return nil
+}
+
+func newTestPublisher(t *testing.T) (*publisher, *binlogAckSink, *binlogPositionRecorder) {
+	t.Helper()
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	mock.ExpectClose()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	deliveryCtx, cancelDelivery := context.WithCancel(t.Context())
+	sink := &binlogAckSink{received: make(chan abstract.ChangeItem), ack: make(chan error)}
+	records := &binlogPositionRecorder{}
+	tracker := &Tracker{cp: records}
+	sourceStats, _ := newTestSourceStats()
+	h := &binlogHandler{
+		metrics: sourceStats.BuildRegisteredSourceStats(),
+		config:  &MysqlSource{ReplicationFlushInterval: time.Second},
+		logger:  logger.Log,
+		tracker: tracker,
+	}
+	h.delivery = &standardDelivery{sink: sink, queue: &h.queue, logger: logger.Log, ctx: deliveryCtx, interval: time.Second}
+	h.queue.syncPosition(mysql_driver.Position{Name: "bin.01", Pos: 42}, nil)
+	p := &publisher{
+		handler: h, logger: logger.Log, deliveryCtx: deliveryCtx, cancelDelivery: cancelDelivery,
+		config: h.config, tracker: tracker, storage: &Storage{DB: db},
+		canal: &Canal{ctx: ctx, cancel: cancel, logger: logger.Log, master: new(masterInfo), eventHandler: h},
+	}
+	t.Cleanup(func() {
+		p.Stop()
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+	return p, sink, records
+}
+
+func TestBinlogCheckpointFollowsAcknowledgement(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p, sink, records := newTestPublisher(t)
+		q := &p.handler.queue
+		q.enqueue([]abstract.ChangeItem{{
+			TxID: "first", ColumnNames: []string{"name", "blob", "json"},
+			ColumnValues: []any{"alice", []byte("data"), map[string]any{"items": []any{"one"}}},
+			OldKeys:      abstract.OldKeysType{KeyNames: []string{"id"}, KeyValues: []any{1}},
+		}}, 10)
+		done := make(chan flushResult, 1)
+		go func() { done <- p.flusher() }()
+
+		first := <-sink.received
+		require.True(t, q.empty())
+		q.syncPosition(mysql_driver.Position{Name: "bin.01", Pos: 54}, nil)
+		first.ColumnNames[0] = "changed"
+		first.ColumnValues[0] = "masked"
+		first.ColumnValues[1].([]byte)[0] = 'X'
+		first.ColumnValues[2].(map[string]any)["items"].([]any)[0] = "changed"
+		first.OldKeys.KeyNames[0] = "changed"
+		first.OldKeys.KeyValues[0] = 2
+		sink.ack <- errors.New("temporary")
+		retry := <-sink.received
+		require.Equal(t, "first", retry.TxID)
+		require.Equal(t, []string{"name", "blob", "json"}, retry.ColumnNames)
+		require.Equal(t, []string{"id"}, retry.OldKeys.KeyNames)
+		require.Equal(t, []any{"alice", []byte("data"), map[string]any{"items": []any{"one"}}}, retry.ColumnValues)
+		require.Equal(t, []any{1}, retry.OldKeys.KeyValues)
+		synctest.Wait()
+		require.Empty(t, records.attempts)
+
+		// Stop must release Finish even if the sink has not acknowledged the batch yet.
+		p.Stop()
+		require.NoError(t, p.handler.delivery.Finish(done))
+		sink.ack <- nil
+		require.Equal(t, flushResult{}, <-done)
+		require.Equal(t, []int64{42, 42}, records.attempts)
+	})
+}
+
+func TestBinlogQueuePositionChangesAtSync(t *testing.T) {
+	q := &binlogQueue{}
+	first, err := mysql_driver.ParseGTIDSet(mysql_driver.MySQLFlavor, "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:1")
+	require.NoError(t, err)
+	q.syncPosition(mysql_driver.Position{Name: "bin.01", Pos: 4}, first)
+	require.True(t, q.appendHeartbeat(true, ""))
+	batch, ok := q.take()
+	require.True(t, ok)
+	q.syncPosition(mysql_driver.Position{Name: "bin.02", Pos: 8}, nil)
+	require.Equal(t, first.String(), batch.lastTxID)
+	require.Equal(t, first.String(), batch.gtid.String())
+	require.Equal(t, "bin.01", batch.position.Name)
+	require.True(t, q.appendHeartbeat(false, batch.lastTxID))
+	batch, ok = q.take()
+	require.True(t, ok)
+	require.Equal(t, "8", batch.lastTxID)
+	require.Nil(t, batch.gtid)
 }

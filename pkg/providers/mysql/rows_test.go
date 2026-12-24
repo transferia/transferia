@@ -67,7 +67,7 @@ func TestOnRowRejectsMissingRowImages(t *testing.T) {
 	handler := &binlogHandler{
 		logger:           MockLogger{},
 		metrics:          sourceStats.BuildRegisteredSourceStats(),
-		canal:            &Canal{master: &masterInfo{}},
+		canal:            &Canal{ctx: t.Context(), master: &masterInfo{}},
 		connectionParams: &ConnectionParams{Location: time.UTC},
 		requiredCols:     map[string]map[string]bool{"`db`.`items`": {"id": true}},
 		decodeValue:      decoder.UnmarshalHomo,
@@ -89,15 +89,15 @@ func TestOnRowRejectsMissingRowImages(t *testing.T) {
 	require.ErrorContains(t, err, "no row images")
 	require.ErrorContains(t, err, "binlog_row_image")
 	require.True(t, abstract.IsFatal(err))
-	require.Empty(t, handler.inflight)
-	require.Zero(t, handler.inflightSize)
+	require.Empty(t, handler.queue.items)
+	require.Zero(t, handler.queue.size)
 
 	// The same insert with a full row image can be buffered.
 	event.Header.EventSize = 44
 	event.Data.ColumnBitmap1 = []byte{0xff}
 	event.Data.Rows = [][]any{{int32(42), int32(1)}}
 	require.NoError(t, handler.OnRow(event))
-	require.Len(t, handler.inflight, 1)
-	require.Equal(t, event.Header.EventSize, handler.inflightSize)
-	require.Equal(t, []any{int32(42), int32(1)}, handler.inflight[0].ColumnValues)
+	require.Len(t, handler.queue.items, 1)
+	require.Equal(t, event.Header.EventSize, handler.queue.size)
+	require.Equal(t, []any{int32(42), int32(1)}, handler.queue.items[0].ColumnValues)
 }

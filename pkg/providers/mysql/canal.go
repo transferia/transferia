@@ -393,6 +393,10 @@ func (c *Canal) Execute(cmd string, args ...interface{}) (*mysql_driver.Result, 
 	c.connLock.Lock()
 	defer c.connLock.Unlock()
 
+	if err := c.ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	retryNum := 3
 	for i := 0; i < retryNum; i++ {
 		if c.conn == nil {
@@ -429,7 +433,7 @@ func (c *Canal) SyncedPosition() mysql_driver.Position {
 }
 
 func (c *Canal) SyncedTimestamp() uint32 {
-	return c.master.timestamp
+	return c.master.Timestamp()
 }
 
 func (c *Canal) SyncedGTIDSet() mysql_driver.GTIDSet {
