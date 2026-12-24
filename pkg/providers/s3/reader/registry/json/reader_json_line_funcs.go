@@ -39,19 +39,25 @@ func readSingleJSONObject(reader *bufio.Reader, fileKey string) (string, error) 
 	extractedLine := make([]rune, 0)
 	foundStart := false
 	countCurlyBrackets := 0
+	inString := false
+	escaped := false
 	for _, char := range string(content) {
 		if foundStart && countCurlyBrackets == 0 {
 			break
 		}
 
 		extractedLine = append(extractedLine, char)
-		if char == '{' {
+		switch {
+		case escaped:
+			escaped = false
+		case inString && char == '\\':
+			escaped = true
+		case char == '"':
+			inString = !inString
+		case !inString && char == '{':
 			countCurlyBrackets++
 			foundStart = true
-			continue
-		}
-
-		if char == '}' {
+		case !inString && char == '}':
 			countCurlyBrackets--
 		}
 	}

@@ -1,9 +1,11 @@
 package json
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go/aws"
@@ -19,6 +21,29 @@ import (
 	"github.com/transferia/transferia/pkg/stats"
 	"go.ytsaurus.tech/yt/go/schema"
 )
+
+func TestReadSingleJSONObject(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		first string
+	}{
+		{
+			name:  "closing brace and escapes in string",
+			first: `{"text":"quote \" } and backslash \\","nested":{"items":[{"value":1}]}}`,
+		},
+		{
+			name:  "opening brace in string",
+			first: `{"text":"{"}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reader := bufio.NewReader(strings.NewReader(tc.first + "\n" + `{"next":true}`))
+			got, err := readSingleJSONObject(reader, "test-object")
+			require.NoError(t, err)
+			require.Equal(t, tc.first, got)
+		})
+	}
+}
 
 func TestResolveJSONLineSchema(t *testing.T) {
 	src := s3recipe.PrepareCfg(t, "data3", model.ParsingFormatJSONLine)
