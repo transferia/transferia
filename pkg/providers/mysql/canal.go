@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,7 +36,8 @@ var globalExclude = []*regexp.Regexp{
 // Canal can sync your MySQL data into everywhere, like Elasticsearch, Redis, etc...
 // MySQL must open row format for binlog
 type Canal struct {
-	cfg *Config
+	keys tableKeyPolicy
+	cfg  *Config
 
 	sourceChecksMetrics *sourcecheck.Checks
 
@@ -78,22 +78,34 @@ func newCanal(cfg *Config, sourceChecksMetrics *sourcecheck.Checks, classify tab
 	var rollbacks util.Rollbacks
 	defer rollbacks.Do()
 
-	c := new(Canal)
-	c.cfg = cfg
-	c.sourceChecksMetrics = sourceChecksMetrics
-
-	c.ctx, c.cancel = context.WithCancel(context.Background())
-	rollbacks.Add(c.cancel)
-
-	c.eventHandler = &DummyEventHandler{}
-	c.parser = parser.New()
-	c.tables = make(map[string]*mysql_schema.Table)
-	if c.cfg.DiscardNoMetaRowEvent {
-		c.errorTablesGetTime = make(map[string]time.Time)
+	var errorTablesGetTime map[string]time.Time
+	if cfg.DiscardNoMetaRowEvent {
+		errorTablesGetTime = make(map[string]time.Time)
 	}
-	c.master = new(masterInfo)
-	c.logger = logger.Log
-	c.delay = new(uint32)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	rollbacks.Add(cancel)
+
+	c := &Canal{
+		keys:                standardTableKeys{useFake: false},
+		cfg:                 cfg,
+		sourceChecksMetrics: sourceChecksMetrics,
+		parser:              parser.New(),
+		master:              new(masterInfo),
+		syncer:              nil,
+		logger:              logger.Log,
+		eventHandler:        &DummyEventHandler{},
+		connLock:            sync.Mutex{},
+		conn:                nil,
+		tableLock:           sync.RWMutex{},
+		tables:              make(map[string]*mysql_schema.Table),
+		errorTablesGetTime:  errorTablesGetTime,
+		classify:            classify,
+		tableMatchCache:     make(map[abstract.TableID]tableRoute),
+		delay:               new(uint32),
+		ctx:                 ctx,
+		cancel:              cancel,
+	}
 	rollbacks.Add(c.Close)
 
 	var err error
@@ -105,8 +117,6 @@ func newCanal(cfg *Config, sourceChecksMetrics *sourcecheck.Checks, classify tab
 	if err := c.checkBinlogRowFormat(requireRowFormat); err != nil {
 		return nil, xerrors.Errorf("failed to check bin log row format: %w", err)
 	}
-	c.classify = classify
-	c.tableMatchCache = make(map[abstract.TableID]tableRoute)
 	rollbacks.Cancel()
 	return c, nil
 }
@@ -255,58 +265,8 @@ func (c *Canal) GetTable(db string, table string) (*mysql_schema.Table, error) {
 		}
 	}
 
-	if len(t.PKColumns) == 0 || len(t.PKColumns) > 1 {
-		// load unique and primary keys constraints
-		constraints, constraintCols, err := c.loadTableConstraints(db, table)
-		if err != nil {
-			return nil, xerrors.Errorf("Unable to load constraints for table without primary key %v.%v: %w", db, table, err)
-		}
-		colsIdx := make(map[string]int)
-		for i, c := range t.Columns {
-			colsIdx[c.Name] = i
-		}
-
-		var constraintColumns []string
-		var constraintName string
-		if len(t.PKColumns) == 0 {
-			// use any uniq constraint as primary key
-			c.logger.Info("use any uniq constraint as primary key")
-			for name, cols := range constraints {
-				c.logger.Infof("use %v(%v) constraint as primary key for %v.%v", name, cols, db, table)
-				constraintName = name
-				constraintColumns = cols
-				break
-			}
-		} else {
-			// get order for composite primary key
-			for name, cols := range constraints {
-				if strings.ToLower(name) == "primary" {
-					if len(cols) != len(t.PKColumns) {
-						c.logger.Warnf("length of loaded primary constraint(%v = %v) differs with schema(columns(%v), pkeys(%v) = %v)", cols, len(cols), t.Columns, t.PKColumns, len(t.PKColumns))
-						break
-					}
-					t.PKColumns = make([]int, 0)
-					constraintName = name
-					constraintColumns = cols
-					break
-				}
-			}
-		}
-
-		tableID := abstract.TableID{Namespace: db, Name: table}
-		newWayInferredKeys := keyNamesFromConstraints(constraintCols)[tableID]
-		if slices.Compare(constraintColumns, newWayInferredKeys) != 0 {
-			logger.Log.Info("DEBUG TM-9031 REPLICATION: new inferred key columns differs from current cols",
-				log.String("table", tableID.String()), log.Strings("old_keys", constraintColumns), log.Strings("new_keys", newWayInferredKeys))
-		}
-
-		for _, colName := range constraintColumns {
-			idx, ok := colsIdx[colName]
-			if !ok {
-				return nil, xerrors.Errorf("cannot use unknown column %v as part of primary key, table = %v.%v, constraint name = %v", colName, db, table, constraintName)
-			}
-			t.PKColumns = append(t.PKColumns, idx)
-		}
+	if err := c.resolveTableKey(abstract.TableID{Namespace: db, Name: table}, t); err != nil {
+		return nil, err
 	}
 
 	c.tableLock.Lock()
@@ -325,7 +285,7 @@ func (c *Canal) logTable(table *mysql_schema.Table) {
 	c.logger.Info(fmt.Sprintf("got table schema, tableName: %s", table.String()), log.ByteString("table", marshaledTable))
 }
 
-func (c *Canal) loadTableConstraints(db, table string) (map[string][]string, []constraintColumn, error) {
+func (c *Canal) loadTableConstraints(db, table string) ([]constraintColumn, error) {
 	connConf := mysql_driver2.NewConfig()
 	connConf.Addr = c.cfg.Addr
 	connConf.User = c.cfg.User
@@ -335,12 +295,12 @@ func (c *Canal) loadTableConstraints(db, table string) (map[string][]string, []c
 	if c.cfg.TLSConfig != nil {
 		connConf.TLSConfig = "custom"
 		if err := mysql_driver2.RegisterTLSConfig("custom", c.cfg.TLSConfig); err != nil {
-			return nil, nil, xerrors.Errorf("unable to set tls: %w", err)
+			return nil, xerrors.Errorf("unable to set tls: %w", err)
 		}
 	}
 	connector, err := mysql_driver2.NewConnector(connConf)
 	if err != nil {
-		return nil, nil, xerrors.Errorf("unable to init connector to source storage: %w", err)
+		return nil, xerrors.Errorf("unable to init connector to source storage: %w", err)
 	}
 
 	dbConn := sql.OpenDB(connector)
@@ -349,7 +309,7 @@ func (c *Canal) loadTableConstraints(db, table string) (map[string][]string, []c
 			logger.Log.Errorf("Unable to close storage db connector: %v", err)
 		}
 	}()
-	return LoadTableConstraints(context.Background(), dbConn, abstract.TableID{Namespace: db, Name: table})
+	return loadConstraintColumns(context.Background(), dbConn, abstract.TableID{Namespace: db, Name: table})
 }
 
 // ClearTableCache clear table cache

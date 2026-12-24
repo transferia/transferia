@@ -47,7 +47,7 @@ func (e NotMasterError) Code() coded.Code {
 
 type Storage struct {
 	ConnectionParams        *ConnectionParams
-	useFakePrimaryKey       bool
+	keys                    tableKeyPolicy
 	degreeOfParallelism     int
 	fqtnSchema              map[abstract.TableID]*abstract.TableSchema
 	snapshotConnectionsPool chan *sql.Conn
@@ -463,7 +463,7 @@ func (s *Storage) tableList(ctx context.Context, includeTableFilter abstract.Inc
 		tables[tID] = tInfo
 	}
 
-	schema, err := LoadSchema(ctx, s.DB, s.useFakePrimaryKey, true, s.database)
+	schema, err := loadSchemaWithKeys(ctx, s.DB, s.keys, true, s.database)
 	if err != nil {
 		return nil, xerrors.Errorf("Cannot load schema: %w", err)
 	}
@@ -485,7 +485,7 @@ func (s *Storage) tableList(ctx context.Context, includeTableFilter abstract.Inc
 }
 
 func (s *Storage) LoadSchema() (schema abstract.DBSchema, err error) {
-	return LoadSchema(context.Background(), s.DB, s.useFakePrimaryKey, true, s.database)
+	return loadSchemaWithKeys(context.Background(), s.DB, s.keys, true, s.database)
 }
 
 func readGTID(ctx context.Context, tx Queryable, flavor string) (string, error) {
@@ -563,6 +563,10 @@ func NewStorage(config *MysqlStorageParams, registry core_metrics.Registry) (*St
 
 // newStorage is NewStorage with ctx; host resolution has timeouts of its own
 func newStorage(ctx context.Context, config *MysqlStorageParams, registry core_metrics.Registry) (*Storage, error) {
+	return newStorageWithKeys(ctx, config, registry, standardTableKeys{useFake: config.UseFakePrimaryKey})
+}
+
+func newStorageWithKeys(ctx context.Context, config *MysqlStorageParams, registry core_metrics.Registry, keys tableKeyPolicy) (*Storage, error) {
 	preSteps, err := config.ObjectTransferSettings.DumpSteps(MysqlSchemaPhasePre)
 	if err != nil {
 		return nil, xerrors.Errorf("build MySQL storage pre steps: %w", err)
@@ -581,7 +585,7 @@ func newStorage(ctx context.Context, config *MysqlStorageParams, registry core_m
 	}
 	rollbacks.AddCloser(db, logger.Log, "cannot close database")
 
-	fqtnToSchema, err := LoadSchema(ctx, db, config.UseFakePrimaryKey, true, config.Database)
+	fqtnToSchema, err := loadSchemaWithKeys(ctx, db, keys, true, config.Database)
 	if err != nil {
 		return nil, xerrors.Errorf("Can't load schema: %w", err)
 	}
@@ -589,7 +593,7 @@ func newStorage(ctx context.Context, config *MysqlStorageParams, registry core_m
 	rollbacks.Cancel()
 	storage := &Storage{
 		ConnectionParams:        connectionParams,
-		useFakePrimaryKey:       config.UseFakePrimaryKey,
+		keys:                    keys,
 		degreeOfParallelism:     config.DegreeOfParallelism,
 		consistentSnapshot:      config.ConsistentSnapshot,
 		fqtnSchema:              fqtnToSchema,

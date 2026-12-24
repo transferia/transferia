@@ -258,7 +258,7 @@ type publisher struct {
 }
 
 func (p *publisher) Run(sink abstract.AsyncSink) error {
-	sch, err := LoadSchema(context.Background(), p.storage.DB, p.config.UseFakePrimaryKey, false, p.storage.database)
+	sch, err := loadSchemaWithKeys(context.Background(), p.storage.DB, p.storage.keys, false, p.storage.database)
 	if err != nil {
 		return xerrors.Errorf("failed to load schema: %w", err)
 	}
@@ -507,6 +507,7 @@ func newSourceWithLocation(
 	if err != nil {
 		return nil, xerrors.Errorf("failed to create canal: %w", err)
 	}
+	canal.keys = storage.keys
 	rollbacks.Add(func() { canal.Close() })
 
 	tr, err := NewTracker(src, transferID, cp)

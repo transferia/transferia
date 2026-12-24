@@ -40,7 +40,8 @@ const (
 			table_name,
 			column_name,
 			ordinal_position,
-			constraint_name
+			constraint_name,
+			referenced_table_name is not null
 		from
 			information_schema.key_column_usage
 		where
@@ -66,7 +67,8 @@ const (
                         table_name,
                         column_name,
                         ordinal_position,
-                        constraint_name
+                        constraint_name,
+                        referenced_table_name is not null
                 from
                         information_schema.key_column_usage
                 where
@@ -107,14 +109,19 @@ type queryExecutor interface {
 }
 
 type constraintColumn struct {
-	Col            abstract.ColSchema
-	ConstraintName sql.NullString
-	Position       int
+	Col             abstract.ColSchema
+	ConstraintName  sql.NullString
+	Position        int
+	ReferencesTable bool
 }
 
 func LoadSchema(
 	ctx context.Context, tx queryExecutor, useFakePrimaryKey bool, includeViews bool, database string,
 ) (abstract.DBSchema, error) {
+	return loadSchemaWithKeys(ctx, tx, standardTableKeys{useFake: useFakePrimaryKey}, includeViews, database)
+}
+
+func loadSchemaWithKeys(ctx context.Context, tx queryExecutor, keys tableKeyPolicy, includeViews bool, database string) (abstract.DBSchema, error) {
 	includeViewsSQL := baseTablesAndViews
 	if !includeViews {
 		includeViewsSQL = baseTablesOnly
@@ -153,8 +160,10 @@ func LoadSchema(
 		}
 		tableCols[col.TableID()] = append(tableCols[col.TableID()], col)
 	}
-	pKeys := make(map[abstract.TableID][]string)
-	uKeys := make(map[abstract.TableID][]string)
+	if err := rows.Err(); err != nil {
+		return nil, xerrors.Errorf("unable to read columns: %w", err)
+	}
+	byTable := make(map[abstract.TableID][]constraintColumn)
 	query = fmt.Sprintf(constraintList, "")
 	if database != "" {
 		query = fmt.Sprintf(constraintList, fmt.Sprintf("and table_schema = '%s'", database))
@@ -166,6 +175,7 @@ func LoadSchema(
 		return nil, xerrors.Errorf("%v: %w", msg, err)
 	}
 
+	defer keyRows.Close()
 	var constraintCols []constraintColumn
 	for keyRows.Next() {
 		var constraintCol constraintColumn
@@ -175,28 +185,28 @@ func LoadSchema(
 			&constraintCol.Col.ColumnName,
 			&constraintCol.Position,
 			&constraintCol.ConstraintName,
+			&constraintCol.ReferencesTable,
 		); err != nil {
 			msg := "unable to scan constraint list"
 			logger.Log.Error(msg, log.Error(err))
 			return nil, xerrors.Errorf("%v: %w", msg, err)
 		}
 
-		col := constraintCol.Col
-		if constraintCol.ConstraintName.Valid && constraintCol.ConstraintName.String == "PRIMARY" {
-			pKeys[col.TableID()] = append(pKeys[col.TableID()], col.ColumnName)
-		} else {
-			uKeys[col.TableID()] = append(uKeys[col.TableID()], col.ColumnName)
-		}
+		id := constraintCol.Col.TableID()
+		byTable[id] = append(byTable[id], constraintCol)
 		constraintCols = append(constraintCols, constraintCol)
+	}
+	if err := keyRows.Err(); err != nil {
+		return nil, xerrors.Errorf("unable to read constraints: %w", err)
 	}
 
 	newWayInferredTableKeys := keyNamesFromConstraints(constraintCols)
 	for tID, currSchema := range tableCols {
-		keys := pKeys[tID]
-		if len(keys) == 0 {
-			keys = uKeys[tID]
+		key, err := keys.snapshotKey(tID, byTable[tID])
+		if err != nil {
+			return nil, xerrors.Errorf("cannot select key for %v: %w", tID, err)
 		}
-		uniqueKeys := uniq(keys)
+		uniqueKeys := key.names
 		tableSchema := makeTableSchema(currSchema, uniqueKeys)
 
 		newWayInferredKeys := newWayInferredTableKeys[tID]
@@ -205,7 +215,8 @@ func LoadSchema(
 				log.String("table", tID.String()), log.Strings("old_keys", uniqueKeys), log.Strings("new_keys", newWayInferredKeys))
 		}
 
-		if useFakePrimaryKey && !tableSchema.HasPrimaryKey() {
+		// A concurrent ALTER can leave none of the key names in the loaded columns.
+		if key.allowFake && !tableSchema.HasPrimaryKey() {
 			for i := range tableSchema {
 				tableSchema[i].PrimaryKey = true
 				tableSchema[i].FakeKey = true
@@ -223,14 +234,22 @@ func LoadSchema(
 func LoadTableConstraints(
 	ctx context.Context, tx queryExecutor, table abstract.TableID,
 ) (map[string][]string, []constraintColumn, error) {
-	constraints := make(map[string][]string)
+	columns, err := loadConstraintColumns(ctx, tx, table)
+	if err != nil {
+		return nil, nil, err
+	}
+	return groupConstraints(columns), columns, nil
+}
+
+func loadConstraintColumns(ctx context.Context, tx queryExecutor, table abstract.TableID) ([]constraintColumn, error) {
 	cRows, err := tx.QueryContext(ctx, tableConstraintList, table.Namespace, table.Name)
 	if err != nil {
 		errMsg := fmt.Sprintf("cannot fetch constraints for table %v.%v", table.Namespace, table.Name)
 		logger.Log.Errorf("%v: %v", errMsg, err)
-		return nil, nil, xerrors.Errorf("%v: %w", errMsg, err)
+		return nil, xerrors.Errorf("%v: %w", errMsg, err)
 	}
 
+	defer cRows.Close()
 	var constraintCols []constraintColumn
 	for cRows.Next() {
 		var constraintCol constraintColumn
@@ -240,20 +259,20 @@ func LoadTableConstraints(
 			&constraintCol.Col.ColumnName,
 			&constraintCol.Position,
 			&constraintCol.ConstraintName,
+			&constraintCol.ReferencesTable,
 		); err != nil {
 			errMsg := fmt.Sprintf("unable to scan constraint list for table %v.%v", table.Namespace, table.Name)
 			logger.Log.Errorf("%v: %v", errMsg, err)
-			return nil, nil, xerrors.Errorf("%v: %w", errMsg, err)
+			return nil, xerrors.Errorf("%v: %w", errMsg, err)
 		}
 
-		if constraintCol.ConstraintName.Valid {
-			cName := constraintCol.ConstraintName.String
-			constraints[cName] = append(constraints[cName], constraintCol.Col.ColumnName)
-		}
 		constraintCols = append(constraintCols, constraintCol)
 	}
 
-	return constraints, constraintCols, nil
+	if err := cRows.Err(); err != nil {
+		return nil, xerrors.Errorf("unable to read constraints for %v: %w", table, err)
+	}
+	return constraintCols, nil
 }
 
 func enrichExpressions(
