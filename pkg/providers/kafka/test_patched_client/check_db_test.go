@@ -21,6 +21,11 @@ import (
 
 func init() {
 	_ = os.Setenv("YC", "1") // to not go to vanga
+	if provider_kafka.ContainerNeeded() {
+		if err := provider_kafka.StartKafkaContainer(); err != nil {
+			panic(err)
+		}
+	}
 }
 
 func buildSink(t *testing.T, broker, topicName, topicPrefix string, encoding provider_kafka.Encoding, serializationFormat model.SerializationFormatName) abstract.Sinker {
@@ -44,6 +49,7 @@ func buildSink(t *testing.T, broker, topicName, topicPrefix string, encoding pro
 		logger.Log,
 	)
 	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sink.Close()) })
 	return sink
 }
 

@@ -136,7 +136,7 @@ func TestProviderTargetKeepsHomogeneousHTTPWithExactlyOnceFlag(t *testing.T) {
 		{name: "enabled", exactlyOnce: true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
-			destination, err := chrecipe.Target()
+			destination, err := chrecipe.Target(chrecipe.WithDatabase("default"))
 			require.NoError(t, err)
 			destination.ExactlyOnceSnapshot = scenario.exactlyOnce
 			transfer := &model.Transfer{Src: source, Dst: destination, Type: abstract.TransferTypeSnapshotOnly}

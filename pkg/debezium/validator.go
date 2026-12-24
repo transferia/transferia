@@ -15,6 +15,7 @@ import (
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/pkg/abstract"
 	debezium_parameters "github.com/transferia/transferia/pkg/debezium/parameters"
+	"github.com/transferia/transferia/pkg/util"
 	confluentsrmock "github.com/transferia/transferia/tests/helpers/confluent_schema_registry_mock"
 )
 
@@ -103,7 +104,7 @@ func emitAndValidate(connectorParameters map[string]string, changeItem *abstract
 		docBytes := []byte(in)[5:]
 
 		fmt.Println("EXTRA_VALIDATION_ON_TESTS__DEBEZIUM:schema:", schema)
-		fmt.Println("EXTRA_VALIDATION_ON_TESTS__DEBEZIUM:doc:", string(docBytes))
+		fmt.Println("EXTRA_VALIDATION_ON_TESTS__DEBEZIUM:doc:", util.Sample(string(docBytes), util.DefaultSampleLen))
 
 		var docObj interface{}
 		err := json.Unmarshal(docBytes, &docObj)
