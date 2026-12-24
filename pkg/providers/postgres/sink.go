@@ -495,7 +495,7 @@ func (s *sink) perTransactionPush(input []abstract.ChangeItem) error {
 		for i, r := range batch {
 			if r.LSN > 0 && r.ID > 0 {
 				if savedLSN, ok := s.lsnTrack[r.TableID()]; ok && savedLSN >= r.LSN {
-					s.logger.Info("Found an item with LSN less than the one in destination, skip it as save_tx_boundaries is enabled", log.UInt32("txid", r.ID), log.UInt64("lsn", r.LSN), log.String("table", r.PgName()), log.UInt64("saved_lsn", savedLSN))
+					s.logger.Debug("Found an item with LSN less than the one in destination, skip it as save_tx_boundaries is enabled", log.UInt32("txid", r.ID), log.UInt64("lsn", r.LSN), log.String("table", r.PgName()), log.UInt64("saved_lsn", savedLSN))
 					continue
 				}
 			} else {
