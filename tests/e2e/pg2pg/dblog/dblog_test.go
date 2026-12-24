@@ -154,6 +154,35 @@ func TestDBLog(t *testing.T) {
 	checkAllWatermarks(t, srcConn, false)
 }
 
+func TestDBLogSnapshotOnlyDropsSlot(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+
+	const schema = "dblog_snapshot_only"
+	source, target := Source, Target
+	source.SlotID, source.KeeperSchema = schema, schema
+	source.DBTables = []string{schema + ".events"}
+	source.PreSteps, source.PostSteps = &provider_postgres.PgDumpSteps{}, &provider_postgres.PgDumpSteps{}
+	target.Cleanup = model.Truncate
+	transfer := transferhelpers.MakeTransfer(transferhelpers.GenerateTransferID(t.Name()), &source, &target, abstract.TransferTypeSnapshotOnly)
+	src, dst := setupSnapshotDatabases(t, ctx, &source, &target, schema, `CREATE TABLE dblog_snapshot_only.events (id int PRIMARY KEY)`)
+	t.Cleanup(func() {
+		require.NoError(t, provider_postgres.DropReplicationSlot(&source))
+	})
+	_, err := src.Exec(ctx, "INSERT INTO dblog_snapshot_only.events VALUES (42)")
+	require.NoError(t, err)
+
+	task := &model.TransferOperation{OperationID: "snapshot", TaskType: abstract.TaskType{Task: abstract.Activate{}}}
+	require.NoError(t, tasks.ActivateDelivery(ctx, task, delivery.NewFakeCPErrRepl(), *transfer, testmetrics.EmptyRegistry()))
+
+	var id int
+	require.NoError(t, dst.QueryRow(ctx, "SELECT id FROM dblog_snapshot_only.events").Scan(&id))
+	require.Equal(t, 42, id)
+	var slotExists bool
+	require.NoError(t, src.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_replication_slots WHERE slot_name = $1)", source.SlotID).Scan(&slotExists))
+	require.False(t, slotExists)
+}
+
 func TestDBLogReplicationWithoutSnapshotState(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()

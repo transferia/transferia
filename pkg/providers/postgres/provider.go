@@ -216,13 +216,15 @@ func (p *Provider) Activate(ctx context.Context, task *model.TransferOperation, 
 			return xerrors.Errorf("failed to apply post-steps to transfer schema: %w", err)
 		}
 	}
-	if p.transfer.SnapshotOnly() && shardedDBLog {
-		state, err := postgres_dblog.ReadSnapshotState(p.cp, p.transfer.ID)
-		if err != nil {
-			return xerrors.Errorf("read DBLog snapshot state before dropping the slot: %w", err)
-		}
-		if !state.Completed {
-			return xerrors.New("DBLog snapshot did not complete WAL replay")
+	if p.transfer.SnapshotOnly() && dbLogSnapshot {
+		if shardedDBLog {
+			state, err := postgres_dblog.ReadSnapshotState(p.cp, p.transfer.ID)
+			if err != nil {
+				return xerrors.Errorf("read DBLog snapshot state before dropping the slot: %w", err)
+			}
+			if !state.Completed {
+				return xerrors.New("DBLog snapshot did not complete WAL replay")
+			}
 		}
 		if err := DropReplicationSlot(src, tracker); err != nil {
 			return xerrors.Errorf("drop completed DBLog snapshot slot: %w", err)
