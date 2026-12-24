@@ -22,6 +22,7 @@ import (
 	"github.com/transferia/transferia/pkg/abstract/model"
 	"github.com/transferia/transferia/pkg/errors/codes"
 	"github.com/transferia/transferia/pkg/format"
+	"github.com/transferia/transferia/pkg/middlewares"
 	"github.com/transferia/transferia/pkg/stats"
 	"github.com/transferia/transferia/tests/tcrecipes"
 	"go.ytsaurus.tech/library/go/core/log"
@@ -805,4 +806,60 @@ func TestPushAppliesPartsBeforeGroupingByTable(t *testing.T) {
 	require.NoError(t, db.QueryRow("SELECT COUNT(*), MIN(id) FROM split_batch_test").Scan(&count, &id))
 	require.Equal(t, 1, count)
 	require.Equal(t, 1, id)
+}
+
+func TestSnapshotWriteSession(t *testing.T) {
+	dst, db := recipeTarget(t)
+	dst.PerTransactionPush = true
+	dst.SkipKeyChecks = false
+	transfer := &model.Transfer{Dst: dst}
+	snapshot := snapshotWriteTransfer(transfer, newSinkSession(true))
+	target := snapshot.Dst.(*MysqlDestination)
+	require.NotSame(t, dst, target)
+	require.False(t, target.ReliesOnSystemTablesTransferring())
+	require.True(t, target.SkipKeyChecks)
+	require.False(t, target.prevSkipKeyChecks)
+	require.True(t, dst.PerTransactionPush)
+	require.False(t, dst.SkipKeyChecks)
+
+	var serverZone string
+	require.NoError(t, db.QueryRowContext(t.Context(), "SELECT @@GLOBAL.time_zone").Scan(&serverZone))
+	for _, testCase := range []struct {
+		name     string
+		transfer *model.Transfer
+		config   middlewares.Config
+		forceUTC bool
+	}{
+		{name: "snapshot", transfer: snapshot, forceUTC: true},
+		{name: "original", transfer: transfer},
+		{name: "no data", transfer: snapshot, config: middlewares.Config{NoData: true}},
+		{name: "replication", transfer: snapshot, config: middlewares.Config{ReplicationStage: true}},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			// The server default can itself be UTC.
+			destination := testCase.transfer.Dst.(*MysqlDestination)
+			require.Equal(t, testCase.forceUTC, destination.writeSession(testCase.config).forceUTC)
+			expected := serverZone
+			if testCase.forceUTC {
+				expected = "+00:00"
+			}
+
+			registry := solomon.NewRegistry(solomon.NewRegistryOpts())
+			p := New(logger.Log, registry, nil, testCase.transfer, nil).(*Provider)
+			sink, err := p.Sink(testCase.config)
+			require.NoError(t, err)
+			defer sink.Close()
+
+			// Hold both connections so the pool cannot reuse the first one.
+			for i := 0; i < 2; i++ {
+				conn, err := sink.(*sinker).db.Conn(t.Context())
+				require.NoError(t, err)
+				defer conn.Close()
+
+				var zone string
+				require.NoError(t, conn.QueryRowContext(t.Context(), "SELECT @@SESSION.time_zone").Scan(&zone))
+				require.Equal(t, expected, zone)
+			}
+		})
+	}
 }

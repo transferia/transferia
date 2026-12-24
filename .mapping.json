@@ -1846,6 +1846,7 @@
   "pkg/providers/mysql/schemacopy/parse_test.go":"transfer_manager/go/pkg/providers/mysql/schemacopy/parse_test.go",
   "pkg/providers/mysql/schematized_rows.go":"transfer_manager/go/pkg/providers/mysql/schematized_rows.go",
   "pkg/providers/mysql/sink.go":"transfer_manager/go/pkg/providers/mysql/sink.go",
+  "pkg/providers/mysql/sink_session.go":"transfer_manager/go/pkg/providers/mysql/sink_session.go",
   "pkg/providers/mysql/sink_test.go":"transfer_manager/go/pkg/providers/mysql/sink_test.go",
   "pkg/providers/mysql/snapshot_lifecycle.go":"transfer_manager/go/pkg/providers/mysql/snapshot_lifecycle.go",
   "pkg/providers/mysql/snapshot_rows.go":"transfer_manager/go/pkg/providers/mysql/snapshot_rows.go",

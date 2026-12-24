@@ -878,6 +878,10 @@ group by TABLE_SCHEMA, TABLE_NAME;
 }
 
 func NewSinker(lgr log.Logger, cfg *MysqlDestination, mtrcs core_metrics.Registry) (abstract.Sinker, error) {
+	return newSinker(lgr, cfg, mtrcs, newSinkSession(false))
+}
+
+func newSinker(lgr log.Logger, cfg *MysqlDestination, mtrcs core_metrics.Registry, session sinkSession) (abstract.Sinker, error) {
 	rollbacks := util.Rollbacks{}
 	defer rollbacks.Do()
 
@@ -886,12 +890,7 @@ func NewSinker(lgr log.Logger, cfg *MysqlDestination, mtrcs core_metrics.Registr
 		return nil, xerrors.Errorf("Can't create connection params: %w", err)
 	}
 
-	configAction := func(config *mysql_driver2.Config) error {
-		config.MultiStatements = true
-		config.MaxAllowedPacket = 0
-		return nil
-	}
-	db, err := Connect(connectionParams, configAction)
+	db, err := Connect(connectionParams, session.configure)
 	if err != nil {
 		return nil, xerrors.Errorf("Can't connect to server: %w", err)
 	}

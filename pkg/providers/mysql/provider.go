@@ -193,12 +193,12 @@ func (p *Provider) Source(attemptMetrics *stats.ReplicationAttemptMetrics) (abst
 	return res, nil
 }
 
-func (p *Provider) Sink(middlewares.Config) (abstract.Sinker, error) {
+func (p *Provider) Sink(config middlewares.Config) (abstract.Sinker, error) {
 	dst, ok := p.transfer.Dst.(*MysqlDestination)
 	if !ok {
 		return nil, xerrors.Errorf("unexpected target type: %T", p.transfer.Dst)
 	}
-	return NewSinker(p.logger, dst, p.registry)
+	return newSinker(p.logger, dst, p.registry, dst.writeSession(config))
 }
 
 func (p *Provider) Activate(ctx context.Context, task *model.TransferOperation, tables abstract.TableMap, callbacks providers.ActivateCallbacks) error {

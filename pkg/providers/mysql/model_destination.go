@@ -42,6 +42,7 @@ type MysqlDestination struct {
 	RootCAFiles []string
 
 	// Used for snapshot in runtime only
+	snapshotSession           sinkSession
 	prevSkipKeyChecks         bool   `log:"true"`
 	prevPerTransactionPush    bool   `log:"true"`
 	ConnectionID              string `log:"true"`
