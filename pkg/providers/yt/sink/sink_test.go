@@ -136,6 +136,7 @@ func TestRotate(t *testing.T) {
 		},
 	})
 	cfg.WithDefaults()
+	// Test partitioning by dt without the background rotator deleting the historical partitions.
 	table, err := newSinker(cfg, "some_uniq_transfer_id", logger.Log, metrics.NewRegistry())
 	require.NoError(t, err)
 
@@ -152,29 +153,38 @@ func TestRotate(t *testing.T) {
 			}
 		}
 	}
+
+	dates := []time.Time{
+		time.Date(2012, time.January, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2012, time.January, 2, 0, 0, 0, 0, time.UTC),
+		time.Date(2012, time.January, 3, 0, 0, 0, 0, time.UTC),
+	}
+	wantPartitions := yslices.Map(dates, func(dt time.Time) string {
+		return dt.In(model.RotationTZ).Format(time.DateOnly)
+	})
+	requirePartitions := func(t *testing.T, tableName string) {
+		t.Helper()
+		var partitions []string
+		require.NoError(t, env.YT.ListNode(context.Background(), yt2.SafeChild(dirPath, tableName), &partitions, nil))
+		require.ElementsMatch(t, wantPartitions, partitions)
+	}
 	t.Run("string_dt", func(t *testing.T) {
 		schema_ := abstract.NewTableSchema([]abstract.ColSchema{{DataType: string(yt_schema.TypeInt32), ColumnName: "id", PrimaryKey: true}, {DataType: string(yt_schema.TypeAny), ColumnName: "val"}, {DataType: string(yt_schema.TypeBytes), ColumnName: "dt"}})
 		require.NoError(t, table.Push([]abstract.ChangeItem{
-			rowBuilder(schema_, "string_dt")(1, map[string]interface{}{"a": 123}, "2012-01-01"),
-			rowBuilder(schema_, "string_dt")(2, map[string]interface{}{"a": 124}, "2012-01-02"),
-			rowBuilder(schema_, "string_dt")(2, map[string]interface{}{"a": 124}, "2012-01-03"),
+			rowBuilder(schema_, "string_dt")(1, map[string]interface{}{"a": 123}, dates[0].Format(time.DateOnly)),
+			rowBuilder(schema_, "string_dt")(2, map[string]interface{}{"a": 124}, dates[1].Format(time.DateOnly)),
+			rowBuilder(schema_, "string_dt")(2, map[string]interface{}{"a": 124}, dates[2].Format(time.DateOnly)),
 		}))
-		ytListNodeOptions := &yt.ListNodeOptions{Attributes: []string{"type", "path"}}
-		var childNodes []YtRotationNode
-		require.NoError(t, env.YT.ListNode(context.Background(), yt2.SafeChild(dirPath, "string_dt"), &childNodes, ytListNodeOptions))
-		require.Len(t, childNodes, 3)
+		requirePartitions(t, "string_dt")
 	})
 	t.Run("time_dt", func(t *testing.T) {
 		schema_ := abstract.NewTableSchema([]abstract.ColSchema{{DataType: string(yt_schema.TypeInt32), ColumnName: "id", PrimaryKey: true}, {DataType: string(yt_schema.TypeAny), ColumnName: "val"}, {DataType: string(yt_schema.TypeDatetime), ColumnName: "dt"}})
 		require.NoError(t, table.Push([]abstract.ChangeItem{
-			rowBuilder(schema_, "time_dt")(1, map[string]interface{}{"a": 123}, time.Date(2012, 1, 1, 0, 0, 0, 0, time.UTC)),
-			rowBuilder(schema_, "time_dt")(2, map[string]interface{}{"a": 124}, time.Date(2012, 1, 2, 0, 0, 0, 0, time.UTC)),
-			rowBuilder(schema_, "time_dt")(2, map[string]interface{}{"a": 124}, time.Date(2012, 1, 3, 0, 0, 0, 0, time.UTC)),
+			rowBuilder(schema_, "time_dt")(1, map[string]interface{}{"a": 123}, dates[0]),
+			rowBuilder(schema_, "time_dt")(2, map[string]interface{}{"a": 124}, dates[1]),
+			rowBuilder(schema_, "time_dt")(2, map[string]interface{}{"a": 124}, dates[2]),
 		}))
-		ytListNodeOptions := &yt.ListNodeOptions{Attributes: []string{"type", "path"}}
-		var childNodes []YtRotationNode
-		require.NoError(t, env.YT.ListNode(context.Background(), yt2.SafeChild(dirPath, "time_dt"), &childNodes, ytListNodeOptions))
-		require.Len(t, childNodes, 3)
+		requirePartitions(t, "time_dt")
 	})
 }
 

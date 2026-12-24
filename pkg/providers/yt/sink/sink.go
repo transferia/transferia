@@ -630,6 +630,10 @@ func NewSinker(
 		return nil, xerrors.Errorf("failed to create pure YT sink: %w", provider_yt.WrapYTError(err))
 	}
 
+	if cfg.Rotation() != nil {
+		go result.runRotator()
+	}
+
 	return result, nil
 }
 
@@ -656,10 +660,6 @@ func newSinker(cfg provider_yt.YtDestinationModel, transferID string, lgr log.Lo
 		closed:       false,
 		transferID:   transferID,
 		tmpTablesMap: make(map[string]string),
-	}
-
-	if cfg.Rotation() != nil {
-		go s.runRotator()
 	}
 
 	return &s, nil
