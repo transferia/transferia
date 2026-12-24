@@ -173,7 +173,7 @@ func (c *SchemaRegistryClient) GetSchema(schemaID int) (*Schema, error) {
 
 	resp, err := c.httpRequest(http.MethodGet, fmt.Sprintf(schemaByID, schemaID), nil)
 	if err != nil {
-		return nil, xerrors.Errorf("Can't get schema by id: %w", err)
+		return nil, xerrors.Errorf("schema_registry client: Can't get schema by id: %w", err)
 	}
 
 	var schemaResp = new(schemaResponse)
