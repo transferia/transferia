@@ -34,8 +34,8 @@ import (
 
 var (
 	TransferType = abstract.TransferTypeSnapshotAndIncrement
-	Source       = *pgrecipe.RecipeSource(pgrecipe.WithInitDir("init_source"), pgrecipe.WithDBTables("public.__test"))
-	Target       = *pgrecipe.RecipeTarget(pgrecipe.WithInitDir("init_target"))
+	Source       = *pgrecipe.RecipeSource(pgrecipe.WithInitDir("dump"), pgrecipe.WithDBTables("public.__test"))
+	Target       = *pgrecipe.RecipeTarget()
 	ctx          = context.Background()
 )
 

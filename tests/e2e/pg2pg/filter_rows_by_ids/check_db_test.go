@@ -26,7 +26,7 @@ import (
 )
 
 var (
-	Source = pgrecipe.RecipeSource(pgrecipe.WithInitDir("dump"))
+	Source = pgrecipe.RecipeSource(pgrecipe.WithInitDir("init_source"))
 	Target = pgrecipe.RecipeTarget()
 )
 
@@ -114,7 +114,7 @@ func Replication(t *testing.T) {
 	{
 		require.NoError(t, storage.WaitDestinationEqualRowsCount("public", "testtable", storagecomparison.GetSampleableStorageByModel(t, Target), 2*time.Minute, 3))
 
-		dstConn, err := provider_postgres.MakeConnPoolFromSrc(Source, logger.Log)
+		dstConn, err := provider_postgres.MakeConnPoolFromDst(Target, logger.Log)
 		require.NoError(t, err)
 		defer dstConn.Close()
 
