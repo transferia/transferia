@@ -18,7 +18,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.22.0"
+          go-version-file: go.mod
       - shell: bash
         run: |
           make build
@@ -60,21 +60,30 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.22.0"
+          go-version-file: go.mod
       - shell: bash
         run: |
-          go install gotest.tools/gotestsum@latest
-      - shell: bash
+          go install gotest.tools/gotestsum@v1.13.0
+      - &install-clickhouse
+        name: Install ClickHouse 25.3.14.14
+        shell: bash
         run: |
-          curl https://clickhouse.com/ | sh
-          sudo ./clickhouse install
-      - name: Setup PostgreSQL
-        uses: tj-actions/install-postgresql@v3
-        with:
-          postgresql-version: 16
-      - shell: bash
+          cd "$RUNNER_TEMP"
+          package=clickhouse-common-static-25.3.14.14
+          archive="$package-amd64.tgz"
+          sha512=3b344a8f05816e2b6de7007dd7433334492c29ca9cd6b0c82ad56f9a2ed6dbad
+          sha512+=5067dfb1117d6423f1b0086726fa98846533832dfa5440319a4d7162cc85ca17
+          curl -fsSL --retry 3 "https://packages.clickhouse.com/tgz/lts/$archive" -o "$archive"
+          printf '%s  %s\n' "$sha512" "$archive" | sha512sum -c -
+          tar -xzf "$archive" "$package/usr/bin/clickhouse"
+          "./$package/usr/bin/clickhouse" local --version
+          echo "$RUNNER_TEMP/$package/usr/bin" >> "$GITHUB_PATH"
+      - &check-postgres
+        name: Check PostgreSQL client
+        shell: bash
         run: |
           pg_dump --version
+          psql --version
       - uses: helm/kind-action@v1.15.2
         if: matrix.suite.container
         with:
@@ -169,18 +178,12 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.22.0"
+          go-version-file: go.mod
       - shell: bash
         run: |
-          go install gotest.tools/gotestsum@latest
-      - shell: bash
-        run: |
-          curl https://clickhouse.com/ | sh
-          sudo ./clickhouse install
-      - name: Setup PostgreSQL
-        uses: tj-actions/install-postgresql@v3
-        with:
-          postgresql-version: 16
+          go install gotest.tools/gotestsum@v1.13.0
+      - *install-clickhouse
+      - *check-postgres
       - shell: bash
         run: |
           echo "Running ${{ matrix.suite.group }} suite ${{ matrix.suite.name }}"

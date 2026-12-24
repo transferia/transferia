@@ -31,7 +31,8 @@ SHELL := /bin/bash
 .PHONY: run-tests
 run-tests:
 	@echo "Running $(SUITE_GROUP) suite $(SUITE_NAME)"
-	@export RECIPE_CLICKHOUSE_BIN=clickhouse; \
+	@status=0; \
+	export RECIPE_CLICKHOUSE_BIN=clickhouse; \
 	export USE_TESTCONTAINERS=1; \
 	export YA_TEST_RUNNER=1; \
 	export YT_PROXY=localhost:8180; \
@@ -48,12 +49,13 @@ run-tests:
 	      --rerun-fails \
 	      --format github-actions \
 	      --packages="$$dir" \
-	      -- -timeout=15m; \
+	      -- -timeout=15m || status=$$?; \
 	    echo "::endgroup::"; \
 	  else \
 	    echo "No Go test files found in $$dir, skipping tests."; \
 	  fi \
-	done
+	done; \
+	exit $$status
 
 # Define variables
 HELM_CHART_PATH := ./helm/transfer
