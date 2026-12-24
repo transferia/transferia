@@ -13794,7 +13794,7 @@
                     },
                     "t_iner": {
                         "GoType": "string",
-                        "Val": "192.168.1.5/32"
+                        "Val": "192.168.1.5"
                     },
                     "t_int4range": {
                         "GoType": "string",
@@ -13862,7 +13862,7 @@
                     },
                     "t_iner": {
                         "GoType": "string",
-                        "Val": "0.0.0.0/32"
+                        "Val": "0.0.0.0"
                     },
                     "t_int4range": {
                         "GoType": "string",

@@ -107,6 +107,12 @@ func (c *Unmarshaller) reconstructDecoder() error {
 	var proposedDecoder any = nil
 	if dt, ok := c.connInfo.DataTypeForOID(c.fieldDesc.DataTypeOID); ok {
 		switch dt.OID {
+		case pgtype.InetOID:
+			if c.castData.isHomo {
+				proposedDecoder = pgtype.NewValue(dt.Value)
+			} else {
+				proposedDecoder = new(inetText)
+			}
 		case pgtype.TimestampOID:
 			proposedDecoder = NewTimestamp(c.castData.location)
 		case pgtype.TimestamptzOID:

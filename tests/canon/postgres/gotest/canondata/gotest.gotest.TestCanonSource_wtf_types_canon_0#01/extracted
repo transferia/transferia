@@ -43,7 +43,7 @@
                 },
                 {
                     "type": "string",
-                    "value": "192.168.1.5/32"
+                    "value": "192.168.1.5"
                 },
                 {
                     "type": "string",
@@ -164,7 +164,7 @@
             "type": "changeitem.EventSize",
             "value": {
                 "Read": 386,
-                "Values": 1148
+                "Values": 1145
             }
         },
         "Table": {
@@ -408,7 +408,7 @@
                 },
                 {
                     "type": "string",
-                    "value": "0.0.0.0/32"
+                    "value": "0.0.0.0"
                 },
                 {
                     "type": "string",
@@ -508,7 +508,7 @@
             "type": "changeitem.EventSize",
             "value": {
                 "Read": 81,
-                "Values": 595
+                "Values": 592
             }
         },
         "Table": {
