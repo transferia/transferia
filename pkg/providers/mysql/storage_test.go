@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/require"
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/pkg/abstract"
@@ -57,4 +58,21 @@ func timezoneOffsetAtTime(loc *time.Location, t time.Time) string {
 	offsetHours := offsetSeconds / 3600
 	offsetMinutes := (offsetSeconds % 3600) / 60
 	return fmt.Sprintf("%+03d:%02d", offsetHours, int(math.Abs(float64(offsetMinutes))))
+}
+
+func TestShardTableUnpartitioned(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+
+	table := abstract.TableDescription{Schema: "db", Name: "orders", EtaRow: 8}
+	mock.ExpectQuery(`(?i)\bPARTITION_NAME IS NOT NULL\b`).
+		WithArgs(table.Schema, table.Name).
+		WillReturnRows(sqlmock.NewRows([]string{"PARTITION_NAME", "TABLE_ROWS"}))
+
+	storage := &Storage{DB: db}
+	partitions, err := storage.ShardTable(t.Context(), table)
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+	require.Equal(t, []abstract.TableDescription{table}, partitions)
 }
