@@ -67,6 +67,7 @@ func (w *Worker) run(sink abstract.AsyncSink) error {
 }
 
 func (w *Worker) runPublisher(sink io.Closer, includeTransactionPosition bool, run func(abstract.Source) error) error {
+	defer sink.Close()
 	var lockCh <-chan error
 	for {
 		l, err := w.keeper.Lock(w.src.SlotID)
@@ -74,9 +75,19 @@ func (w *Worker) runPublisher(sink io.Closer, includeTransactionPosition bool, r
 			if abstract.IsFatal(err) {
 				return xerrors.Errorf("failed to acquire consumer keeper lock: %w", err)
 			}
+			if !xerrors.Is(err, ErrConsumerLocked) {
+				if !xerrors.Is(err, context.Canceled) {
+					w.logger.Warn("Keeper lock acquisition failed", log.Error(err))
+				}
+				//nolint:descriptiveerrors // keeperFailure applies retry semantics for the current mode.
+				return w.keeperFailure(err)
+			}
 			w.logger.Warn("Lock is not acquired. Sleep for 2 seconds", log.Error(err))
 			w.metrics.Master.Set(0)
-			time.Sleep(2 * time.Second)
+			select {
+			case <-w.keeper.CloseSign:
+			case <-time.After(lockRenewInterval):
+			}
 			continue
 		}
 
@@ -109,7 +120,6 @@ func (w *Worker) runPublisher(sink io.Closer, includeTransactionPosition bool, r
 	}()
 
 	defer w.metrics.Master.Set(0)
-	defer sink.Close()
 
 	//nolint:descriptiveerrors // waitForPublisher preserves the origin of the error.
 	return w.waitForPublisher(errCh, lockCh)
@@ -150,10 +160,19 @@ func (w *Worker) waitForPublisher(errCh <-chan error, lockCh <-chan error) error
 		default:
 		}
 	}
-	if xerrors.Is(lockErr, ErrConsumerLocked) {
-		return errors.CategorizedErrorf(categories.Source, "consumer keeper lock lost: %w", coded.New(error_codes.PostgresKeeperLockLost, lockErr))
+	//nolint:descriptiveerrors // keeperFailure provides the error context and preserves retry semantics.
+	return w.keeperFailure(lockErr)
+}
+
+func (w *Worker) keeperFailure(err error) error {
+	if xerrors.Is(err, ErrConsumerLocked) {
+		return errors.CategorizedErrorf(categories.Source, "consumer keeper lock lost: %w", coded.New(error_codes.PostgresKeeperLockLost, err))
 	}
-	// Other renewal failures keep the existing retry policy. Some raw
+	// A DBLog snapshot treats nil as successful completion of the table.
+	if err != nil && w.dbLogSnapshot {
+		return xerrors.Errorf("consumer keeper failed: %w", err)
+	}
+	// Other failures keep the existing replication retry policy. Some raw
 	// PostgreSQL errors would otherwise restart the entire dataplane.
 	return nil
 }

@@ -20,7 +20,8 @@ import (
 )
 
 const (
-	lockRenewInterval = 2 * time.Second
+	lockRenewInterval    = 2 * time.Second
+	lockOperationTimeout = 10 * time.Second
 )
 
 var ErrConsumerLocked = xerrors.New("keeper: Consumer already locked")
@@ -48,19 +49,8 @@ type Keeper struct {
 	conn     *pgxpool.Pool
 }
 
-type (
-	sqlOp func(conn *pgxpool.Pool) error
-)
-
 func (k *Keeper) tx(operation txOp) error {
 	return doUnderTransaction(context.TODO(), k.conn, operation, k.logger)
-}
-
-func (k *Keeper) do(operation sqlOp) error {
-	if err := operation(k.conn); err != nil {
-		return err
-	}
-	return nil
 }
 
 func (k *Keeper) Init(sink abstract.AsyncSink) error {
@@ -92,75 +82,69 @@ func (k *Keeper) init() error {
 	})
 }
 
-func (k *Keeper) tryLock(consumer string) error {
-	return k.tx(func(ctx context.Context, conn pgx.Tx) error {
-		row := conn.QueryRow(ctx, fmt.Sprintf(`
-select exists(
-   select *
-   	from "%s"."%s"
-   where consumer = ($1) and (locked_till > (now()-interval'30 second') and locked_by != ($2))
-);`, k.schema, TableConsumerKeeper),
-			consumer,
-			k.instance)
-
-		var exists bool
-		err := row.Scan(&exists)
-		if err != nil {
-			return xerrors.Errorf("unable to scan consumer keeper row: %w", err)
-		}
-
-		if exists {
-			return ErrConsumerLocked
-		}
-
-		if _, err = conn.Exec(ctx, fmt.Sprintf(`
-insert into "%s"."%s" (consumer, locked_till, locked_by) values (($1), now(), ($2))
+func (k *Keeper) tryLock(ctx context.Context, consumer string) error {
+	// PostgreSQL now() is fixed at transaction start. Leave a margin within
+	// the 30-second lease, including any wait for a conflicting row and COMMIT.
+	deadline := time.Now().Add(lockOperationTimeout)
+	lockCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	err := doUnderTransaction(lockCtx, k.conn, func(ctx context.Context, tx pgx.Tx) error {
+		// PostgreSQL checks the condition on the conflicting row after locking it.
+		result, err := tx.Exec(ctx, fmt.Sprintf(`
+insert into "%s"."%s" as keeper (consumer, locked_till, locked_by) values (($1), now(), ($2))
 on conflict (consumer) do update set locked_till = EXCLUDED.locked_till, locked_by = EXCLUDED.locked_by
+where (keeper.locked_till > (now()-interval'30 second') and keeper.locked_by != EXCLUDED.locked_by) is not true
 ;
-`, k.schema, TableConsumerKeeper), consumer, k.instance); err != nil {
+`, k.schema, TableConsumerKeeper), consumer, k.instance)
+		if err != nil {
 			if strings.Contains(err.Error(), "in a read-only transaction") {
 				k.logger.Warn("unable to update consumer keeper table, source in read-only mode. If it is an anomaly please check you cluster", log.Error(err))
-				return nil
 			}
 			return xerrors.Errorf("unable update consumer keeper table: %w", err)
 		}
-
+		if result.RowsAffected() == 0 {
+			return ErrConsumerLocked
+		}
 		return nil
-	})
+	}, k.logger)
+	if ctxErr := lockCtx.Err(); ctxErr != nil {
+		return xerrors.Errorf("consumer keeper lock interrupted: %w", ctxErr)
+	}
+	if err != nil {
+		return xerrors.Errorf("consumer keeper transaction failed: %w", err)
+	}
+	if !time.Now().Before(deadline) {
+		return xerrors.Errorf("consumer keeper lock exceeded its deadline: %w", context.DeadlineExceeded)
+	}
+	return nil
 }
 
-// Lock returns a channel closed when lock renewal stops. A failed renewal
-// sends its error before closing the channel; intentional Stop sends nothing.
+// Lock acquires the lock synchronously and returns a channel closed when lock
+// renewal stops. A failed renewal sends its error before closing the channel;
+// intentional Stop sends nothing.
 func (k *Keeper) Lock(consumer string) (<-chan error, error) {
-	err := k.do(func(conn *pgxpool.Pool) error {
-		rows, err := conn.Query(context.TODO(), fmt.Sprintf(`
-   select locked_by
-   	from "%s"."%s"
-   where consumer = ($1) and (locked_till > now() and locked_by != ($2))`, k.schema, TableConsumerKeeper),
-			consumer,
-			k.instance)
-		if err != nil {
-			return xerrors.Errorf("failed to select consumer keeper locks: %w", err)
+	select {
+	case <-k.CloseSign:
+		return nil, context.Canceled
+	default:
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		select {
+		case <-k.CloseSign:
+			cancel()
+		case <-ctx.Done():
 		}
-		defer rows.Close()
-
-		var host string
-
-		for rows.Next() {
-			err := rows.Scan(&host)
-			if err != nil {
-				return xerrors.Errorf("unable to scan consumer keeper lock row: %w", err)
-			}
-
-			if len(host) > 0 {
-				return fmt.Errorf("consumer taken by %v", host)
-			}
-		}
-
-		return nil
-	})
-	if err != nil {
-		return nil, err
+	}()
+	if err := k.tryLock(ctx, consumer); err != nil {
+		cancel()
+		return nil, xerrors.Errorf("unable to acquire consumer keeper lock: %w", err)
+	}
+	select {
+	case <-k.CloseSign:
+		cancel()
+		return nil, context.Canceled
+	default:
 	}
 
 	k.logger.Info("Initial lock acquired, start polling process")
@@ -169,25 +153,25 @@ func (k *Keeper) Lock(consumer string) (<-chan error, error) {
 	go func() {
 		defer close(lockErrCh)
 		defer k.Stop()
+		defer cancel()
 		for {
+			time.Sleep(lockRenewInterval)
 			select {
 			case <-k.CloseSign:
 				return
 			default:
 			}
 
-			err := k.tryLock(consumer)
+			err := k.tryLock(ctx, consumer)
 			if err != nil {
-				k.logger.Warn("Keeper try lock failed", log.Error(err))
 				select {
 				case <-k.CloseSign:
 				default:
+					k.logger.Warn("Keeper try lock failed", log.Error(err))
 					lockErrCh <- err
 				}
 				return
 			}
-
-			time.Sleep(lockRenewInterval)
 		}
 	}()
 
