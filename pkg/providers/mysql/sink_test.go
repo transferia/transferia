@@ -23,6 +23,7 @@ import (
 	"github.com/transferia/transferia/pkg/errors/codes"
 	"github.com/transferia/transferia/pkg/format"
 	"github.com/transferia/transferia/pkg/middlewares"
+	"github.com/transferia/transferia/pkg/providers/mysql/internal/writeplan"
 	"github.com/transferia/transferia/pkg/stats"
 	"github.com/transferia/transferia/tests/tcrecipes"
 	"go.ytsaurus.tech/library/go/core/log"
@@ -376,6 +377,7 @@ func BenchmarkSinker_represent(b *testing.B) {
 
 func BenchmarkSinker_buildQuery(b *testing.B) {
 	s := sinker{
+		planner: newStandardWritePlanner(false),
 		db:      nil,
 		metrics: stats.NewSinkerStats(solomon.NewRegistry(solomon.NewRegistryOpts())),
 		config: &MysqlDestination{
@@ -775,19 +777,50 @@ func TestPush_UniqueTableRepeatedBatch(t *testing.T) {
 	require.Equal(t, 2*devices, correct)
 }
 
+func TestPerTransactionPushKeepsLastTransactionOpen(t *testing.T) {
+	dst, db := recipeTarget(t)
+	dst.PerTransactionPush = true
+	_, err := db.Exec("CREATE TABLE tx_batch_test (id INT PRIMARY KEY) ENGINE=InnoDB")
+	require.NoError(t, err)
+	defer db.Exec("DROP TABLE tx_batch_test")
+
+	sink, err := NewSinker(logger.Log, dst, solomon.NewRegistry(solomon.NewRegistryOpts()))
+	require.NoError(t, err)
+	defer sink.Close()
+
+	schema := abstract.NewTableSchema([]abstract.ColSchema{{ColumnName: "id", PrimaryKey: true}})
+	insert := func(id uint32) abstract.ChangeItem {
+		return abstract.ChangeItem{
+			ID: id, TxID: fmt.Sprint(id), LSN: uint64(id),
+			Kind: abstract.InsertKind, Table: "tx_batch_test", TableSchema: schema,
+			ColumnNames: []string{"id"}, ColumnValues: []any{id},
+		}
+	}
+
+	// A separate connection sees the merged transactions only after commit.
+	require.NoError(t, sink.Push([]abstract.ChangeItem{insert(1), insert(2), insert(3)}))
+	var ids string
+	const committed = "SELECT GROUP_CONCAT(id ORDER BY id) FROM tx_batch_test"
+	require.NoError(t, db.QueryRow(committed).Scan(&ids))
+	require.Equal(t, "1,2", ids)
+
+	require.NoError(t, sink.Push([]abstract.ChangeItem{insert(4)}))
+	require.NoError(t, db.QueryRow(committed).Scan(&ids))
+	require.Equal(t, "1,2,3", ids)
+}
+
 func TestPushAppliesPartsBeforeGroupingByTable(t *testing.T) {
 	dst, db := recipeTarget(t)
 	dst.IsSchemaMigrationDisabled = true
 	_, err := db.Exec("CREATE TABLE split_batch_test (id INT PRIMARY KEY)")
 	require.NoError(t, err)
 	defer db.Exec("DROP TABLE split_batch_test")
-	sink, err := NewSinker(logger.Log, dst, solomon.NewRegistry(solomon.NewRegistryOpts()))
-	require.NoError(t, err)
-	defer sink.Close()
-	s := sink.(*sinker)
-	s.splitBatch = func(items []abstract.ChangeItem) [][]abstract.ChangeItem {
+	dst.SkipKeyChecks = true
+	dst.PerTransactionPush = true
+	sink := openTestSnapshotSink(t, dst, func(items []abstract.ChangeItem) [][]abstract.ChangeItem {
 		return [][]abstract.ChangeItem{items[:1], items[1:2], items[2:]}
-	}
+	})
+	defer sink.Close()
 	insert := abstract.ChangeItem{
 		Table: "split_batch_test", Kind: abstract.InsertKind,
 		TableSchema: abstract.NewTableSchema([]abstract.ColSchema{{ColumnName: "id", PrimaryKey: true}}),
@@ -795,7 +828,7 @@ func TestPushAppliesPartsBeforeGroupingByTable(t *testing.T) {
 	}
 	second := insert
 	second.ColumnValues = []any{2}
-	err = s.Push([]abstract.ChangeItem{
+	err = sink.Push([]abstract.ChangeItem{
 		insert,
 		{Kind: abstract.DDLKind, ColumnValues: []any{"CREATE TABLE broken("}},
 		second,
@@ -813,7 +846,7 @@ func TestSnapshotWriteSession(t *testing.T) {
 	dst.PerTransactionPush = true
 	dst.SkipKeyChecks = false
 	transfer := &model.Transfer{Dst: dst}
-	snapshot := snapshotWriteTransfer(transfer, newSinkSession(true))
+	snapshot := snapshotWriteTransfer(transfer, newSinkSession(true, nil))
 	target := snapshot.Dst.(*MysqlDestination)
 	require.NotSame(t, dst, target)
 	require.False(t, target.ReliesOnSystemTablesTransferring())
@@ -862,4 +895,139 @@ func TestSnapshotWriteSession(t *testing.T) {
 			}
 		})
 	}
+}
+
+type sequentialTestPlanner struct {
+	planner    standardWritePlanner
+	splitBatch batchSplitter
+}
+
+var _ writeplan.SnapshotPlanner = (*sequentialTestPlanner)(nil)
+
+func newSequentialTestPlanner(skipKeyChecks bool, splitBatch batchSplitter) *sequentialTestPlanner {
+	return &sequentialTestPlanner{
+		planner:    newStandardWritePlanner(skipKeyChecks),
+		splitBatch: splitBatch,
+	}
+}
+
+func (p *sequentialTestPlanner) SplitBatch(items []abstract.ChangeItem) [][]abstract.ChangeItem {
+	return p.splitBatch(items)
+}
+
+func (p *sequentialTestPlanner) Plan(items []abstract.ChangeItem, columns []abstract.ColSchema) (writeplan.Plan, error) {
+	plan, err := p.planner.Plan(items, columns)
+	if err != nil {
+		return plan, err
+	}
+	plan.Sequential = true
+	return plan, nil
+}
+
+func openTestSnapshotSink(t *testing.T, dst *MysqlDestination, splitBatch batchSplitter) *sinker {
+	t.Helper()
+	factory := func(skipKeyChecks bool) writeplan.SnapshotPlanner {
+		require.Equal(t, dst.SkipKeyChecks, skipKeyChecks)
+		return newSequentialTestPlanner(skipKeyChecks, splitBatch)
+	}
+	snapshot := snapshotWriteTransfer(&model.Transfer{Dst: dst}, newSinkSession(false, factory))
+	registry := solomon.NewRegistry(solomon.NewRegistryOpts())
+	provider := New(logger.Log, registry, nil, snapshot, nil).(*Provider)
+	sink, err := provider.Sink(middlewares.Config{})
+	require.NoError(t, err)
+	return sink.(*sinker)
+}
+
+func TestSnapshotPlannerFactory(t *testing.T) {
+	dst, _ := recipeTarget(t)
+	transfer := &model.Transfer{Dst: dst}
+	var created []*sequentialTestPlanner
+	factory := func(skipKeyChecks bool) writeplan.SnapshotPlanner {
+		planner := newSequentialTestPlanner(skipKeyChecks, wholeBatch)
+		created = append(created, planner)
+		return planner
+	}
+	snapshot := snapshotWriteTransfer(transfer, newSinkSession(true, factory))
+	registry := solomon.NewRegistry(solomon.NewRegistryOpts())
+	snapshotProvider := New(logger.Log, registry, nil, snapshot, nil).(*Provider)
+	originalProvider := New(logger.Log, registry, nil, transfer, nil).(*Provider)
+	open := func(provider *Provider, config middlewares.Config) *sinker {
+		t.Helper()
+		sink, err := provider.Sink(config)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, sink.Close()) })
+		return sink.(*sinker)
+	}
+
+	first := open(snapshotProvider, middlewares.Config{})
+	second := open(snapshotProvider, middlewares.Config{})
+	require.Len(t, created, 2)
+	require.Same(t, created[0], first.planner)
+	require.Same(t, created[1], second.planner)
+	require.NotSame(t, first.planner, second.planner)
+
+	for _, sink := range []*sinker{
+		open(originalProvider, middlewares.Config{}),
+		open(snapshotProvider, middlewares.Config{NoData: true}),
+		open(snapshotProvider, middlewares.Config{ReplicationStage: true}),
+	} {
+		require.Equal(t, newStandardWritePlanner(sink.config.SkipKeyChecks), sink.planner)
+	}
+	require.Len(t, created, 2)
+}
+
+func TestSnapshotPlannerFactoryRejectsNilPlanner(t *testing.T) {
+	session := newSinkSession(false, func(bool) writeplan.SnapshotPlanner { return nil })
+	sink, err := newSinker(logger.Log, &MysqlDestination{}, nil, session)
+	require.ErrorContains(t, err, "snapshot planner factory returned nil")
+	require.Nil(t, sink)
+}
+
+func TestSequentialWritePlanRollsBackLargeBatch(t *testing.T) {
+	dst, db := recipeTarget(t)
+	dst.IsSchemaMigrationDisabled = true
+	_, err := db.Exec("CREATE TABLE write_plan_test (id INT PRIMARY KEY, v INT NOT NULL) ENGINE=InnoDB")
+	require.NoError(t, err)
+	defer db.Exec("DROP TABLE write_plan_test")
+	_, err = db.Exec(`CREATE TABLE write_plan_child (
+		pid INT PRIMARY KEY,
+		FOREIGN KEY (pid) REFERENCES write_plan_test(id) ON DELETE RESTRICT
+	) ENGINE=InnoDB`)
+	require.NoError(t, err)
+	defer db.Exec("DROP TABLE write_plan_child")
+	_, err = db.Exec("INSERT INTO write_plan_test VALUES (1, 0)")
+	require.NoError(t, err)
+	_, err = db.Exec("INSERT INTO write_plan_child VALUES (1)")
+	require.NoError(t, err)
+
+	dst.SkipKeyChecks = false
+	sink := openTestSnapshotSink(t, dst, wholeBatch)
+	defer sink.Close()
+	table := abstract.TableID{Namespace: dst.Database, Name: "write_plan_test"}
+	require.False(t, sink.disableParallelWrite(table.Fqtn()))
+
+	schema := abstract.NewTableSchema([]abstract.ColSchema{{ColumnName: "id", PrimaryKey: true}, {ColumnName: "v"}})
+	items := make([]abstract.ChangeItem, 0, 1001)
+	for id := 1; id <= 1000; id++ {
+		items = append(items, abstract.ChangeItem{
+			Kind: abstract.InsertKind, Table: table.Name, TableSchema: schema,
+			ColumnNames: []string{"id", "v"}, ColumnValues: []any{id, id},
+		})
+	}
+	// The DELETE hits the foreign key only if the preceding UPSERT changed v from 0 to 1.
+	items = append(items, abstract.ChangeItem{
+		Kind: abstract.DeleteKind, Table: table.Name, TableSchema: schema,
+		OldKeys: abstract.OldKeysType{KeyNames: []string{"id", "v"}, KeyValues: []any{1, 1}},
+	})
+	err = sink.Push(items)
+	const rowIsReferenced = 1451
+	require.True(t, IsErrorCode(err, rowIsReferenced), "expected MySQL error %d, got: %v", rowIsReferenced, err)
+
+	var count, id, value int
+	require.NoError(t, db.QueryRow("SELECT COUNT(*), MIN(id), MIN(v) FROM write_plan_test").Scan(&count, &id, &value))
+	require.Equal(t, 1, count)
+	require.Equal(t, 1, id)
+	require.Zero(t, value)
+	require.NoError(t, db.QueryRow("SELECT COUNT(*) FROM write_plan_child WHERE pid=1").Scan(&count))
+	require.Equal(t, 1, count)
 }

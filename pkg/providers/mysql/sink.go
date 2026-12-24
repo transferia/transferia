@@ -122,6 +122,7 @@ func wholeBatch(items []abstract.ChangeItem) [][]abstract.ChangeItem {
 
 type sinker struct {
 	splitBatch         batchSplitter
+	planner            tableWritePlanner
 	cache              abstract.DBSchema
 	db                 *sql.DB
 	metrics            *stats.SinkerStats
@@ -878,10 +879,21 @@ group by TABLE_SCHEMA, TABLE_NAME;
 }
 
 func NewSinker(lgr log.Logger, cfg *MysqlDestination, mtrcs core_metrics.Registry) (abstract.Sinker, error) {
-	return newSinker(lgr, cfg, mtrcs, newSinkSession(false))
+	return newSinker(lgr, cfg, mtrcs, newSinkSession(false, nil))
 }
 
 func newSinker(lgr log.Logger, cfg *MysqlDestination, mtrcs core_metrics.Registry, session sinkSession) (abstract.Sinker, error) {
+	var planner tableWritePlanner = newStandardWritePlanner(cfg.SkipKeyChecks)
+	var splitBatch batchSplitter = wholeBatch
+	if session.plannerFactory != nil {
+		snapshotPlanner := session.plannerFactory(cfg.prevSkipKeyChecks)
+		if snapshotPlanner == nil {
+			return nil, xerrors.New("MySQL snapshot planner factory returned nil")
+		}
+		planner = snapshotPlanner
+		splitBatch = snapshotPlanner.SplitBatch
+	}
+
 	rollbacks := util.Rollbacks{}
 	defer rollbacks.Do()
 
@@ -921,7 +933,8 @@ func newSinker(lgr log.Logger, cfg *MysqlDestination, mtrcs core_metrics.Registr
 
 	rollbacks.Cancel()
 	return &sinker{
-		splitBatch:         wholeBatch,
+		splitBatch:         splitBatch,
+		planner:            planner,
 		cache:              make(map[abstract.TableID]*abstract.TableSchema),
 		db:                 db,
 		metrics:            stats.NewSinkerStats(mtrcs),

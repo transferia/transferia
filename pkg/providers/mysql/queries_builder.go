@@ -7,6 +7,7 @@ import (
 
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/pkg/abstract"
+	"github.com/transferia/transferia/pkg/providers/mysql/internal/writeplan"
 	"github.com/transferia/transferia/pkg/providers/mysql/schemacopy"
 )
 
@@ -38,7 +39,7 @@ const (
 )
 
 type queryBuilder interface {
-	TryAddItem(item *abstract.ChangeItem, wantedKind abstract.Kind) bool
+	TryAddItem(item *abstract.ChangeItem) bool
 	BuildQuery() *sinkQuery
 	NeedKeyChecks() keyChecksStatus
 }
@@ -74,11 +75,7 @@ func newInsertQueryBuilder(
 	}
 }
 
-func (b *insertQueryBuilder) TryAddItem(item *abstract.ChangeItem, wantedKind abstract.Kind) bool {
-	if wantedKind != abstract.InsertKind {
-		return false
-	}
-
+func (b *insertQueryBuilder) TryAddItem(item *abstract.ChangeItem) bool {
 	part := buildPartOfQueryInsert(&b.columns, item, &b.columnNameToIndex)
 	partSize := len(part)
 	if b.batchSize != 0 && partSize+b.batchSize > batchSize {
@@ -151,11 +148,7 @@ func newUpdateQueryBuilder(
 	}
 }
 
-func (b *updateQueryBuilder) TryAddItem(item *abstract.ChangeItem, wantedKind abstract.Kind) bool {
-	if wantedKind != abstract.UpdateKind {
-		return false
-	}
-
+func (b *updateQueryBuilder) TryAddItem(item *abstract.ChangeItem) bool {
 	query, notEmpty := buildQueryUpdate(b.tableID, &b.columns, item, &b.columnNameToIndex)
 	if !notEmpty {
 		return true
@@ -184,7 +177,7 @@ func (b *updateQueryBuilder) NeedKeyChecks() keyChecksStatus {
 }
 
 type deleteQueryBuilder struct {
-	skipKeyChecks     bool
+	checks            keyChecksStatus
 	tableID           abstract.TableID
 	columns           []abstract.ColSchema
 	columnNameToIndex map[string]int
@@ -192,13 +185,13 @@ type deleteQueryBuilder struct {
 }
 
 func newDeleteQueryBuilder(
-	skipKeyChecks bool,
+	checks keyChecksStatus,
 	tableID abstract.TableID,
 	columns []abstract.ColSchema,
 	columnNameToIndex map[string]int,
 ) *deleteQueryBuilder {
 	return &deleteQueryBuilder{
-		skipKeyChecks:     skipKeyChecks,
+		checks:            checks,
 		tableID:           tableID,
 		columns:           columns,
 		columnNameToIndex: columnNameToIndex,
@@ -206,11 +199,7 @@ func newDeleteQueryBuilder(
 	}
 }
 
-func (b *deleteQueryBuilder) TryAddItem(item *abstract.ChangeItem, wantedKind abstract.Kind) bool {
-	if wantedKind != abstract.DeleteKind {
-		return false
-	}
-
+func (b *deleteQueryBuilder) TryAddItem(item *abstract.ChangeItem) bool {
 	if len(b.batch) != 0 && len(b.batch)+1 > maxDeleteInBatch {
 		return false
 	}
@@ -234,10 +223,7 @@ func (b *deleteQueryBuilder) BuildQuery() *sinkQuery {
 }
 
 func (b *deleteQueryBuilder) NeedKeyChecks() keyChecksStatus {
-	if b.skipKeyChecks {
-		return keyChecksNoStatus
-	}
-	return keyChecksEnabled
+	return b.checks
 }
 
 type keyChecksHandler struct {
@@ -289,7 +275,7 @@ func (h *keyChecksHandler) applyStatus(status keyChecksStatus) (*sinkQuery, erro
 }
 
 type queriesBuilder struct {
-	sink               *sinker
+	indexes            map[string]tableIndexes
 	table              abstract.TableID
 	columns            []abstract.ColSchema
 	columnNameToIndex  map[string]int
@@ -301,9 +287,9 @@ type queriesBuilder struct {
 	queries        []sinkQuery
 }
 
-func newQueriesBuilder(sink *sinker, table abstract.TableID, columns []abstract.ColSchema) *queriesBuilder {
+func newQueriesBuilder(indexes map[string]tableIndexes, table abstract.TableID, columns []abstract.ColSchema) *queriesBuilder {
 	return &queriesBuilder{
-		sink:               sink,
+		indexes:            indexes,
 		table:              table,
 		columns:            columns,
 		columnNameToIndex:  columnNameToIndex(&columns),
@@ -335,64 +321,52 @@ func (b *queriesBuilder) buildQuery() error {
 	return nil
 }
 
-func (b *queriesBuilder) addItem(builderFactory func() queryBuilder, item *abstract.ChangeItem, wantedKind abstract.Kind) error {
-	if b.currentBuilder == nil {
-		b.currentBuilder = builderFactory()
+func (b *queriesBuilder) builderFor(kind writeplan.Kind) (queryBuilder, error) {
+	switch kind {
+	case writeplan.Upsert:
+		return newInsertQueryBuilder(b.indexes, b.table, b.columns, b.columnNameToIndex, b.columnNamesEscaped, b.conflictUpdate), nil
+	case writeplan.UpdateIgnore:
+		return newUpdateQueryBuilder(b.table, b.columns, b.columnNameToIndex), nil
+	case writeplan.Delete:
+		return newDeleteQueryBuilder(keyChecksNoStatus, b.table, b.columns, b.columnNameToIndex), nil
+	case writeplan.DeleteWithKeyChecks:
+		return newDeleteQueryBuilder(keyChecksEnabled, b.table, b.columns, b.columnNameToIndex), nil
+	case writeplan.DeleteWithoutKeyChecks:
+		return newDeleteQueryBuilder(keyChecksDisabled, b.table, b.columns, b.columnNameToIndex), nil
+	default:
+		return nil, xerrors.Errorf("unsupported MySQL write operation %d", kind)
 	}
-	if added := b.currentBuilder.TryAddItem(item, wantedKind); !added {
-		if err := b.buildQuery(); err != nil {
-			return xerrors.Errorf("Can't build query, builder '%T', wanted kind '%v': %w", b.currentBuilder, wantedKind, err)
-		}
-		b.currentBuilder = builderFactory()
-		if added = b.currentBuilder.TryAddItem(item, wantedKind); !added {
-			return xerrors.Errorf("Can't add first item to builder '%T', wanted kind '%v'", b.currentBuilder, wantedKind)
-		}
-	}
-	return nil
 }
 
-func (b *queriesBuilder) BuildQueries(items []abstract.ChangeItem) ([]sinkQuery, error) {
+func (b *queriesBuilder) BuildQueries(plan writeplan.Plan) ([]sinkQuery, error) {
 	b.keyChecks = newKeyChecksHandler()
 	b.queries = []sinkQuery{}
-
-	createInsertQueryBuilder := func() queryBuilder {
-		return newInsertQueryBuilder(
-			b.sink.indexes, b.table, b.columns, b.columnNameToIndex, b.columnNamesEscaped, b.conflictUpdate,
-		)
-	}
-	createUpdateQueryBuilder := func() queryBuilder {
-		return newUpdateQueryBuilder(b.table, b.columns, b.columnNameToIndex)
-	}
-	createDeleteQueryBuilder := func() queryBuilder {
-		return newDeleteQueryBuilder(b.sink.config.SkipKeyChecks, b.table, b.columns, b.columnNameToIndex)
-	}
-
-	for _, item := range items {
-		switch item.Kind {
-		case abstract.InsertKind, abstract.UpdateKind:
-			pKeyChanged := item.KeysChanged()
-			if len(item.ColumnNames) != len(b.columns) || pKeyChanged {
-				// We have toasted changeItem, it must tracked as pure update instead upsert
-				// TODO - do we really should care in mysql-sink about pg-toast column?
-				//     looks like pg-source should convert insert-to-update in toasted-case
-				if err := b.addItem(createUpdateQueryBuilder, &item, abstract.UpdateKind); err != nil {
-					return nil, xerrors.Errorf("Can't process update item: %w", err)
-				}
-			} else {
-				if err := b.addItem(createInsertQueryBuilder, &item, abstract.InsertKind); err != nil {
-					return nil, xerrors.Errorf("Can't process insert item: %w", err)
-				}
-			}
-		case abstract.DeleteKind:
-			if err := b.addItem(createDeleteQueryBuilder, &item, abstract.DeleteKind); err != nil {
-				return nil, xerrors.Errorf("Can't process delete item: %w", err)
-			}
+	b.currentBuilder = nil
+	// A change of operation also ends a batch when only the FK policy changes.
+	for i, op := range plan.Operations {
+		if i > 0 && plan.Operations[i-1].Kind == op.Kind && b.currentBuilder.TryAddItem(op.Item) {
+			continue
+		}
+		if err := b.buildQuery(); err != nil {
+			return nil, xerrors.Errorf("cannot finish MySQL query: %w", err)
+		}
+		builder, err := b.builderFor(op.Kind)
+		if err != nil {
+			return nil, err
+		}
+		b.currentBuilder = builder
+		if !builder.TryAddItem(op.Item) {
+			return nil, xerrors.Errorf("cannot add first item to MySQL builder %T", builder)
 		}
 	}
 	if err := b.buildQuery(); err != nil {
 		return nil, xerrors.Errorf("Can't process remaining builder: %w", err)
 	}
-
+	if plan.Sequential {
+		for i := range b.queries {
+			b.queries[i].parallel = false
+		}
+	}
 	return b.queries, nil
 }
 
@@ -401,8 +375,12 @@ func (s *sinker) buildQueries(
 	columns []abstract.ColSchema,
 	items []abstract.ChangeItem,
 ) ([]sinkQuery, error) {
-	builder := newQueriesBuilder(s, table, columns)
-	queries, err := builder.BuildQueries(items)
+	plan, err := s.planner.Plan(items, columns)
+	if err != nil {
+		return nil, xerrors.Errorf("cannot plan writes for %s: %w", table.Fqtn(), err)
+	}
+	builder := newQueriesBuilder(s.indexes, table, columns)
+	queries, err := builder.BuildQueries(plan)
 	if err != nil {
 		return nil, xerrors.Errorf("Can't build queries: %w", err)
 	}
@@ -417,12 +395,7 @@ func columnNameToIndex(tableSchema *[]abstract.ColSchema) map[string]int {
 	return rev
 }
 
-// Build condition for DELETE query
-//
-//	changeItem.Kind passed to function input - should be "delete"
-//
-// If there are present primary key - condition includes only primaryKey: "(`pKey0`=pVal0 AND `pKey1`=pVal1, ...)"
-// If there are no primary key - condition includes all keys&values in changeItem: "(`key0`=val0 AND `key1`=val1, ...)"
+// Use every column in the delete predicate selected by the planner.
 func buildPartOfQueryDeleteCondition(tableSchema *[]abstract.ColSchema, changeItem *abstract.ChangeItem, colNameToIndexInTableSchema *map[string]int) string {
 	currentConditions := make([]string, len(changeItem.OldKeys.KeyNames))
 	for i, column := range changeItem.OldKeys.KeyNames {

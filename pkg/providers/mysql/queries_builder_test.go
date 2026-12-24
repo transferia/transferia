@@ -8,11 +8,13 @@ import (
 	"github.com/transferia/transferia/internal/logger"
 	"github.com/transferia/transferia/library/go/core/metrics/solomon"
 	"github.com/transferia/transferia/pkg/abstract"
+	"github.com/transferia/transferia/pkg/providers/mysql/internal/writeplan"
 	"github.com/transferia/transferia/pkg/stats"
 )
 
 func makeStubSinker() sinker {
 	return sinker{
+		planner: newStandardWritePlanner(false),
 		db:      nil,
 		metrics: stats.NewSinkerStats(solomon.NewRegistry(solomon.NewRegistryOpts())),
 		config: &MysqlDestination{
@@ -973,4 +975,41 @@ func TestSetFqtnTriggerComment(t *testing.T) {
 			require.Equal(t, expected, setFqtn(ddl, source, destination, true))
 		})
 	}
+}
+
+func TestWritePlanKeepsOperationBoundaries(t *testing.T) {
+	id := abstract.TableID{Namespace: "db", Name: "items"}
+	columns := []abstract.ColSchema{{ColumnName: "id", PrimaryKey: true}, {ColumnName: "name"}}
+	item := abstract.ChangeItem{
+		Kind: abstract.UpdateKind, ColumnNames: []string{"id", "name"}, ColumnValues: []any{2, "b"},
+		OldKeys: abstract.OldKeysType{KeyNames: []string{"id", "name"}, KeyValues: []any{1, "a"}},
+	}
+
+	// A key move needs only the old primary key. Keep the full before-image on the source event.
+	deletion := item
+	deletion.Kind = abstract.DeleteKind
+	deletion.ColumnNames = nil
+	deletion.ColumnValues = nil
+	deletion.OldKeys = abstract.OldKeysType{KeyNames: []string{"id"}, KeyValues: []any{item.OldKeys.KeyValues[0]}}
+
+	ops := []writeplan.Operation{
+		writeplan.NewOperation(writeplan.DeleteWithKeyChecks, &item),
+		writeplan.NewOperation(writeplan.DeleteWithoutKeyChecks, &deletion),
+		writeplan.NewOperation(writeplan.Upsert, &item),
+		writeplan.NewOperation(writeplan.UpdateIgnore, &item),
+	}
+	queries, err := newQueriesBuilder(nil, id, columns).BuildQueries(writeplan.NewPlan(ops, true))
+	require.NoError(t, err)
+	require.Len(t, queries, 6)
+	require.Equal(t, EnableFKQuery, queries[0].query)
+	require.Equal(t, "DELETE FROM `db`.`items` WHERE (`id`=1 AND `name`='a');", queries[1].query)
+	require.Equal(t, DisableFKQuery, queries[2].query)
+	require.Equal(t, "DELETE FROM `db`.`items` WHERE (`id`=1);", queries[3].query)
+	require.Contains(t, queries[4].query, "INSERT INTO `db`.`items` (`id`,`name`) VALUES\n(2,'b')")
+	require.Equal(t, "UPDATE IGNORE `db`.`items` SET `id` = 2, `name` = 'b' WHERE `id` = 1;", queries[5].query)
+	for _, query := range queries {
+		require.False(t, query.parallel)
+	}
+	require.Equal(t, []string{"id", "name"}, item.OldKeys.KeyNames)
+	require.Equal(t, []any{1, "a"}, item.OldKeys.KeyValues)
 }
