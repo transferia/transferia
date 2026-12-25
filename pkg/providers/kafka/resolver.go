@@ -17,8 +17,9 @@ import (
 )
 
 func ResolveBrokers(s *KafkaConnectionOptions) ([]string, error) {
-	var brokers []string
-	if s.ClusterID != "" {
+	brokers := s.Brokers
+	// ConnMan already resolved the brokers; the transfer may only be authorized for the connection.
+	if s.ClusterID != "" && s.ConnectionID == "" {
 		hosts, err := dbaas.ResolveClusterHosts(context.Background(), dbaas.ProviderTypeKafka, s.ClusterID)
 		if err != nil {
 			return nil, xerrors.Errorf("cannot get hosts for cluster %s: %w", s.ClusterID, err)
@@ -26,8 +27,6 @@ func ResolveBrokers(s *KafkaConnectionOptions) ([]string, error) {
 		brokers = yslices.Map(hosts, func(t dbaas.ClusterHost) string {
 			return t.Name
 		})
-	} else {
-		brokers = s.Brokers
 	}
 	if len(brokers) == 0 {
 		return nil, xerrors.New("unable to connect, no brokers found")

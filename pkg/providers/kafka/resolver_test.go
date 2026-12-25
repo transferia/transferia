@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/pkg/abstract"
+	conn_kafka "github.com/transferia/transferia/pkg/connection/kafka"
 	"github.com/transferia/transferia/pkg/dbaas"
 	"github.com/transferia/transferia/pkg/errors/coded"
 	"github.com/transferia/transferia/pkg/errors/codes"
@@ -220,7 +221,22 @@ func TestResolveBrokers(t *testing.T) {
 		require.Contains(t, err.Error(), "unable to connect, no brokers found")
 	})
 
-	t.Run("should prefer ClusterID over Brokers when both are provided", func(t *testing.T) {
+	t.Run("use brokers from a managed ConnMan connection without requesting MDB hosts", func(t *testing.T) {
+		opts := ResolveConnectionOptions(&KafkaConnectionOptions{ConnectionID: "connection"}, &conn_kafka.Connection{
+			ClusterID: "connman-cluster",
+			Hosts: []*conn_kafka.Host{
+				{Name: "broker-a", Port: 9091},
+				{Name: "broker-b", Port: 9091},
+			},
+		})
+
+		brokers, err := ResolveBrokers(opts)
+
+		require.NoError(t, err)
+		require.Equal(t, []string{"broker-a:9091", "broker-b:9091"}, brokers)
+	})
+
+	t.Run("prefer ClusterID over Brokers for a direct MDB connection", func(t *testing.T) {
 		// Arrange
 		clusterID := "cluster-with-alive-hosts"
 		mockResolver := &MockHostResolver{
