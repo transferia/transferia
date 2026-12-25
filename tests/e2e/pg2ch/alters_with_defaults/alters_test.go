@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/jackc/pgx/v4"
 	"github.com/stretchr/testify/require"
 	"github.com/transferia/transferia/internal/logger"
@@ -53,10 +54,9 @@ func TestAlter(t *testing.T) {
 	Target.ProtocolUnspecified = true
 	transfer := transferhelpers.MakeTransfer(transferhelpers.TransferID, &Source, &Target, TransferType)
 	transfer.DataObjects = &model.DataObjects{IncludeObjects: []string{"public.__test"}}
-	var terminateErr error
-	localWorker := delivery.Activate(t, transfer, func(err error) {
-		terminateErr = err
-	})
+	termination, terminated := context.WithCancelCause(t.Context())
+	defer terminated(nil)
+	localWorker := delivery.Activate(t, transfer, terminated)
 	defer localWorker.Close(t)
 
 	t.Run("ADD COLUMN with defaults", func(t *testing.T) {
@@ -95,11 +95,13 @@ func TestAlter(t *testing.T) {
 			require.NoError(t, err)
 			rows.Close()
 
-			rows, err = tx.Query(context.Background(), "ALTER TABLE __test ADD COLUMN new_val3 TEXT DEFAULT pg_size_pretty(EXTRACT(EPOCH from  now())::bigint)")
+			// COLLATE is valid in PostgreSQL but a syntax error on both ClickHouse 21 and 23.
+			rows, err = tx.Query(context.Background(), `ALTER TABLE __test ADD COLUMN new_val3 TEXT
+				DEFAULT (pg_size_pretty(EXTRACT(EPOCH FROM now())::bigint) COLLATE "C")`)
 			require.NoError(t, err)
 			rows.Close()
 
-			rows, err = tx.Query(context.Background(), "INSERT INTO __test (id, val1, val2, new_val1, new_val2) VALUES (6, 6, 'f', '6', 6)")
+			rows, err = tx.Query(context.Background(), "INSERT INTO __test (id, val1, val2) VALUES (6, 6, 'f')")
 			require.NoError(t, err)
 			rows.Close()
 			return nil
@@ -109,14 +111,15 @@ func TestAlter(t *testing.T) {
 		//------------------------------------------------------------------------------------
 		// wait & compare
 
-		st := time.Now()
-		for time.Since(st) < time.Minute {
-			time.Sleep(time.Second)
-			if terminateErr != nil {
-				break
-			}
+		select {
+		case <-termination.Done():
+			err := context.Cause(termination)
+			require.True(t, abstract.IsFatal(err))
+			var exception *clickhouse.Exception
+			require.ErrorAs(t, err, &exception)
+			require.EqualValues(t, 62, exception.Code)
+		case <-time.After(time.Minute):
+			t.Fatal("replication did not terminate after adding the unsupported default")
 		}
-		require.Error(t, terminateErr)
-		require.True(t, abstract.IsFatal(terminateErr))
 	})
 }
