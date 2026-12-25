@@ -5,18 +5,24 @@ import (
 	"os"
 	"testing"
 
-	testcontainers_go "github.com/testcontainers/testcontainers-go"
 	provider_yt "github.com/transferia/transferia/pkg/providers/yt"
 )
 
 func Main(m *testing.M) {
-	ctx, cancel := context.WithCancel(context.Background())
-	container, _ := RunContainer(ctx, testcontainers_go.WithImage("ytsaurus/local:stable"))
-	proxy, _ := container.ConnectionHost(ctx)
-	_ = os.Setenv("YT_PROXY", proxy)
+	ctx := context.Background()
+	container, err := RunContainer(ctx)
+	if err != nil {
+		panic(err)
+	}
+	defer container.Terminate(ctx)
+
+	proxy, err := container.ConnectionHost(ctx)
+	if err != nil {
+		panic(err)
+	}
+	if err := os.Setenv("YT_PROXY", proxy); err != nil {
+		panic(err)
+	}
 	provider_yt.InitExe()
-	res := m.Run()
-	_ = container.Terminate(ctx)
-	cancel()
-	os.Exit(res)
+	m.Run()
 }

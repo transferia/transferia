@@ -2,15 +2,22 @@ version: "3.8"
 
 services:
   yt-backend:
-    image: ytsaurus/local:stable
+    image: ghcr.io/ytsaurus/local:stable
+    platform: linux/amd64
+    pull_policy: always
     ports:
       - "${API_PORT:-8180}:80"
       - "${RPC_PORT:-8102}:8002"
     command:
+      - "--id"
+      - "transferia"
       - "--fqdn"
       - "localhost"
       - "--proxy-config"
-      - "{address_resolver={enable_ipv4=%true;enable_ipv6=%false;};coordinator={public_fqdn=\"localhost:${API_PORT:-8180}\"}}"
+      - "{address_resolver={enable_ipv4=%true;enable_ipv6=%false;};\
+        coordinator={public_fqdn=\"localhost:${API_PORT:-8180}\"};\
+        signature_components={generation={cypress_key_writer={};generator={};key_rotator={}};\
+        validation={cypress_key_reader={}}}}"
       - "--rpc-proxy-count"
       - "0"
       - "--rpc-proxy-port"
@@ -18,11 +25,20 @@ services:
       - "--node-count"
       - "1"
       - "--wait-tablet-cell-initialization"
+    healthcheck:
+      test: >-
+        test -f /tmp/transferia/started &&
+        yt --proxy localhost:80 list "//sys/public_keys/by_owner/localhost:${API_PORT:-8180}" | grep -q .
+      interval: 3s
+      timeout: 5s
+      retries: 40
     volumes:
       - ./data:/var/lib/yt/local-cypress
 
   yt-frontend:
-    image: ytsaurus/ui:stable
+    image: ghcr.io/ytsaurus/ui:stable
+    platform: linux/amd64
+    pull_policy: always
     ports:
       - "${UI_PORT:-8181}:80"
     environment:

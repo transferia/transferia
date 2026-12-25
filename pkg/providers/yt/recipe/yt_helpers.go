@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	testcontainers_go "github.com/testcontainers/testcontainers-go"
 	"github.com/transferia/transferia/internal/logger"
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/library/go/test/canon"
@@ -33,7 +32,7 @@ func RecipeYtTarget(path string) (provider_yt.YtDestinationModel, func() error, 
 	cancel := func() error { return nil }
 
 	if TestContainerEnabled() {
-		container, err := RunContainer(context.Background(), testcontainers_go.WithImage("ytsaurus/local:stable"))
+		container, err := RunContainer(context.Background())
 		if err != nil {
 			return nil, cancel, xerrors.Errorf("run container: %w", err)
 		}

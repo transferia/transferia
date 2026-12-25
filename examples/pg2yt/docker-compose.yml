@@ -2,7 +2,9 @@ version: '3.8'
 
 services:
   yt-backend:
-    image: ytsaurus/local:stable
+    image: ghcr.io/ytsaurus/local:stable
+    platform: linux/amd64
+    pull_policy: always
     ports:
       - "${API_PORT:-9980}:80"
       - "${RPC_PORT:-9902}:8002"
@@ -22,7 +24,9 @@ services:
       - ./data:/var/lib/yt/local-cypress
 
   yt-frontend:
-    image: ytsaurus/ui:stable
+    image: ghcr.io/ytsaurus/ui:stable
+    platform: linux/amd64
+    pull_policy: always
     ports:
       - "${UI_PORT:-9981}:80"
     environment:

@@ -95,9 +95,7 @@ jobs:
         name: prepare local YT
         run: |
           go build -o binaries/lightexe ./pkg/providers/yt/lightexe/*.go
-          docker compose -f "pkg/providers/yt/recipe/docker-compose.yml" up -d --build
-          export YT_PROXY=localhost:8180
-          export TEST_DEPS_BINARY_PATH=binaries
+          docker compose -f pkg/providers/yt/recipe/docker-compose.yml up --wait --wait-timeout 120 yt-backend
       - shell: bash
         run: |
           make run-tests SUITE_GROUP="${{ matrix.suite.group }}" SUITE_PATH="${{ matrix.suite.path }}" SUITE_NAME="${{ matrix.suite.name }}"

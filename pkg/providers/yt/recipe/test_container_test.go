@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/testcontainers/testcontainers-go"
 	"go.ytsaurus.tech/yt/go/ypath"
 	"go.ytsaurus.tech/yt/go/yt"
 	"go.ytsaurus.tech/yt/go/yt/ythttp"
@@ -18,7 +17,7 @@ func TestLocalYtsaurus(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	container, err := RunContainer(ctx, testcontainers.WithImage("ytsaurus/local:stable"))
+	container, err := RunContainer(ctx)
 	require.NoError(t, err)
 
 	// Clean up the container after the test is complete

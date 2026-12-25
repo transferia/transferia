@@ -4,7 +4,10 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"strconv"
 
+	"github.com/docker/docker/api/types/container"
+	"github.com/docker/go-connections/nat"
 	testcontainers_go "github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 	"github.com/transferia/transferia/library/go/core/xerrors"
@@ -13,7 +16,7 @@ import (
 )
 
 const (
-	defaultImage    = "ghcr.io/ytsaurus/local-nightly:dev-2024-10-16-50e2ea53cfec3c9973e5b065f839e05a73506945"
+	defaultImage    = "ghcr.io/ytsaurus/local:stable"
 	containerPort   = "80/tcp"
 	DefaultUser     = "admin"
 	DefaultPassword = "password"
@@ -90,9 +93,15 @@ func RunContainer(ctx context.Context, opts ...testcontainers_go.ContainerCustom
 	}
 
 	req := testcontainers_go.ContainerRequest{
-		Image:        defaultImage,
-		ExposedPorts: []string{fmt.Sprintf("%d:%s", randomPort, containerPort)},
-		WaitingFor:   wait.ForLog("Local YT started"),
+		Image:         defaultImage,
+		ImagePlatform: "linux/amd64",
+		ExposedPorts:  []string{containerPort},
+		HostConfigModifier: func(config *container.HostConfig) {
+			config.PortBindings = nat.PortMap{
+				containerPort: {{HostPort: strconv.Itoa(randomPort)}},
+			}
+		},
+		WaitingFor: wait.ForLog("Local YT started"),
 		Cmd: []string{
 			"--fqdn",
 			"localhost",
