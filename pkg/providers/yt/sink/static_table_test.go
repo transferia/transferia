@@ -2,13 +2,14 @@ package sink
 
 import (
 	"context"
+	"math"
 	"os"
 	"sort"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/brianvoe/gofakeit/v6"
+	"github.com/brianvoe/gofakeit/v7"
 	"github.com/stretchr/testify/require"
 	"github.com/transferia/transferia/internal/logger"
 	"github.com/transferia/transferia/internal/metrics"
@@ -62,6 +63,11 @@ type bigRow struct {
 func newBigRow() bigRow {
 	var f bigRow
 	_ = gofakeit.Struct(&f)
+	// Keep the full numeric ranges used before gofakeit v7.
+	f.MyInt32 = int32(gofakeit.Uint32())
+	f.MyInt64 = int64(gofakeit.Uint64())
+	f.MyFloat = gofakeit.Float32Range(math.SmallestNonzeroFloat32, math.MaxFloat32)
+	f.MyDouble = gofakeit.Float64Range(math.SmallestNonzeroFloat64, math.MaxFloat64)
 	return f
 }
 

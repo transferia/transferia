@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/brianvoe/gofakeit/v6"
+	"github.com/brianvoe/gofakeit/v7"
 	"github.com/stretchr/testify/require"
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/pkg/abstract"
@@ -28,10 +28,10 @@ func randomValue(col abstract2.Column) (abstract2.Value, error) {
 		v := gofakeit.Int16()
 		return types.NewDefaultInt16Value(&v, col), nil
 	case *types.Int32Type:
-		v := gofakeit.Int32()
+		v := int32(gofakeit.Uint32())
 		return types.NewDefaultInt32Value(&v, col), nil
 	case *types.Int64Type:
-		v := gofakeit.Int64()
+		v := int64(gofakeit.Uint64())
 		return types.NewDefaultInt64Value(&v, col), nil
 	case *types.DateTimeType:
 		v := gofakeit.DateRange(time.Now().Add(-time.Hour*24), time.Now().Add(time.Hour*24))
@@ -88,7 +88,7 @@ func TestNewTableBuilder_YsonSerialization(t *testing.T) {
 		rb := tBuilder.AddRow()
 		keyStr := fmt.Sprintf("key-%v", i)
 		valStr := fmt.Sprintf("val-%v", i)
-		pI := int32(i)
+		pI := int32(i - 5)
 		rb.AddValue(types.NewDefaultStringValue(&keyStr, table.Column(0)))
 		rb.AddValue(types.NewDefaultStringValue(&valStr, table.Column(1)))
 		rb.AddValue(types.NewDefaultInt32Value(&pI, table.Column(2)))
@@ -112,7 +112,7 @@ func TestNewTableBuilder_YsonSerialization(t *testing.T) {
 		row := map[string]interface{}{}
 		keyStr := fmt.Sprintf("key-%v", i)
 		valStr := fmt.Sprintf("val-%v", i)
-		pI := int32(i)
+		pI := int32(i - 5)
 		row["id"] = &keyStr
 		row["vl"] = &valStr
 		row["it"] = &pI
