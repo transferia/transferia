@@ -2,13 +2,18 @@ package parquet
 
 import (
 	_ "embed"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
+	gojson "github.com/goccy/go-json"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/sjson"
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/pkg/abstract"
 	"github.com/transferia/transferia/pkg/abstract/model"
@@ -104,6 +109,10 @@ func TestCanonSource(t *testing.T) {
 			src.PathPattern = "data/" + file.Name()
 			src.WithDefaults()
 
+			save := validator.Canonizator(t)
+			if file.Name() == "fixed_length_byte_array.parquet" {
+				save = validator.CanonizatorWithJSONFormatter(t, formatFixedLengthByteArray)
+			}
 			transfer := transferhelpers.MakeTransfer(
 				transferhelpers.TransferID,
 				src,
@@ -114,7 +123,7 @@ func TestCanonSource(t *testing.T) {
 								model.IsStrictSource(src),
 								validator.InitDone(t),
 								validator.ValuesTypeChecker,
-								validator.Canonizator(t),
+								save,
 								validator.TypesystemChecker(provider_s3.ProviderType, func(colSchema abstract.ColSchema) string {
 									clearType := strings.ReplaceAll(colSchema.OriginalType, "optional", "")
 									re := regexp.MustCompile(`\(.*\)$`) // Matches the last parenthesis and its contents
@@ -131,4 +140,52 @@ func TestCanonSource(t *testing.T) {
 			defer worker.Close(t)
 		})
 	}
+}
+
+// JSON v2 writes a literal U+FFFD for invalid bytes. Encode only the affected
+// column from its original bytes so a real U+FFFD stays distinguishable.
+func formatFixedLengthByteArray(rows []abstract.ChangeItem, rawJSON []byte) ([]byte, error) {
+	for i, row := range rows {
+		j := row.ColumnNameIndex("flba_field")
+		if j < 0 || j >= len(row.ColumnValues) {
+			continue
+		}
+		value, ok := row.ColumnValues[j].(string)
+		if !ok || utf8.ValidString(value) {
+			continue
+		}
+		// go-json uses the JSON v1 escape for each malformed UTF-8 byte.
+		encoded, err := gojson.Marshal(value)
+		if err != nil {
+			return nil, err
+		}
+		path := fmt.Sprintf("%d.ColumnValues.value.%d.value", i, j)
+		rawJSON, err = sjson.SetRawBytes(rawJSON, path, encoded)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return rawJSON, nil
+}
+
+func TestFormatFixedLengthByteArray(t *testing.T) {
+	rows := []abstract.ChangeItem{
+		{ColumnNames: []string{"flba_field"}, ColumnValues: []any{"\x00\x00\x03\xff"}},
+		{ColumnNames: []string{"flba_field"}, ColumnValues: []any{"\x00\x00\x03\uFFFD"}},
+		{ColumnNames: []string{"other", "flba_field"}, ColumnValues: []any{"\uFFFD", "\xff\uFFFD\xfe"}},
+	}
+	var changes []abstract.TypedChangeItem
+	for _, row := range rows {
+		changes = append(changes, abstract.TypedChangeItem(row))
+	}
+	raw, err := json.Marshal(changes)
+	require.NoError(t, err)
+	// Exercise the JSON v2 spelling even when the test runs with JSON v1.
+	input := strings.ReplaceAll(string(raw), `\ufffd`, "\uFFFD")
+	got, err := formatFixedLengthByteArray(rows, []byte(input))
+	require.NoError(t, err)
+	require.Contains(t, string(got), `"value":"\u0000\u0000\u0003\ufffd"`)
+	require.Contains(t, string(got), `"value":"\u0000\u0000\u0003�"`)
+	require.Contains(t, string(got), `"value":"�"`)
+	require.Contains(t, string(got), `"value":"\ufffd�\ufffd"`)
 }

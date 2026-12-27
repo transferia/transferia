@@ -13,6 +13,7 @@ import (
 )
 
 type CanonizatorSink struct {
+	formatJSON            func([]abstract.ChangeItem, []byte) ([]byte, error)
 	rows                  []abstract.ChangeItem
 	t                     *testing.T
 	commited              bool
@@ -57,6 +58,10 @@ func (c *CanonizatorSink) Close() error {
 			}
 			rawJSON, err := json.MarshalIndent(typedChanges, "", "    ")
 			require.NoError(t, err)
+			if c.formatJSON != nil {
+				rawJSON, err = c.formatJSON(c.rows, rawJSON)
+				require.NoError(t, err)
+			}
 			fmt.Println(string(rawJSON))
 			canon.SaveJSON(t, string(rawJSON))
 		}
@@ -79,6 +84,17 @@ func (c *CanonizatorSink) Push(items []abstract.ChangeItem) error {
 func (c *CanonizatorSink) Commit(_ context.Context) error {
 	c.commited = true
 	return nil
+}
+
+// CanonizatorWithJSONFormatter lets a fixture preserve its JSON spelling using the original rows.
+func CanonizatorWithJSONFormatter(t *testing.T, format func([]abstract.ChangeItem, []byte) ([]byte, error)) func() abstract.Sinker {
+	return func() abstract.Sinker {
+		return &CanonizatorSink{
+			t:                     t,
+			formatJSON:            format,
+			changeItemMiddlewares: []func([]abstract.ChangeItem) []abstract.ChangeItem{RemoveVariableFieldsRowMiddleware},
+		}
+	}
 }
 
 func Canonizator(
