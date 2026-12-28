@@ -12,21 +12,16 @@ import (
 type Position struct {
 	Offset uint64
 	Index  int
-}
-
-// Checkpoint contains the saved queue position and, for PostgreSQL, the
-// transaction position if the writer already supports it.
-type Checkpoint struct {
-	Legacy *Position
-	V2     *Position
+	// Older PostgreSQL checkpoints may still contain only a WAL position.
+	Transaction bool
 }
 
 // OffsetStore provides the last persisted checkpoint from sink's storage.
 // The table is supplied lazily from the first ChangeItem in the stream. One
 // OffsetDedup instance serves exactly one table in one partition.
-// Both positions are nil on a fresh start.
+// Returns nil on a fresh start.
 type OffsetStore interface {
-	LoadCheckpoint(ctx context.Context, partition abstract.Partition, tableID abstract.TableID) (Checkpoint, error)
+	LoadLastPosition(ctx context.Context, partition abstract.Partition, tableID abstract.TableID) (*Position, error)
 }
 
 // OffsetStoreBuilder is an optional capability of QueueToS3Sink

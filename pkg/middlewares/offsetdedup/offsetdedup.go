@@ -88,7 +88,6 @@ type OffsetDedup struct {
 	tableID                   *abstract.TableID
 	skipThrough               *Position
 	transactionOffsets        bool
-	compareLegacy             bool
 	pendingSkippedOffsets     []uint64
 	offsetsAwaitingNextOffset []uint64
 	closed                    bool
@@ -122,7 +121,6 @@ func NewOffsetDedup(
 		tableID:                   nil,
 		skipThrough:               nil,
 		transactionOffsets:        false,
-		compareLegacy:             false,
 		pendingSkippedOffsets:     nil,
 		offsetsAwaitingNextOffset: nil,
 		closed:                    false,
@@ -287,17 +285,12 @@ func (o *OffsetDedup) lazyInitializeStream(
 
 	tableID := first.TableID()
 	if o.tableID == nil {
-		checkpoint, err := o.positionStore.LoadCheckpoint(o.streamCtx, o.partition, tableID)
+		position, err := o.positionStore.LoadLastPosition(o.streamCtx, o.partition, tableID)
 		if err != nil {
 			return xerrors.Errorf("load last position for table %s: %w", tableID.Fqtn(), err)
 		}
 		o.transactionOffsets = first.QueueMessageMeta.SourcePositionV2 != nil
-		if o.transactionOffsets && checkpoint.V2 != nil {
-			o.skipThrough = checkpoint.V2
-		} else {
-			o.skipThrough = checkpoint.Legacy
-			o.compareLegacy = o.transactionOffsets && checkpoint.Legacy != nil
-		}
+		o.skipThrough = position
 		o.logger.Info("offset dedup loaded last position", log.Any("last_position", o.skipThrough), log.String("table", tableID.Fqtn()))
 		o.tableID = &tableID
 	} else if *o.tableID != tableID {
@@ -312,12 +305,12 @@ func (o *OffsetDedup) skipCommittedItems(items []abstract.ChangeItem) pushAction
 	boundaryIndex := -1
 	for i := range items {
 		itemPosition := positionOf(items[i])
-		if o.compareLegacy {
+		if o.transactionOffsets && !o.skipThrough.Transaction {
 			legacy := items[i].QueueMessageMeta.SourcePositionV2
 			if legacy == nil {
 				return newPushAction(nil, abstract.NewQueueSourceAsyncPushResult(nil, xerrors.New("missing legacy position during replay")))
 			}
-			itemPosition = Position(*legacy)
+			itemPosition = Position{Offset: legacy.Offset, Index: legacy.Index, Transaction: false}
 		}
 		if itemPosition.Offset > o.skipThrough.Offset || (itemPosition.Offset == o.skipThrough.Offset && itemPosition.Index > o.skipThrough.Index) {
 			boundaryIndex = i

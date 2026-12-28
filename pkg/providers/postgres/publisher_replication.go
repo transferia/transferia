@@ -577,14 +577,18 @@ func (p *replication) parseWal2JsonChanges(xld *pglogrepl.XLogData) ([]abstract.
 				continue
 			}
 		}
-		if err := p.changeProcessor.fixupChange(&changeItem, item.ColumnTypeOIDs, item.OldKeys.KeyTypeOids, i, xld.WALStart); err != nil {
+		lsn, counter := xld.WALStart, i
+		if p.wal2jsonParser.includeTransactionPosition {
+			if item.LSN == 0 {
+				return nil, xerrors.Errorf("missing PostgreSQL transaction position for %s at WAL LSN %d", tableID.Fqtn(), xld.WALStart)
+			}
+			// Only needed when resuming a transfer that never wrote a transaction checkpoint.
+			changeItem.QueueMessageMeta.SourcePositionV2 = &changeitem.QueuePosition{Offset: uint64(lsn), Index: counter}
+			lsn, counter = pglogrepl.LSN(item.LSN), item.Counter
+		}
+		if err := p.changeProcessor.fixupChange(&changeItem, item.ColumnTypeOIDs, item.OldKeys.KeyTypeOids, counter, lsn); err != nil {
 			//nolint:descriptiveerrors
 			return nil, err
-		}
-		if p.wal2jsonParser.includeTransactionPosition {
-			if err := promoteTransactionPosition(&changeItem); err != nil {
-				return nil, xerrors.Errorf("promote position for %s: %w", tableID.Fqtn(), err)
-			}
 		}
 		p.metrics.StartWaitingForPositionConfirmation(stats.OrderedPosition(nil, changeItem.LSN))
 
@@ -599,17 +603,6 @@ func (p *replication) parseWal2JsonChanges(xld *pglogrepl.XLogData) ([]abstract.
 
 	p.metrics.DecodeTime.RecordDuration(time.Since(st))
 	return changes, nil
-}
-
-// Promote the position before the receiver registers the event with the sequencer.
-func promoteTransactionPosition(item *abstract.ChangeItem) error {
-	position := item.QueueMessageMeta.SourcePositionV2
-	if position == nil {
-		return xerrors.Errorf("missing PostgreSQL transaction position at WAL LSN %d", item.LSN)
-	}
-	item.QueueMessageMeta.SourcePositionV2 = &changeitem.QueuePosition{Offset: item.LSN, Index: item.Counter}
-	item.LSN, item.Counter = position.Offset, position.Index
-	return nil
 }
 
 func newReplicationPublisher(

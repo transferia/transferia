@@ -290,9 +290,7 @@ func TestWal2JsonTransactionPositionsAcrossChunks(t *testing.T) {
 				items, err := parser.Parse([]byte(chunk))
 				require.NoError(t, err)
 				for _, item := range items {
-					position := item.toChangeItem().QueueMessageMeta.SourcePositionV2
-					require.NotNil(t, position)
-					positions = append(positions, *position)
+					positions = append(positions, changeitem.QueuePosition{Offset: item.LSN, Index: item.Counter})
 				}
 			}
 			require.Equal(t, want, positions)

@@ -9,8 +9,9 @@ import (
 
 func positionOf(item abstract.ChangeItem) Position {
 	return Position{
-		Offset: item.QueueMessageMeta.Offset,
-		Index:  item.QueueMessageMeta.Index,
+		Offset:      item.QueueMessageMeta.Offset,
+		Index:       item.QueueMessageMeta.Index,
+		Transaction: item.QueueMessageMeta.SourcePositionV2 != nil,
 	}
 }
 

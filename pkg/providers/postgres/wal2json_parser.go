@@ -10,7 +10,6 @@ import (
 	"github.com/transferia/transferia/internal/logger"
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/pkg/abstract"
-	"github.com/transferia/transferia/pkg/abstract/changeitem"
 	"github.com/transferia/transferia/pkg/util"
 	"github.com/transferia/transferia/pkg/util/jsonx"
 	"go.ytsaurus.tech/library/go/core/log"
@@ -222,7 +221,7 @@ func (p *Wal2JsonParser) parseLoop() {
 					item.CommitTime = timestamp
 					// Standalone logical messages have no nextlsn.
 					if transactionEndLSN != 0 {
-						item.sourcePositionV2 = &changeitem.QueuePosition{Offset: uint64(transactionEndLSN), Index: eventIndex}
+						item.LSN, item.Counter = uint64(transactionEndLSN), eventIndex
 						eventIndex++
 					}
 

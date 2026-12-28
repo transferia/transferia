@@ -20,16 +20,15 @@ var (
 
 type offsetStoreStub struct {
 	lastPosition *Position
-	positionV2   *Position
 	loadErr      error
 	loadCalls    int
 	loadedTable  abstract.TableID
 }
 
-func (s *offsetStoreStub) LoadCheckpoint(_ context.Context, _ abstract.Partition, tableID abstract.TableID) (Checkpoint, error) {
+func (s *offsetStoreStub) LoadLastPosition(_ context.Context, _ abstract.Partition, tableID abstract.TableID) (*Position, error) {
 	s.loadCalls++
 	s.loadedTable = tableID
-	return Checkpoint{Legacy: s.lastPosition, V2: s.positionV2}, s.loadErr
+	return s.lastPosition, s.loadErr
 }
 
 type sinkStub struct {
@@ -451,11 +450,11 @@ func TestOffsetDedupLegacyCheckpointWithTransactionOffsets(t *testing.T) {
 }
 
 func TestOffsetDedupPrefersSavedTransactionPosition(t *testing.T) {
-	store := &offsetStoreStub{lastPosition: &Position{Offset: 10, Index: 0}, positionV2: &Position{Offset: 100, Index: 0}}
+	store := &offsetStoreStub{lastPosition: &Position{Offset: 100, Index: 0, Transaction: true}}
 	sink := &sinkStub{}
 	dd := newDedup(t, store, sink)
 	items := makeItems(testTableID, []Position{{Offset: 100, Index: 0}, {Offset: 100, Index: 1}})
-	// Legacy would forward the replay and the newer event alike.
+	// Comparing WAL offsets against the transaction position would skip both.
 	for i := range items {
 		items[i].QueueMessageMeta.SourcePositionV2 = &changeitem.QueuePosition{Offset: 11, Index: i}
 	}
