@@ -1,0 +1,19 @@
+# MySQL snapshot extension
+
+This package defines the contracts for the MySQL provider and a snapshot implementation. Provider wiring and the snapshot algorithm are separate changes. The provider supplies `Preparation` and `SnapshotBackend` through `Runtime`, so it can implement the snapshot without importing its parent. The current build has no snapshot factory or reserved table names. The MySQL provider uses the standard snapshot until the endpoint exposes DBLog settings. An explicit request with no factory fails before cleanup or checkpoint writes.
+
+## Primary keys
+
+The snapshot and binlog readers use their standard MySQL decoders. The snapshot and binlog readers reject primary key components with a zero date (YYYY-00-00) in DATE, DATETIME or TIMESTAMP columns. This check runs when a row is read, before conversion can discard the original date. Non-key columns keep their usual conversion.
+
+## Lifetime and ownership
+
+1. The worker discovers tables before activation. A factory supplies a key policy for discovery, fresh table reads and the binlog reader. Unselected tables without a suitable key must be tolerated during discovery. Check the selected set during activation.
+2. The worker can create a new provider for every operation. Keep constructors free of I/O. Use the activation task for the operation ID and the coordinator for durable state. The first cleanup probe has an empty transfer. The second probe has the actual endpoint.
+3. Close each catalog, SQL connection, transaction, result set and destination sink opened by the snapshot. Check `rows.Err()` after `ReadRows`. Read columns in schema order and alias expressions with their column names. SQL filters keep the source time zone. Use `Runtime.ChunkSize` when set. Otherwise call `Catalog.InferChunkSize(ctx, table.ID())` once per table before pinning a connection. It uses the pool to read statistics for the selected database and table. The `ReadRows` batch size controls delivery independently of the chunk size.
+4. For a fresh snapshot, pin the selected metadata and call `CaptureStart` in the same transaction. End the transaction before destination cleanup and `ApplyPre`. The coordinator write survives SQL rollback. Decide whether to repeat cleanup from durable progress.
+5. `OpenSnapshotReader` checks settings on every attempt and returns an `abstract.Source`. Cancel its context to interrupt the attempt. Call `Stop` to release an unused reader. Signal rows bypass data filters only for the exact table ID. `ReaderOptions.PrepareDDL` runs before enqueueing. Pass an `abstract.AsyncSink` to `Run` once. The sink must process the entire batch, including rows after the final marker, before reporting success. It can call `Stop` from `AsyncPush` to finish normally. A failed push ends the attempt without a retry or checkpoint for that batch. `Run` waits for the final acknowledgement, saves the last complete transaction position, then closes the sink. The snapshot must check that it reached its marker.
+6. Use `OpenSink` for snapshot data. It prepares a private MySQL destination before middleware construction. Each sink gets its own planner with the original key check setting. After the snapshot, MySQL replication uses the standard planner and the usual time zone, transaction and foreign key settings.
+7. Call `AfterSnapshot` with the loaded tables after their data is acknowledged. For snapshot-only transfers, finish `Post` during activation. For snapshot and replication, run `Post` at deactivation before discarding state. Each phase honors the endpoint's index and foreign key settings.
+
+The activation callbacks remain available for cleanup, inclusion checks, upload and rollback. A custom upload must also handle table control events, publication and operation resource cleanup for supported destinations. The provider does not implement chunk selection, signal storage, recovery or a DBLog write planner here.
