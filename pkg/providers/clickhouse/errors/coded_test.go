@@ -34,6 +34,37 @@ func TestClickHouseQueryPermissions(t *testing.T) {
 	require.False(t, IsDistributedDDLError(missingCluster))
 }
 
+func TestClickHouseInsertDataErrors(t *testing.T) {
+	for _, tc := range []struct {
+		code         int32
+		message      string
+		expectedCode coded.Code
+	}{
+		{691, "Unknown element 'x' for enum", "ch.unknown_enum_element"},
+		{117, "Size of JSON object at position 42 is extremely large. Expected not greater than 10 bytes", "ch.json_object_too_large"},
+		{72, "Unsigned type must not contain '-' symbol", "ch.negative_unsigned_value"},
+		{117, "Cannot parse input: expected '{' before: invalid JSON", ""},
+		{72, "Cannot parse number from String", ""},
+		{117, "Unsigned type must not contain '-' symbol", ""},
+	} {
+		t.Run(tc.message, func(t *testing.T) {
+			cause := &clickhouse.Exception{Code: tc.code, Message: tc.message}
+			err := xerrors.Errorf("apply batch 0 failed: %w", cause)
+			wrapped := WrapQueryError(err)
+			if tc.expectedCode == "" {
+				require.Same(t, err, wrapped)
+				return
+			}
+			var classified coded.CodedError
+			require.ErrorAs(t, wrapped, &classified)
+			require.Equal(t, tc.expectedCode, classified.Code())
+			require.Equal(t, coded.User, coded.GetResponsibility(classified.Code()))
+			require.ErrorIs(t, wrapped, cause)
+			require.Same(t, wrapped, WrapQueryError(wrapped))
+		})
+	}
+}
+
 func TestWrapConnectError(t *testing.T) {
 	require.NoError(t, WrapConnectError(nil))
 

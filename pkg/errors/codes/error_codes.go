@@ -165,6 +165,9 @@ var (
 	ClickHouseSSLRequired               = coded.Register("ch", "ssl_required")
 	ClickHouseInvalidDatabaseName       = coded.Register("ch", "invalid_database_name")
 	ClickHouseDistributedDDLUnavailable = coded.Register("ch", "distributed_ddl_unavailable")
+	ClickHouseUnknownEnumElement        = coded.Register("ch", "unknown_enum_element").SetFault(coded.User)
+	ClickHouseJSONObjectTooLarge        = coded.Register("ch", "json_object_too_large").SetFault(coded.User)
+	ClickHouseNegativeUnsignedValue     = coded.Register("ch", "negative_unsigned_value").SetFault(coded.User)
 
 	// metrika
 	MetrikaPaymentRequired = coded.Register("metrika", "payment_required")

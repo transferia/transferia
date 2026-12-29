@@ -123,6 +123,58 @@ func TestHTTPDDLPreservesExplicitClickHouseErrorCodes(t *testing.T) {
 	}
 }
 
+func TestHTTPInsertDataResponsibility(t *testing.T) {
+	for _, tc := range []struct {
+		status       int
+		response     string
+		expectedCode coded.Code
+	}{
+		{
+			http.StatusInternalServerError,
+			"Code: 691. DB::Exception: Unknown element 'TRANSACTION_FIELD_UNSPECIFIED' for enum, maybe you meant: ['TRANSACTION_STATE_UNSPECIFIED']: (while reading the value of key trx_state): (at row 1)",
+			"ch.unknown_enum_element",
+		},
+		{
+			http.StatusInternalServerError,
+			"Code: 691. DB::Exception: Unknown element 'REQUIRED' for enum",
+			"ch.unknown_enum_element",
+		},
+		{
+			http.StatusBadRequest,
+			"Code: 117. DB::Exception: Size of JSON object at position 104857521 is extremely large. Expected not greater than 10485760 bytes, but current is 104857665 bytes per row. Increase the value setting 'min_chunk_bytes_for_parallel_parsing' or check your data manually, most likely JSON is malformed: While executing ParallelParsingBlockInputFormat.",
+			"ch.json_object_too_large",
+		},
+		{
+			http.StatusBadRequest,
+			"Code: 72. DB::Exception: Unsigned type must not contain '-' symbol: (while reading the value of key memory_usage): (at row 27)",
+			"ch.negative_unsigned_value",
+		},
+	} {
+		t.Run(tc.expectedCode.ID(), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.response)
+			}))
+			defer server.Close()
+			port := server.Listener.Addr().(*net.TCPAddr).Port
+			client, err := NewHTTPClientImpl(&stubParams{port: port})
+			require.NoError(t, err)
+			defer client.CloseIdleConnections()
+			query := io.TeeReader(strings.NewReader("private-row-marker"), io.Discard)
+			err = client.Exec(context.Background(), logger.Log, &chconn.Host{Name: "localhost", HTTPPort: port}, query, nil)
+			err = clickhouse_errors.WrapQueryError(xerrors.Errorf("apply batch 0 failed: %w", err))
+			var classified coded.CodedError
+			require.ErrorAs(t, err, &classified)
+			require.Equal(t, tc.expectedCode, classified.Code())
+			require.Equal(t, coded.User, coded.GetResponsibility(classified.Code()))
+			var response *ResponseError
+			require.ErrorAs(t, err, &response)
+			require.Equal(t, tc.status, response.StatusCode)
+			require.NotContains(t, err.Error(), "private-row-marker")
+		})
+	}
+}
+
 var _ conn.ConnParams = (*stubParams)(nil)
 
 type stubParams struct {
@@ -205,6 +257,11 @@ func TestCompression(t *testing.T) {
 	t.Run("MOAR-jsons", func(t *testing.T) {
 		tc([]byte(strings.Repeat(jsonLine, 2_000_000)))
 	})
+}
+
+func TestHTTPMergeBacklogIsRetryableWithoutReset(t *testing.T) {
+	err := ParseCHException("Code: 252. DB::Exception: Too many parts. Merges are processing significantly slower than inserts. (TOO_MANY_PARTS)")
+	require.True(t, clickhouse_errors.IsRetryableWithoutReset(err))
 }
 
 func TestParseCHExceptionTooManyPartitions(t *testing.T) {

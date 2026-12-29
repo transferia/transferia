@@ -2,6 +2,8 @@ package errors
 
 import (
 	"net"
+	"regexp"
+	"strings"
 
 	"github.com/ClickHouse/ch-go/proto"
 	clickhouse_go "github.com/ClickHouse/clickhouse-go/v2"
@@ -55,6 +57,27 @@ func queryErrorCode(err error) coded.Code {
 		}
 	case proto.ErrAccessDenied:
 		return error_codes.DatabaseAccessDenied
+	}
+	return InsertDataErrorCode(exception)
+}
+
+var oversizedJSONObject = regexp.MustCompile(`^Size of JSON object at position [0-9]+ is extremely large\b`)
+
+// InsertDataErrorCode matches specific input failures before HTTP text heuristics.
+// INCORRECT_DATA and CANNOT_PARSE_NUMBER alone don't identify the cause.
+func InsertDataErrorCode(exception *clickhouse_go.Exception) coded.Code {
+	message := strings.TrimPrefix(exception.Message, "DB::Exception: ")
+	switch proto.Error(exception.Code) {
+	case proto.ErrUnknownElementOfEnum:
+		return error_codes.ClickHouseUnknownEnumElement
+	case proto.ErrIncorrectData:
+		if oversizedJSONObject.MatchString(message) {
+			return error_codes.ClickHouseJSONObjectTooLarge
+		}
+	case proto.ErrCannotParseNumber:
+		if strings.HasPrefix(message, "Unsigned type must not contain '-' symbol") {
+			return error_codes.ClickHouseNegativeUnsignedValue
+		}
 	}
 	return ""
 }

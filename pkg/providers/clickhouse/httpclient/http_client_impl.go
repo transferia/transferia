@@ -22,6 +22,7 @@ import (
 	error_codes "github.com/transferia/transferia/pkg/errors/codes"
 	"github.com/transferia/transferia/pkg/format"
 	"github.com/transferia/transferia/pkg/providers/clickhouse/conn"
+	clickhouse_errors "github.com/transferia/transferia/pkg/providers/clickhouse/errors"
 	"github.com/transferia/transferia/pkg/util"
 	"go.ytsaurus.tech/library/go/core/log"
 )
@@ -121,8 +122,13 @@ func (c *httpClientImpl) QueryStream(ctx context.Context, lgr log.Logger, host *
 		var chExc *clickhouse_go.Exception
 		hasException := xerrors.As(chErr, &chExc)
 		// Preserve the native exception for classification by the caller and omit the query body from diagnostics.
-		if hasException && (proto.Error(chExc.Code) == proto.ErrAccessDenied || proto.Error(chExc.Code) == proto.ErrClusterDoesntExist) {
-			return nil, xerrors.Errorf("error executing CH query, status: %s: %w", resp.Status, chErr)
+		if hasException {
+			if code := clickhouse_errors.InsertDataErrorCode(chExc); code != "" {
+				return nil, coded.Errorf(code, "error executing CH query, status: %s: %w", resp.Status, chErr)
+			}
+			if proto.Error(chExc.Code) == proto.ErrAccessDenied || proto.Error(chExc.Code) == proto.ErrClusterDoesntExist {
+				return nil, xerrors.Errorf("error executing CH query, status: %s: %w", resp.Status, chErr)
+			}
 		}
 		body := strings.ToLower(string(rawBody))
 		// Map common SSL requirement messages to coded error

@@ -7,7 +7,6 @@ import (
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/stretchr/testify/require"
 	"github.com/transferia/transferia/library/go/core/xerrors"
-	"github.com/transferia/transferia/pkg/providers/clickhouse/httpclient"
 )
 
 func TestIsFatalClickhouseError(t *testing.T) {
@@ -64,7 +63,6 @@ func TestIsRetryableWithoutReset(t *testing.T) {
 	}{
 		{name: "native query limit", err: &clickhouse.Exception{Code: 202}, want: true},
 		{name: "wrapped merge backlog", err: xerrors.Errorf("insert failed: %w", &clickhouse.Exception{Code: 252, Message: mergeBacklog}), want: true},
-		{name: "HTTP merge backlog", err: httpclient.ParseCHException("Code: 252. DB::Exception: " + mergeBacklog + " (TOO_MANY_PARTS)"), want: true},
 		{name: "partition limit", err: &clickhouse.Exception{Code: 252, Message: "Too many partitions for single INSERT block"}},
 		{name: "other parts error", err: &clickhouse.Exception{Code: 252, Message: "Too many parts"}},
 		{name: "unknown code with backlog text", err: &clickhouse.Exception{Code: 999, Message: mergeBacklog}},
