@@ -14,6 +14,7 @@ import (
 	"github.com/transferia/transferia/pkg/errors/categories"
 	"github.com/transferia/transferia/pkg/errors/coded"
 	error_codes "github.com/transferia/transferia/pkg/errors/codes"
+	"github.com/transferia/transferia/pkg/providers/postgres/pgerrors"
 	"github.com/transferia/transferia/pkg/stats"
 	"github.com/transferia/transferia/pkg/util"
 	"go.ytsaurus.tech/library/go/core/log"
@@ -165,6 +166,14 @@ func (w *Worker) waitForPublisher(errCh <-chan error, lockCh <-chan error) error
 }
 
 func (w *Worker) keeperFailure(err error) error {
+	if pgerrors.IsPgError(err, pgerrors.ErrcInsufficientPrivilege) {
+		// The pool can open a new connection before the keeper query. Preserve a database login denial.
+		denied := pgerrors.Wrap(err)
+		if !error_codes.DatabaseAccessDenied.Contains(denied) {
+			denied = coded.New(error_codes.PostgresKeeperPermissionDenied, err)
+		}
+		return errors.CategorizedErrorf(categories.Source, "consumer keeper permission denied: %w", denied)
+	}
 	if xerrors.Is(err, ErrConsumerLocked) {
 		return errors.CategorizedErrorf(categories.Source, "consumer keeper lock lost: %w", coded.New(error_codes.PostgresKeeperLockLost, err))
 	}

@@ -6,6 +6,7 @@ import (
 	mysql_driver "github.com/go-mysql-org/go-mysql/mysql"
 	mysql_driver2 "github.com/go-sql-driver/mysql"
 	"github.com/transferia/transferia/library/go/core/xerrors"
+	"github.com/transferia/transferia/pkg/abstract"
 	"github.com/transferia/transferia/pkg/errors/coded"
 	"github.com/transferia/transferia/pkg/errors/codes"
 	"github.com/transferia/transferia/pkg/util"
@@ -15,10 +16,14 @@ func init() {}
 
 func wrapReplicationError(err error) error {
 	var classified coded.CodedError
-	if code := replicationErrorCode(err); code != "" && !xerrors.As(err, &classified) {
-		return coded.New(code, err)
+	code := replicationErrorCode(err)
+	if code == "" || xerrors.As(err, &classified) {
+		return err
 	}
-	return err
+	if code == codes.MySQLBinlogFirstFileMissing && !abstract.IsFatal(err) {
+		return abstract.NewFatalError(coded.New(code, err))
+	}
+	return coded.New(code, err)
 }
 
 func replicationErrorCode(err error) coded.Code {

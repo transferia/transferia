@@ -12,6 +12,7 @@ import (
 	"github.com/go-sql-driver/mysql"
 	"github.com/stretchr/testify/require"
 	"github.com/transferia/transferia/library/go/core/xerrors"
+	"github.com/transferia/transferia/pkg/abstract"
 	"github.com/transferia/transferia/pkg/errors/coded"
 	"github.com/transferia/transferia/pkg/errors/codes"
 )
@@ -36,6 +37,7 @@ func TestReplicationErrorCodes(t *testing.T) {
 		err := xerrors.Errorf("start sync: %w", cause)
 		got := wrapReplicationError(err)
 		require.ErrorIs(t, got, cause)
+		require.Equal(t, tc.want == codes.MySQLBinlogFirstFileMissing, abstract.IsFatal(got), tc.message)
 		if tc.want == "" {
 			require.Same(t, err, got)
 		} else {

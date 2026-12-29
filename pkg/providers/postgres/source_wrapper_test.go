@@ -3,10 +3,13 @@ package postgres
 import (
 	"testing"
 
+	"github.com/jackc/pgconn"
 	"github.com/stretchr/testify/require"
 	"github.com/transferia/transferia/internal/logger"
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/pkg/abstract"
+	"github.com/transferia/transferia/pkg/errors"
+	"github.com/transferia/transferia/pkg/errors/coded"
 	"github.com/transferia/transferia/pkg/errors/codes"
 	blockagemetrics "github.com/transferia/transferia/pkg/stats/replication_blocked_since"
 	mocksink "github.com/transferia/transferia/tests/helpers/mock_sink"
@@ -16,6 +19,29 @@ func TestRunPublisherStopsBeforeKeeperLock(t *testing.T) {
 	worker := &Worker{src: &PgSource{}, keeper: &Keeper{CloseSign: make(chan bool)}}
 	worker.keeper.Stop()
 	require.NoError(t, worker.runPublisher(mocksink.NewMockAsyncSink(nil), false, nil))
+}
+
+func TestKeeperPermissionDenied(t *testing.T) {
+	worker := &Worker{}
+	for _, tc := range []struct {
+		severity     string
+		message      string
+		expectedCode coded.Code
+	}{
+		{severity: "ERROR", message: "permission denied for table __consumer_keeper", expectedCode: codes.PostgresKeeperPermissionDenied},
+		{severity: "FATAL", message: "permission denied for database test", expectedCode: codes.DatabaseAccessDenied},
+	} {
+		t.Run(tc.severity, func(t *testing.T) {
+			cause := &pgconn.PgError{Code: "42501", Severity: tc.severity, Message: tc.message}
+			err := worker.keeperFailure(xerrors.Errorf("unable to acquire consumer keeper lock: %w", cause))
+			require.ErrorIs(t, err, cause)
+			code := errors.ToTransferStatusMessage(err).Code
+			require.Equal(t, tc.expectedCode, code)
+			require.Equal(t, coded.User, coded.GetResponsibility(code))
+			require.Equal(t, "read", blockagemetrics.FailureStage(err))
+			require.False(t, abstract.IsFatal(err))
+		})
+	}
 }
 
 func TestWaitForPublisherPreservesKeeperAndPublisherErrors(t *testing.T) {

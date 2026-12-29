@@ -292,7 +292,11 @@ func (p *publisher) stream() error {
 		var mErr *mysql_driver.MyError
 		if xerrors.As(util.Unwrap(err), &mErr) && mErr.Code == mysql_driver.ER_MASTER_FATAL_ERROR_READING_BINLOG {
 			p.logger.Error("fatal canal error", log.Error(mErr))
-			return xerrors.Errorf("fatal canal error (binlog): %w", abstract.NewFatalError(wrapReplicationError(err)))
+			wrapped := wrapReplicationError(err)
+			if !abstract.IsFatal(wrapped) {
+				wrapped = abstract.NewFatalError(wrapped)
+			}
+			return xerrors.Errorf("fatal canal error (binlog): %w", wrapped)
 		}
 		if !p.gtidReplication && p.stopped() && !abstract.IsFatal(err) {
 			p.logger.Info("publisher was stopped, exiting...")

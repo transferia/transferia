@@ -107,6 +107,7 @@
         "scheduler.missed_cron_window": "unknown",
         "scheduler.too_long_scheduled_task": "unknown",
         "topics.offset_rewind": "unknown",
+        "topics.read_rule_missing": "user",
         "transformer.filter_columns_empty": "user",
         "unspecified": "unknown",
         "yc.subnet_address_space_collision": "unknown",

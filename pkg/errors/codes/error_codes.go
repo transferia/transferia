@@ -156,7 +156,8 @@ var (
 	ConnmanPermissionDenied = coded.Register("connman", "permission_denied")
 
 	// topics (Logbroker / YDS sources)
-	TopicsOffsetRewind = coded.Register("topics", "offset_rewind")
+	TopicsOffsetRewind    = coded.Register("topics", "offset_rewind")
+	TopicsReadRuleMissing = coded.Register("topics", "read_rule_missing").SetFault(coded.User)
 
 	// clickhouse
 	ClickHouseToastUpdate               = coded.Register("ch", "update_toast_error")
