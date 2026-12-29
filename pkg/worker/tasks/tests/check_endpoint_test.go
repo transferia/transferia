@@ -52,6 +52,8 @@ func check(t *testing.T, transfer *model.Transfer) *reporter {
 
 func TestPostgres(t *testing.T) {
 	src := pgrecipe.RecipeSource(pgrecipe.WithPrefix(""))
+	// An IPv6 fallback on localhost can mask the authentication error from PostgreSQL.
+	src.Hosts = []string{"127.0.0.1"}
 	pool, err := postgres.MakeConnPoolFromSrc(src, logger.Log)
 	require.NoError(t, err)
 	defer pool.Close()

@@ -1,6 +1,7 @@
 -- This test checks access is properly checked at Upload
 
 CREATE USER blockeduser PASSWORD 'sim-sim@OPEN';
+GRANT CREATE ON SCHEMA public TO blockeduser;
 
 CREATE TABLE t_accessible(i INT PRIMARY KEY, t TEXT);
 INSERT INTO t_accessible VALUES (1, 'a'), (2, 'b'), (3, 'c');

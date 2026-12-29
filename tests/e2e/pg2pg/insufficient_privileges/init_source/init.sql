@@ -1,4 +1,5 @@
 CREATE USER loser WITH PASSWORD '123';
+GRANT CREATE ON SCHEMA public TO loser;
 
 CREATE TABLE public.promiscuous (
     id      integer     PRIMARY KEY,
