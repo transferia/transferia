@@ -15,8 +15,9 @@ import (
 )
 
 type binlogDelivery interface {
-	DeliverDDL(abstract.ChangeItem) error
+	DeliverDDL(abstract.ChangeItem, string, []abstract.TableID) error
 	PushBatch([]abstract.ChangeItem) error
+	IsStopError(error) bool
 	Finish(<-chan flushResult) error
 }
 
@@ -26,17 +27,18 @@ type flushResult struct {
 }
 
 type standardDelivery struct {
-	sink     abstract.AsyncSink
-	queue    *binlogQueue
-	ctx      context.Context
-	interval time.Duration
-	logger   log.Logger
-	metrics  stats.RegisteredSourceStats
+	sink            abstract.AsyncSink
+	queue           *binlogQueue
+	ctx             context.Context
+	interval        time.Duration
+	logger          log.Logger
+	metrics         stats.RegisteredSourceStats
+	gtidReplication bool
 }
 
 var _ binlogDelivery = (*standardDelivery)(nil)
 
-func (d *standardDelivery) DeliverDDL(ddl abstract.ChangeItem) error {
+func (d *standardDelivery) DeliverDDL(ddl abstract.ChangeItem, _ string, _ []abstract.TableID) error {
 	for !d.queue.empty() {
 		select {
 		case <-d.ctx.Done():
@@ -127,6 +129,10 @@ func (d *standardDelivery) PushBatch(items []abstract.ChangeItem) error {
 	return err
 }
 
+func (d *standardDelivery) IsStopError(err error) bool {
+	return !d.gtidReplication && d.ctx.Err() != nil && !abstract.IsFatal(err)
+}
+
 func (d *standardDelivery) Finish(finished <-chan flushResult) error {
 	var result flushResult
 	select {
@@ -138,6 +144,9 @@ func (d *standardDelivery) Finish(finished <-chan flushResult) error {
 		case result = <-finished:
 		default:
 		}
+	}
+	if result.pushErr == context.Canceled {
+		return nil
 	}
 	return result.pushErr
 }
@@ -172,10 +181,9 @@ func (p *publisher) flusher() flushResult {
 
 		start := time.Now()
 		if err := h.delivery.PushBatch(batch.items); err != nil {
-			if err == context.Canceled {
-				return stopped
+			if err != context.Canceled {
+				p.logger.Error("Unable to sink", log.Error(err))
 			}
-			p.logger.Error("Unable to sink", log.Error(err))
 			return flushResult{pushErr: err, checkpointErr: nil}
 		}
 		h.metrics.PushTime.RecordDuration(time.Since(start))

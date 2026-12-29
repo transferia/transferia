@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	mysql_schema "github.com/go-mysql-org/go-mysql/schema"
@@ -268,4 +269,36 @@ func TestReadOrderedPrimaryKey(t *testing.T) {
 		require.NoError(t, canal.resolveTableKey(id, table))
 		require.Equal(t, []int{1, 0}, table.PKColumns)
 	}
+}
+
+func TestLoadTableSchemaOnConnection(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	conn, err := db.Conn(ctx)
+	require.NoError(t, err)
+	defer conn.Close()
+	id := abstract.TableID{Namespace: "shop", Name: "orders"}
+
+	expectColumns := func(name string) {
+		mock.ExpectQuery("information_schema.columns").WithArgs(id.Namespace, id.Name).WillReturnRows(
+			sqlmock.NewRows([]string{"column_name", "column_type", "generation_expression"}).
+				AddRow("a", "bigint", "").AddRow(name, "bigint", "").AddRow("total", "bigint", "a + b")).RowsWillBeClosed()
+		mock.ExpectQuery("information_schema.key_column_usage").WithArgs(id.Namespace, id.Name).WillReturnRows(
+			sqlmock.NewRows([]string{"table_schema", "table_name", "column_name", "ordinal_position", "constraint_name", "references_table"}).
+				AddRow("shop", "orders", "b", 1, "PRIMARY", false).
+				AddRow("shop", "orders", "a", 2, "PRIMARY", false)).RowsWillBeClosed()
+	}
+	expectColumns("b")
+	schema, err := loadTableSchema(ctx, conn, id, standardTableKeys{})
+	require.NoError(t, err)
+	require.Equal(t, []string{"b", "a", "total"}, schema.ColumnNames())
+	require.Equal(t, "a + b", schema.Columns()[2].Expression)
+	expectColumns("renamed")
+	_, err = loadTableSchema(ctx, conn, id, standardTableKeys{})
+	require.ErrorContains(t, err, "key columns do not match")
+	require.NoError(t, mock.ExpectationsWereMet())
 }

@@ -3,6 +3,8 @@ package mysql
 import (
 	mysql_driver "github.com/go-mysql-org/go-mysql/mysql"
 	mysql_replication "github.com/go-mysql-org/go-mysql/replication"
+	"github.com/pingcap/parser/ast"
+	"github.com/transferia/transferia/pkg/abstract"
 )
 
 type EventHandler interface {
@@ -18,6 +20,12 @@ type EventHandler interface {
 	// OnPosSynced Use your own way to sync position. When force is true, sync position immediately.
 	OnPosSynced(pos mysql_driver.Position, set mysql_driver.GTIDSet, force bool) error
 	String() string
+}
+
+// Keep the public EventHandler contract for external Canal users.
+type routedDDLHandler interface {
+	ddlTargets(ast.StmtNode) []*node
+	onRoutedDDL(mysql_driver.Position, *mysql_replication.QueryEvent, []abstract.TableID) error
 }
 
 type DummyEventHandler struct {
@@ -36,9 +44,3 @@ func (h *DummyEventHandler) OnPosSynced(mysql_driver.Position, mysql_driver.GTID
 }
 
 func (h *DummyEventHandler) String() string { return "DummyEventHandler" }
-
-// `SetEventHandler` registers the sync handler, you must register your
-// own handler before starting Canal.
-func (c *Canal) SetEventHandler(h EventHandler) {
-	c.eventHandler = h
-}

@@ -92,6 +92,36 @@ func loadMysqlSchemaPhase(
 	})
 }
 
+// AFTER_SNAPSHOT must only create indexes and foreign keys for loaded tables.
+// An empty selection stays empty, unlike the unrestricted POST phase.
+func loadAfterSnapshotSchema(
+	transfer *model.Transfer,
+	task *model.TransferOperation,
+	registry core_metrics.Registry,
+	tables abstract.TableMap,
+) error {
+	src, ok := transfer.Src.(*MysqlSource)
+	if !ok {
+		return xerrors.Errorf("unexpected source type: %T", transfer.Src)
+	}
+	steps, err := src.SchemaCopySteps(MysqlSchemaPhaseAfterSnapshot)
+	if err != nil {
+		return xerrors.Errorf("prepare MySQL after-snapshot schema copy: %w", err)
+	}
+	if !steps.AnyStepIsTrue() {
+		return nil
+	}
+	if err := loadMysqlSchema(transfer, task, registry, mysqlSchemaLoadRequest{
+		phase:          MysqlSchemaPhaseAfterSnapshot,
+		steps:          steps,
+		tableFilter:    newSchemaTableFilter(tables.ConvertToTableDescriptions()),
+		capturedTables: nil,
+	}); err != nil {
+		return xerrors.Errorf("finalize snapshot schema: %w", err)
+	}
+	return nil
+}
+
 func loadMysqlSchemaForUpdate(
 	transfer *model.Transfer,
 	task *model.TransferOperation,

@@ -48,13 +48,19 @@ func (c *Canal) routeTable(id abstract.TableID) tableRoute {
 	return route
 }
 
+type ddlRoute struct {
+	action      tableRoute
+	replacement []byte
+	tables      []abstract.TableID
+}
+
 // Invalidate every matching table, but forward only the DROP targets that
 // accept DDL. A nil replacement keeps the original statement text.
-func (c *Canal) routeDDL(database string, stmt ast.StmtNode) (tableRoute, []byte, error) {
-	result := skipTable
+func (c *Canal) routeDDL(database string, stmt ast.StmtNode) (ddlRoute, error) {
+	var result ddlRoute
 	drop, _ := stmt.(*ast.DropTableStmt)
 	var targets []*ast.TableName
-	for i, n := range parseStmt(stmt) {
+	for i, n := range c.ddlTargets(stmt) {
 		id := abstract.TableID{Namespace: n.db, Name: n.table}
 		if id.Namespace == "" {
 			id.Namespace = database
@@ -64,24 +70,27 @@ func (c *Canal) routeDDL(database string, stmt ast.StmtNode) (tableRoute, []byte
 			continue
 		}
 		if err := c.updateTable(id.Namespace, id.Name); err != nil {
-			return skipTable, nil, err
+			return result, err
 		}
-		if result == skipTable || route == rowsAndDDL {
-			result = route
+		result.action = max(result.action, route)
+		if route != rowsAndDDL {
+			continue
 		}
-		if drop != nil && route == rowsAndDDL {
+		result.tables = append(result.tables, id)
+		if drop != nil {
 			targets = append(targets, drop.Tables[i])
 		}
 	}
 	if drop == nil || len(targets) == 0 || len(targets) == len(drop.Tables) {
-		return result, nil, nil
+		return result, nil
 	}
 
 	filtered := *drop
 	filtered.Tables = targets
 	var query bytes.Buffer
 	if err := filtered.Restore(pingcap_format.NewRestoreCtx(pingcap_format.DefaultRestoreFlags, &query)); err != nil {
-		return skipTable, nil, xerrors.Errorf("failed to restore filtered DROP statement: %w", err)
+		return result, xerrors.Errorf("failed to restore filtered DROP statement: %w", err)
 	}
-	return result, query.Bytes(), nil
+	result.replacement = query.Bytes()
+	return result, nil
 }

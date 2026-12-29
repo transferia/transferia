@@ -116,8 +116,36 @@ func NewTracker(src *MysqlSource, transferID string, cp coordinator.Coordinator)
 	if src.TrackerDatabase != "" {
 		connectionParams.Database = src.TrackerDatabase
 	}
+	return newTracker(transferID, cp), nil
+}
+
+func newTracker(transferID string, cp coordinator.Coordinator) *Tracker {
 	return &Tracker{
 		cp:         cp,
 		transferID: transferID,
-	}, nil
+	}
+}
+
+// Recovery needs the exact stored offset before Get narrows it to uint32.
+// Treat the returned coordinator state as read-only.
+func (n *Tracker) positions() (*coordinator.MysqlGtidState, *coordinator.MysqlBinlogPositionState, error) {
+	state, err := n.cp.GetTransferStateByKeys(n.transferID, []string{gtidsetKey, binlogPosKey})
+	if err != nil {
+		return nil, nil, xerrors.Errorf("unable to read MySQL checkpoints: %w", err)
+	}
+	var gtid *coordinator.MysqlGtidState
+	if value, ok := state[gtidsetKey]; ok {
+		gtid = value.GetMysqlGtid()
+		if gtid == nil {
+			return nil, nil, xerrors.Errorf("unexpected state type for %s", gtidsetKey)
+		}
+	}
+	var position *coordinator.MysqlBinlogPositionState
+	if value, ok := state[binlogPosKey]; ok {
+		position = value.GetMysqlBinlogPosition()
+		if position == nil {
+			return nil, nil, xerrors.Errorf("unexpected state type for %s", binlogPosKey)
+		}
+	}
+	return gtid, position, nil
 }

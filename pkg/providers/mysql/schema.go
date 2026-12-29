@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 
+	mysql_driver "github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/transferia/transferia/internal/logger"
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/pkg/abstract"
@@ -207,7 +208,7 @@ func loadSchemaWithKeys(ctx context.Context, tx queryExecutor, keys tableKeyPoli
 			return nil, xerrors.Errorf("cannot select key for %v: %w", tID, err)
 		}
 		uniqueKeys := key.names
-		tableSchema := makeTableSchema(currSchema, uniqueKeys)
+		tableSchema := makeTableSchema(currSchema, key)
 
 		newWayInferredKeys := newWayInferredTableKeys[tID]
 		if slices.Compare(uniqueKeys, newWayInferredKeys) != 0 {
@@ -215,13 +216,6 @@ func loadSchemaWithKeys(ctx context.Context, tx queryExecutor, keys tableKeyPoli
 				log.String("table", tID.String()), log.Strings("old_keys", uniqueKeys), log.Strings("new_keys", newWayInferredKeys))
 		}
 
-		// A concurrent ALTER can leave none of the key names in the loaded columns.
-		if key.allowFake && !tableSchema.HasPrimaryKey() {
-			for i := range tableSchema {
-				tableSchema[i].PrimaryKey = true
-				tableSchema[i].FakeKey = true
-			}
-		}
 		tableCols[tID] = tableSchema
 	}
 	dbSchema := make(abstract.DBSchema)
@@ -229,6 +223,63 @@ func loadSchemaWithKeys(ctx context.Context, tx queryExecutor, keys tableKeyPoli
 		dbSchema[tableID] = abstract.NewTableSchema(columns)
 	}
 	return dbSchema, nil
+}
+
+// A chunk may be read long after table discovery. Refresh only its table,
+// keeping generated expressions and constraints on the caller's connection.
+func loadTableSchema(ctx context.Context, conn *sql.Conn, id abstract.TableID, keys tableKeyPolicy) (*abstract.TableSchema, error) {
+	columns, err := loadTableColumns(ctx, conn, id)
+	if err != nil {
+		return nil, xerrors.Errorf("read columns of %s: %w", id.Fqtn(), err)
+	}
+	if len(columns) == 0 {
+		return nil, xerrors.Errorf("no visible columns for table %s", id.Fqtn())
+	}
+	constraints, err := loadConstraintColumns(ctx, conn, id)
+	if err != nil {
+		return nil, err
+	}
+	key, err := keys.snapshotKey(id, constraints)
+	if err != nil {
+		return nil, xerrors.Errorf("cannot select key for %v: %w", id, err)
+	}
+	schema := makeTableSchema(columns, key)
+	if len(key.names) > 0 && schema.KeysNum() != len(key.names) {
+		return nil, xerrors.Errorf("key columns do not match current schema of %s", id.Fqtn())
+	}
+	return abstract.NewTableSchema(schema), nil
+}
+
+func loadTableColumns(ctx context.Context, conn *sql.Conn, id abstract.TableID) (abstract.TableColumns, error) {
+	const query = `
+		SELECT column_name, column_type, %s
+		FROM information_schema.columns
+		WHERE table_schema = ? AND table_name = ?
+			AND table_schema NOT IN ('sys', 'mysql', 'information_schema', 'performance_schema')
+		ORDER BY column_name`
+	rows, err := conn.QueryContext(ctx, fmt.Sprintf(query, "COALESCE(generation_expression, '')"), id.Namespace, id.Name)
+	if IsErrorCode(err, mysql_driver.ER_BAD_FIELD_ERROR) {
+		// MySQL before 5.7 has neither generated columns nor GENERATION_EXPRESSION.
+		rows, err = conn.QueryContext(ctx, fmt.Sprintf(query, "''"), id.Namespace, id.Name)
+	}
+	if err != nil {
+		return nil, xerrors.Errorf("query table columns: %w", err)
+	}
+	defer rows.Close()
+
+	var columns abstract.TableColumns
+	for rows.Next() {
+		var column abstract.ColSchema
+		column.TableSchema, column.TableName = id.Namespace, id.Name
+		var rawType string
+		if err := rows.Scan(&column.ColumnName, &rawType, &column.Expression); err != nil {
+			return nil, xerrors.Errorf("scan table column: %w", err)
+		}
+		column.DataType = TypeToYt(rawType).String()
+		column.OriginalType = "mysql:" + rawType
+		columns = append(columns, column)
+	}
+	return columns, rows.Err()
 }
 
 func LoadTableConstraints(
@@ -362,10 +413,10 @@ func uniq(items []string) []string {
 	return res
 }
 
-func makeTableSchema(schemas []abstract.ColSchema, pkeys []string) abstract.TableColumns {
-	pkeyMap := map[string]int{}
-	for keySeqNumber, k := range pkeys {
-		pkeyMap[k] = keySeqNumber
+func makeTableSchema(schemas []abstract.ColSchema, key tableKey) abstract.TableColumns {
+	pkeyMap := make(map[string]int, len(key.names))
+	for i, name := range key.names {
+		pkeyMap[name] = i
 	}
 
 	result := make(abstract.TableColumns, len(schemas))
@@ -373,8 +424,16 @@ func makeTableSchema(schemas []abstract.ColSchema, pkeys []string) abstract.Tabl
 		result[i] = schemas[i]
 		_, result[i].PrimaryKey = pkeyMap[result[i].ColumnName]
 	}
-	sort.SliceStable(result, func(i, j int) bool { return result[i].PrimaryKey && !result[j].PrimaryKey })
-	sort.SliceStable(result[:len(pkeys)], func(i, j int) bool { return pkeyMap[result[i].ColumnName] < pkeyMap[result[j].ColumnName] })
 
+	// A concurrent ALTER can leave some or all key names out of the loaded columns.
+	keyCount := result.KeysNum()
+	sort.SliceStable(result, func(i, j int) bool { return result[i].PrimaryKey && !result[j].PrimaryKey })
+	sort.SliceStable(result[:keyCount], func(i, j int) bool { return pkeyMap[result[i].ColumnName] < pkeyMap[result[j].ColumnName] })
+	if key.allowFake && keyCount == 0 {
+		for i := range result {
+			result[i].PrimaryKey = true
+			result[i].FakeKey = true
+		}
+	}
 	return result
 }

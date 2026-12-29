@@ -210,23 +210,23 @@ func (c *Canal) handleQueryEvent(pos mysql_driver.Position, event *mysql_replica
 		return false, nil
 	}
 	for _, stmt := range stmts {
-		route, replacement, err := c.routeDDL(string(event.Schema), stmt)
+		route, err := c.routeDDL(string(event.Schema), stmt)
 		if err != nil {
 			return false, xerrors.Errorf("failed to process table update: %w", err)
 		}
-		if route == skipTable {
+		if route.action == skipTable {
 			continue
 		}
 		savePos = true
-		if route == rowsAndDDL {
+		if route.action == rowsAndDDL {
 			ddl := *event
-			if replacement != nil {
-				ddl.Query = replacement
+			if route.replacement != nil {
+				ddl.Query = route.replacement
 			} else if len(stmts) > 1 {
 				// Replaying the entire event could reintroduce a filtered DROP.
 				ddl.Query = []byte(stmt.Text())
 			}
-			if err := c.eventHandler.OnDDL(pos, &ddl); err != nil {
+			if err := c.deliverDDL(pos, &ddl, route.tables); err != nil {
 				return false, xerrors.Errorf("OnDDL handler failed: %w", err)
 			}
 		}

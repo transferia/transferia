@@ -353,10 +353,13 @@ func (c *binlogPositionRecorder) SetTransferState(_ string, values map[string]*c
 	return nil
 }
 
-func newTestPublisher(t *testing.T) (*publisher, *binlogAckSink, *binlogPositionRecorder) {
+func newTestPublisher(t *testing.T, queries func(sqlmock.Sqlmock)) (*publisher, *binlogAckSink, *binlogPositionRecorder) {
 	t.Helper()
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
+	if queries != nil {
+		queries(mock)
+	}
 	mock.ExpectClose()
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -378,6 +381,7 @@ func newTestPublisher(t *testing.T) (*publisher, *binlogAckSink, *binlogPosition
 		config: h.config, tracker: tracker, storage: &Storage{DB: db},
 		canal: &Canal{ctx: ctx, cancel: cancel, logger: logger.Log, master: new(masterInfo), eventHandler: h},
 	}
+	h.canal = p.canal
 	t.Cleanup(func() {
 		p.Stop()
 		require.NoError(t, mock.ExpectationsWereMet())
@@ -387,15 +391,14 @@ func newTestPublisher(t *testing.T) (*publisher, *binlogAckSink, *binlogPosition
 
 func TestBinlogCheckpointFollowsAcknowledgement(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		p, sink, records := newTestPublisher(t)
+		p, sink, records := newTestPublisher(t, nil)
 		q := &p.handler.queue
 		q.enqueue([]abstract.ChangeItem{{
 			TxID: "first", ColumnNames: []string{"name", "blob", "json"},
 			ColumnValues: []any{"alice", []byte("data"), map[string]any{"items": []any{"one"}}},
 			OldKeys:      abstract.OldKeysType{KeyNames: []string{"id"}, KeyValues: []any{1}},
 		}}, 10)
-		done := make(chan flushResult, 1)
-		go func() { done <- p.flusher() }()
+		done := p.startFlusher()
 
 		first := <-sink.received
 		require.True(t, q.empty())
@@ -442,4 +445,28 @@ func TestBinlogQueuePositionChangesAtSync(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "8", batch.lastTxID)
 	require.Nil(t, batch.gtid)
+}
+
+func TestCDCReservedTruncate(t *testing.T) {
+	previous := reservedBinlogTables
+	reservedBinlogTables = []string{"signal"}
+	t.Cleanup(func() { reservedBinlogTables = previous })
+
+	changes := &tableChanges{}
+	c := newRoutingCanal(changes)
+	queries := []string{"TRUNCATE TABLE signal", "TRUNCATE TABLE other.signal"}
+	for _, query := range queries {
+		event := &replication.QueryEvent{Schema: []byte("source"), Query: []byte(query)}
+		savePos, err := c.handleQueryEvent(mysql_driver.Position{}, event)
+		require.NoError(t, err, query)
+		require.True(t, savePos, query)
+	}
+	require.Equal(t, queries, changes.queries)
+}
+
+func TestStandardDeliveryCancellation(t *testing.T) {
+	p, _, _ := newTestPublisher(t, nil)
+	finished := make(chan flushResult, 1)
+	finished <- flushResult{pushErr: context.Canceled}
+	require.NoError(t, p.handler.delivery.Finish(finished))
 }

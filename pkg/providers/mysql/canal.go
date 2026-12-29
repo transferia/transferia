@@ -19,6 +19,7 @@ import (
 	mysql_schema "github.com/go-mysql-org/go-mysql/schema"
 	mysql_driver2 "github.com/go-sql-driver/mysql"
 	"github.com/pingcap/parser"
+	"github.com/pingcap/parser/ast"
 	"github.com/transferia/transferia/internal/logger"
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/pkg/abstract"
@@ -119,6 +120,28 @@ func newCanal(cfg *Config, sourceChecksMetrics *sourcecheck.Checks, classify tab
 	}
 	rollbacks.Cancel()
 	return c, nil
+}
+
+// SetEventHandler registers the handler before Canal starts.
+func (c *Canal) SetEventHandler(h EventHandler) {
+	c.eventHandler = h
+}
+
+func (c *Canal) ddlTargets(stmt ast.StmtNode) []*node {
+	if h, ok := c.eventHandler.(routedDDLHandler); ok {
+		return h.ddlTargets(stmt)
+	}
+	return parseStmt(stmt)
+}
+
+func (c *Canal) deliverDDL(pos mysql_driver.Position, event *mysql_replication.QueryEvent, tables []abstract.TableID) error {
+	if h, ok := c.eventHandler.(routedDDLHandler); ok {
+		if err := h.onRoutedDDL(pos, event, tables); err != nil {
+			return xerrors.Errorf("deliver DDL for %d tables: %w", len(tables), err)
+		}
+		return nil
+	}
+	return c.eventHandler.OnDDL(pos, event)
 }
 
 func (c *Canal) GetDelay() uint32 {

@@ -116,7 +116,11 @@ func (p *Provider) storage(ctx context.Context) (*Storage, error) {
 	if err != nil {
 		return nil, err
 	}
-	res, err := newStorage(ctx, src.ToStorageParams(), p.registry)
+	keys, err := p.snapshotLifecycle.tableKeys(src)
+	if err != nil {
+		return nil, xerrors.Errorf("select MySQL table key policy: %w", err)
+	}
+	res, err := newStorageWithKeys(ctx, src.ToStorageParams(), p.registry, keys)
 	if err != nil {
 		return nil, xerrors.Errorf("unable to construct storage: %w", err)
 	}

@@ -14,6 +14,7 @@ import (
 
 // Each operation can run on a newly constructed provider.
 type snapshotLifecycle interface {
+	tableKeys(*MysqlSource) (tableKeyPolicy, error)
 	Activate(context.Context, *model.TransferOperation, abstract.TableMap, providers.ActivateCallbacks, *MysqlDumpSteps) error
 	Deactivate(context.Context, *model.TransferOperation) error
 	CleanupSuitable(abstract.TransferType) bool
@@ -36,6 +37,10 @@ func newStandardSnapshot(transfer *model.Transfer, registry core_metrics.Registr
 
 var _ snapshotLifecycle = (*standardSnapshot)(nil)
 
+func (*standardSnapshot) tableKeys(src *MysqlSource) (tableKeyPolicy, error) {
+	return standardTableKeys{useFake: src.UseFakePrimaryKey}, nil
+}
+
 func (p *standardSnapshot) Activate(
 	_ context.Context,
 	task *model.TransferOperation,
@@ -46,7 +51,7 @@ func (p *standardSnapshot) Activate(
 	src := p.transfer.Src.(*MysqlSource) // Checked by Provider.Activate.
 	if !p.transfer.SnapshotOnly() {
 		if err := p.prepareReplication(src); err != nil {
-			return err
+			return xerrors.Errorf("prepare MySQL replication: %w", err)
 		}
 	}
 	if p.transfer.IncrementOnly() {
@@ -71,19 +76,8 @@ func (p *standardSnapshot) Activate(
 	if err := callbacks.Upload(tables); err != nil {
 		return xerrors.Errorf("Snapshot loading failed: %w", err)
 	}
-	afterSnapshotSteps, err := src.SchemaCopySteps(MysqlSchemaPhaseAfterSnapshot)
-	if err != nil {
-		return xerrors.Errorf("prepare MySQL after-snapshot schema copy: %w", err)
-	}
-	if afterSnapshotSteps.AnyStepIsTrue() {
-		if err := loadMysqlSchema(p.transfer, task, registry, mysqlSchemaLoadRequest{
-			phase:          MysqlSchemaPhaseAfterSnapshot,
-			steps:          afterSnapshotSteps,
-			tableFilter:    newSchemaTableFilter(tables.ConvertToTableDescriptions()),
-			capturedTables: nil,
-		}); err != nil {
-			return xerrors.Errorf("finalize snapshot schema: %w", err)
-		}
+	if err := loadAfterSnapshotSchema(p.transfer, task, registry, tables); err != nil {
+		return err
 	}
 	if p.transfer.SnapshotOnly() {
 		if err := LoadMysqlSchema(p.transfer, task, registry, MysqlSchemaPhasePost); err != nil {

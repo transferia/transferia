@@ -1,6 +1,10 @@
 package mysql
 
-import "slices"
+import (
+	"slices"
+
+	"github.com/transferia/transferia/pkg/abstract"
+)
 
 /*
 "__table_transfer_progress":
@@ -25,7 +29,15 @@ const (
 )
 
 // Registration, table discovery and checksum use the same list of reserved names.
-var systemTables = []string{TableTransferProgress, TableTmGtidKeeper, TableTmKeeper}
+var reservedBinlogTables []string
+var systemTables = append([]string{TableTransferProgress, TableTmGtidKeeper, TableTmKeeper}, reservedBinlogTables...)
+
+// Both POST and the CDC key check rediscover objects independently of Storage.TableList.
+func excludeReservedTables(objects abstract.Includeable, reserved []string) abstract.IncludeableFunc {
+	return func(table abstract.TableID) bool {
+		return !slices.Contains(reserved, table.Name) && objects.Include(table)
+	}
+}
 
 func isSystemTable(name string) bool {
 	return slices.Contains(systemTables, name)

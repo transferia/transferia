@@ -71,6 +71,10 @@ func (h *binlogHandler) OnPosSynced(pos mysql_driver.Position, set mysql_driver.
 }
 
 func (h *binlogHandler) OnDDL(nextPos mysql_driver.Position, queryEvent *mysql_replication.QueryEvent) error {
+	return h.onRoutedDDL(nextPos, queryEvent, nil)
+}
+
+func (h *binlogHandler) onRoutedDDL(nextPos mysql_driver.Position, queryEvent *mysql_replication.QueryEvent, tables []abstract.TableID) error {
 	if strings.Contains(string(queryEvent.Query), "create table if not exists __tm_keeper (") ||
 		strings.Contains(string(queryEvent.Query), "create table if not exists __tm_gtid_keeper (") {
 
@@ -112,7 +116,7 @@ func (h *binlogHandler) OnDDL(nextPos mysql_driver.Position, queryEvent *mysql_r
 		QueueMessageMeta: changeitem.QueueMessageMeta{TopicName: "", PartitionNum: 0, Offset: 0, Index: 0, SourcePositionV2: nil},
 	}
 	h.metrics.ChangeItems.Inc()
-	return h.delivery.DeliverDDL(ddl)
+	return h.delivery.DeliverDDL(ddl, string(queryEvent.Schema), tables)
 }
 
 func (h *binlogHandler) OnXID(nextPos mysql_driver.Position) error {
@@ -217,22 +221,24 @@ type publisher struct {
 }
 
 func (p *publisher) Run(sink abstract.AsyncSink) error {
-	return p.run(&standardDelivery{
-		sink:     sink,
-		queue:    &p.handler.queue,
-		ctx:      p.deliveryCtx,
-		interval: p.config.ReplicationFlushInterval,
-		logger:   p.logger,
-		metrics:  p.handler.metrics,
+	tables := excludeReservedTables(p.config, reservedBinlogTables)
+	return p.run(context.Background(), tables, &standardDelivery{
+		sink:            sink,
+		queue:           &p.handler.queue,
+		ctx:             p.deliveryCtx,
+		interval:        p.config.ReplicationFlushInterval,
+		logger:          p.logger,
+		metrics:         p.handler.metrics,
+		gtidReplication: p.gtidReplication,
 	})
 }
 
-func (p *publisher) run(delivery binlogDelivery) error {
+func (p *publisher) run(ctx context.Context, tables abstract.Includeable, delivery binlogDelivery) error {
 	defer p.Stop()
 	if p.stopped() {
 		return nil
 	}
-	sch, err := loadSchemaWithKeys(context.Background(), p.storage.DB, p.storage.keys, false, p.storage.database)
+	sch, err := loadSchemaWithKeys(ctx, p.storage.DB, p.storage.keys, false, p.storage.database)
 	if err != nil {
 		return xerrors.Errorf("failed to load schema: %w", err)
 	}
@@ -240,11 +246,11 @@ func (p *publisher) run(delivery binlogDelivery) error {
 	if err != nil {
 		return xerrors.Errorf("schema filter failed: %w", err)
 	}
-	if err := sch.CheckPrimaryKeys(p.config); err != nil {
+	if err := sch.CheckPrimaryKeys(tables); err != nil {
 		p.handler.metrics.Fatal.Inc()
 		return abstract.NewFatalError(err)
 	}
-	if err := coordinator.ReportFakePKey(p.cp, p.transferID, coordinator.FakePKeyStatusMessageCategory, sch.FakePkeyTables(p.config)); err != nil {
+	if err := coordinator.ReportFakePKey(p.cp, p.transferID, coordinator.FakePKeyStatusMessageCategory, sch.FakePkeyTables(tables)); err != nil {
 		return xerrors.Errorf("failed to report transfer warning: %w", err)
 	}
 
@@ -257,17 +263,24 @@ func (p *publisher) run(delivery binlogDelivery) error {
 		}
 	}
 	p.handler.delivery = delivery
+	finished := p.startFlusher()
+	streamErr := p.stream()
+	return p.finish(streamErr, finished)
+}
+
+func (p *publisher) startFlusher() <-chan flushResult {
 	finished := make(chan flushResult, 1)
 	go func() {
 		finished <- p.flusher()
 		// Interrupt an active reader, but don't turn a read error into
 		// an explicit stop while stream is returning it.
 		if p.canal.Ctx().Err() == nil {
-			p.Stop()
+			// A CDC reader may be waiting in DeliverDDL for a queue we no longer drain.
+			p.cancelDelivery()
+			p.canal.cancel()
 		}
 	}()
-	streamErr := p.stream()
-	return p.finish(streamErr, finished)
+	return finished
 }
 
 func (p *publisher) finish(streamErr error, finished <-chan flushResult) error {
@@ -298,7 +311,7 @@ func (p *publisher) stream() error {
 			}
 			return xerrors.Errorf("fatal canal error (binlog): %w", wrapped)
 		}
-		if !p.gtidReplication && p.stopped() && !abstract.IsFatal(err) {
+		if p.handler.delivery.IsStopError(err) {
 			p.logger.Info("publisher was stopped, exiting...")
 			return nil
 		}
@@ -339,6 +352,26 @@ func newSourceWithLocation(
 	sourceStats *stats.SourceStats,
 	location *time.Location,
 ) (abstract.Source, error) {
+	options := newPublisherOptions(standardTableKeys{useFake: src.UseFakePrimaryKey}, location)
+	p, err := newPublisher(context.Background(), src, transferID, objects, logger, registry, cp, failOnDecimal, sourceStats, options)
+	if err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+func newPublisher(
+	ctx context.Context,
+	src *MysqlSource,
+	transferID string,
+	objects *model.DataObjects,
+	logger log.Logger,
+	registry core_metrics.Registry,
+	cp coordinator.Coordinator,
+	failOnDecimal bool,
+	sourceStats *stats.SourceStats,
+	options publisherOptions,
+) (*publisher, error) {
 	var rollbacks util.Rollbacks
 	defer rollbacks.Do()
 
@@ -347,11 +380,11 @@ func newSourceWithLocation(
 		return nil, xerrors.Errorf("failed to create connection params: %w", err)
 	}
 
-	if location != nil {
-		connectionParams.Location = location
+	if options.location != nil {
+		connectionParams.Location = options.location
 	}
 
-	storage, err := NewStorage(src.ToStorageParams(), registry)
+	storage, err := newStorageWithKeys(ctx, src.ToStorageParams(), registry, options.keys)
 	if err != nil {
 		return nil, xerrors.Errorf("failed to create storage: %w", err)
 	}
@@ -383,15 +416,7 @@ func newSourceWithLocation(
 	if err != nil {
 		return nil, abstract.NewFatalError(xerrors.Errorf("to build exclude map: %w", err))
 	}
-	classify := func(id abstract.TableID) tableRoute {
-		if id.Name == TableTmKeeper || id.Name == TableTmGtidKeeper {
-			return skipTable
-		}
-		if !src.Include(id) || (len(includeObjects) > 0 && !includeObjects[id]) {
-			return skipTable
-		}
-		return rowsAndDDL
-	}
+	classify := options.classifier(src, includeObjects)
 
 	if connectionParams.TLS {
 		certPool, err := CreateCertPool(connectionParams.CertPEMFile, connectionParams.RootCAFiles)
@@ -451,6 +476,11 @@ func newSourceWithLocation(
 		return nil, xerrors.Errorf("Unable to check gtid mode: %w", err)
 	}
 
+	if check := options.check; check != nil {
+		if err := canal.checkReaderSettings(gtidReplication, check); err != nil {
+			return nil, xerrors.Errorf("check binlog reader settings: %w", err)
+		}
+	}
 	canal.SetEventHandler(handler)
 	// A read failure ends intake, but the last push and its checkpoint
 	// still belong to this attempt until Stop is called.

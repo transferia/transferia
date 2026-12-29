@@ -70,18 +70,22 @@ func calcChunkSize(totalRows uint64, totalSize uint64, initialChunkSize uint64) 
 	return chunkSize
 }
 
-func getTableRowsCountTableDataSizeInBytes(ctx context.Context, tx Queryable, table abstract.TableDescription) (uint64, uint64, error) {
-	var err error
-	var tableRowsCount uint64
-	err = tx.
-		QueryRowContext(ctx, `
-		SELECT
-			COALESCE(TABLE_ROWS, 0)
+func estimateTableRows(ctx context.Context, db Queryable, table abstract.TableID) (uint64, error) {
+	var count uint64
+	err := db.QueryRowContext(ctx, `
+		SELECT COALESCE(TABLE_ROWS, 0)
 		FROM information_schema.tables
-		WHERE TABLE_NAME = ? AND table_schema = ?`, table.Name, table.Schema).
-		Scan(&tableRowsCount)
+		WHERE TABLE_NAME = ? AND table_schema = ?`, table.Name, table.Namespace).Scan(&count)
 	if err != nil {
-		return 0, 0, xerrors.Errorf("unable to select table rows count: %w", err)
+		return 0, xerrors.Errorf("unable to select table rows count: %w", err)
+	}
+	return count, nil
+}
+
+func getTableRowsCountTableDataSizeInBytes(ctx context.Context, tx Queryable, table abstract.TableDescription) (uint64, uint64, error) {
+	tableRowsCount, err := estimateTableRows(ctx, tx, table.ID())
+	if err != nil {
+		return 0, 0, err
 	}
 
 	var tableDataSizeInBytes uint64
