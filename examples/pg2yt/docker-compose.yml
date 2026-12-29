@@ -36,7 +36,8 @@ services:
       APP_INSTALLATION: ""
 
   postgres:
-    image: debezium/postgres:11-alpine
+    build: ../../pkg/providers/postgres/pgrecipe/postgres15
+    command: ["postgres", "-c", "wal_level=logical", "-c", "output_plugin_libraries=wal2json"]
     container_name: postgres
     environment:
       POSTGRES_USER: postgres
@@ -45,7 +46,7 @@ services:
     ports:
       - "5432:5432"
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - postgres15_data:/var/lib/postgresql/data
       - ./init.sql:/docker-entrypoint-initdb.d/init.sql  # Mount the seed data script
 
   # Golang-based load generator for MySQL CRUD operations
@@ -77,4 +78,4 @@ services:
 
 volumes:
   clickhouse_data:
-  postgres_data:
+  postgres15_data:

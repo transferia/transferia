@@ -3,6 +3,7 @@ package pgrecipe
 import (
 	"bytes"
 	"context"
+	_ "embed"
 	"fmt"
 	"os"
 	"os/exec"
@@ -51,6 +52,9 @@ const (
 			r.relname
 		;`
 )
+
+//go:embed postgres15/Dockerfile
+var postgres15Dockerfile []byte
 
 type ContainerParams struct {
 	prefix      string
@@ -286,16 +290,23 @@ func PostgresContainer(opts ...ContainerOption) (*tc_postgres.PostgresContainer,
 	if postgresContainers[runOpts.prefix] {
 		return new(tc_postgres.PostgresContainer), nil
 	}
-	postgresContainers[runOpts.prefix] = true
 	if runOpts.err != nil {
 		return nil, xerrors.Errorf("unable to prepare recipe options: %w", runOpts.err)
+	}
+	dir, err := os.MkdirTemp("", "postgres15-")
+	if err != nil {
+		return nil, xerrors.Errorf("create PostgreSQL build context: %w", err)
+	}
+	defer os.RemoveAll(dir)
+	if err := os.WriteFile(filepath.Join(dir, "Dockerfile"), postgres15Dockerfile, 0o600); err != nil {
+		return nil, xerrors.Errorf("write PostgreSQL Dockerfile: %w", err)
 	}
 	pgc, err := tc_postgres.Prepare(
 		context.Background(),
 		tc_postgres.WithConfigFile(`
 log_min_error_statement = fatal
 listen_addresses = '*'
-shared_preload_libraries = 'decoderbufs'
+output_plugin_libraries = 'wal2json'
 wal_level = logical             # minimal, archive, hot_standby, or logical (change requires restart)
 max_wal_senders = 4             # max number of walsender processes (change requires restart)
 max_replication_slots = 64       # max number of replication slots (change requires restart)
@@ -303,7 +314,7 @@ max_replication_slots = 64       # max number of replication slots (change requi
 		tc_postgres.WithDatabase("postgres"),
 		tc_postgres.WithUsername("postgres"),
 		tc_postgres.WithPassword("123"),
-		tc_postgres.WithImage("debezium/postgres:11-alpine"),
+		tc_postgres.WithCustomDocker(testcontainers_go.FromDockerfile{Context: dir}),
 		tc_postgres.WithInitScripts(runOpts.initScripts...),
 		testcontainers_go.WithWaitStrategy(
 			wait.ForLog("database system is ready to accept connections").
@@ -335,6 +346,7 @@ max_replication_slots = 64       # max number of replication slots (change requi
 			return nil, xerrors.Errorf("unable to set PG_LOCAL_BIN_PATH env: %w", err)
 		}
 	}
+	postgresContainers[runOpts.prefix] = true
 	return pgc, nil
 }
 

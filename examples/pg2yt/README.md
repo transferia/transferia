@@ -70,6 +70,9 @@ This diagram introduces `subgraph` elements for grouping, rounded boxes, and adj
 
 ### Setup Instructions
 
+PostgreSQL 15 uses a fresh `postgres15_data` volume. The old PostgreSQL 11 volume stays intact.
+To keep your own data, export it from PostgreSQL 11 and restore it into PostgreSQL 15.
+
 1. **Clone the Repository**:
    ```bash
    git clone https://github.com/transferia/transferia

@@ -25,7 +25,7 @@ import (
 )
 
 var (
-	Source = *pgrecipe.RecipeSource()
+	Source = *pgrecipe.RecipeSource(pgrecipe.WithInitDir("source_dump"))
 
 	testTableName = "__test_num_table"
 	rowsCount     = uint64(10)
@@ -122,6 +122,7 @@ func TestDBLogProgressTracking(t *testing.T) {
 
 	tables, err := pgStorage.TableList(nil)
 	require.NoError(t, err)
+	require.Contains(t, tables, abstract.TableID{Namespace: "public", Name: testTableName})
 
 	task := &model.TransferOperation{OperationID: transferID}
 	cp.createErr = errors.New("register parts failed")

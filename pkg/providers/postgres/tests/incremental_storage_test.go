@@ -16,7 +16,6 @@ import (
 )
 
 func TestShardingStorage_IncrementalTable(t *testing.T) {
-	_ = pgrecipe.RecipeSource(pgrecipe.WithPrefix(""), pgrecipe.WithInitDir("test_scripts"))
 	srcPort, _ := strconv.Atoi(os.Getenv("PG_LOCAL_PORT"))
 	v := &provider_postgres.PgSource{
 		Hosts:    []string{"localhost"},
@@ -111,7 +110,7 @@ select md5(random()::text), $1 from generate_Series(1,10) as s;
 }
 
 func TestStorage_IncrementalInitialState(t *testing.T) {
-	src := pgrecipe.RecipeSource(pgrecipe.WithPrefix(""), pgrecipe.WithInitDir("test_scripts"))
+	src := pgrecipe.RecipeSource(pgrecipe.WithPrefix(""))
 	storage, err := provider_postgres.NewStorage(src.ToStorageParams(nil))
 	require.NoError(t, err)
 	t.Cleanup(storage.Close)

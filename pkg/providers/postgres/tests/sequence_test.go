@@ -15,7 +15,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/transferia/transferia/pkg/abstract"
 	provider_postgres "github.com/transferia/transferia/pkg/providers/postgres"
-	"github.com/transferia/transferia/pkg/providers/postgres/pgrecipe"
 )
 
 func connect(ctx context.Context, t *testing.T) *pgxpool.Pool {
@@ -52,7 +51,6 @@ func TestListSequencesInParallel(t *testing.T) {
 	if os.Getenv("USE_TESTCONTAINERS") == "1" {
 		t.Skip()
 	}
-	_ = pgrecipe.RecipeSource(pgrecipe.WithPrefix(""), pgrecipe.WithInitDir("test_scripts"))
 	ctx := context.Background()
 	pool := connect(ctx, t)
 	defer pool.Close()
@@ -76,7 +74,6 @@ func TestListSequencesInParallel(t *testing.T) {
 }
 
 func TestListSequences(t *testing.T) {
-	_ = pgrecipe.RecipeSource(pgrecipe.WithPrefix(""), pgrecipe.WithInitDir("test_scripts"))
 	ctx := context.Background()
 	pool := connect(ctx, t)
 	defer pool.Close()

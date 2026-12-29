@@ -43,7 +43,6 @@ func waitForUpdate(t *testing.T, counter *int, expectedCount int, timeout time.D
 func TestToastValuesFromOldKeys(t *testing.T) {
 	source := *pgrecipe.RecipeSource(
 		pgrecipe.WithPrefix(""),
-		pgrecipe.WithInitDir("init_source"),
 		pgrecipe.WithEdit(func(pg *provider_postgres.PgSource) {
 			pg.SlotID = "testslot_toast_value"
 			pg.DBTables = []string{"test_toast_table"}

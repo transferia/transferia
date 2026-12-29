@@ -40,7 +40,7 @@ func (p *Proxy) AddMessageHandler(handler MessageHandler) {
 	p.messageHandlers = append(p.messageHandlers, handler)
 }
 
-func (p *Proxy) Start() {
+func (p *Proxy) Start() int {
 	logger.Log.Infof("Starting proxy for PostgreSQL on %s", p.listenAddr)
 	ln, err := net.Listen("tcp", p.listenAddr)
 	if err != nil {
@@ -65,6 +65,7 @@ func (p *Proxy) Start() {
 			go p.handleConnection(clientConn)
 		}
 	}()
+	return ln.Addr().(*net.TCPAddr).Port
 }
 
 func (p *Proxy) Close() {
@@ -203,7 +204,21 @@ func relayUntilReady(frontend *pgproto3.Frontend, backend *pgproto3.Backend, con
 			return xerrors.Errorf("unable to send message to server: %w", err)
 		}
 
-		if _, ok := msg.(*pgproto3.ReadyForQuery); ok {
+		switch msg.(type) {
+		case *pgproto3.AuthenticationCleartextPassword, *pgproto3.AuthenticationMD5Password,
+			*pgproto3.AuthenticationSASL, *pgproto3.AuthenticationSASLContinue:
+			// PostgreSQL waits for the client's reply here. The auth type tells pgproto3 how to decode it.
+			if err := backend.SetAuthType(frontend.GetAuthType()); err != nil {
+				return xerrors.Errorf("unable to set authentication type: %w", err)
+			}
+			response, err := backend.Receive()
+			if err != nil {
+				return xerrors.Errorf("unable to receive authentication response: %w", err)
+			}
+			if err := frontend.Send(response); err != nil {
+				return xerrors.Errorf("unable to forward authentication response: %w", err)
+			}
+		case *pgproto3.ReadyForQuery:
 			logger.Log.Infof("Received ReadyForQuery from server (context: %s). Relay loop completed.", context)
 			return nil
 		}

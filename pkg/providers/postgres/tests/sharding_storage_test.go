@@ -14,12 +14,10 @@ import (
 	"github.com/transferia/transferia/pkg/abstract"
 	"github.com/transferia/transferia/pkg/abstract/model"
 	provider_postgres "github.com/transferia/transferia/pkg/providers/postgres"
-	"github.com/transferia/transferia/pkg/providers/postgres/pgrecipe"
 	proxy "github.com/transferia/transferia/tests/helpers/proxies/pg_proxy"
 )
 
 func TestShardingStorage_ShardTable(t *testing.T) {
-	_ = pgrecipe.RecipeSource(pgrecipe.WithPrefix(""), pgrecipe.WithInitDir("test_scripts"))
 	srcPort, _ := strconv.Atoi(os.Getenv("PG_LOCAL_PORT"))
 	v := &provider_postgres.PgSource{
 		Hosts:    []string{"127.0.0.1"},
@@ -29,20 +27,10 @@ func TestShardingStorage_ShardTable(t *testing.T) {
 		Port:     srcPort,
 		SlotID:   "testslot",
 	}
-	listenAddr := net.JoinHostPort(v.Hosts[0], strconv.Itoa(srcPort+1))
-	postgresAddr := net.JoinHostPort(v.Hosts[0], strconv.Itoa(srcPort))
-	v.Port = srcPort + 1
-	proxy := proxy.NewProxy(listenAddr, postgresAddr)
+	postgresAddr := net.JoinHostPort(v.Hosts[0], strconv.Itoa(v.Port))
+	proxy := proxy.NewProxy(net.JoinHostPort(v.Hosts[0], "0"), postgresAddr)
 	defer proxy.Close()
-	proxy.Start()
-	for range 5 {
-		conn, err := net.Dial("tcp", listenAddr)
-		if err == nil {
-			_ = conn.Close()
-			break
-		}
-		time.Sleep(1 * time.Second)
-	}
+	v.Port = proxy.Start()
 	v.WithDefaults()
 	require.NotEqual(t, 0, v.DesiredTableSize)
 	storage, err := provider_postgres.NewStorage(v.ToStorageParams(nil))
