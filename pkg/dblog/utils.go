@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -91,27 +92,23 @@ func PKeysToStringArr(item *abstract.ChangeItem, primaryKey []string, converter 
 
 	fastTableSchema := changeitem.MakeFastTableSchema(item.TableSchema.Columns())
 	var columnNamesIndices map[string]int
-
-	keysChanged := item.KeysChanged() || item.Kind == abstract.DeleteKind
-	if keysChanged {
+	values := item.ColumnValues
+	if item.KeysChanged() || item.Kind == abstract.DeleteKind {
 		columnNamesIndices = make(map[string]int, len(item.OldKeys.KeyNames))
-
 		for i, columnName := range item.OldKeys.KeyNames {
 			columnNamesIndices[columnName] = i
 		}
+		values = item.OldKeys.KeyValues
 	} else {
 		columnNamesIndices = item.ColumnNameIndices()
 	}
 
 	for i, key := range primaryKey {
-
-		var itemVal interface{}
-		if keysChanged {
-			itemVal = item.OldKeys.KeyValues[columnNamesIndices[key]]
-		} else {
-			itemVal = item.ColumnValues[columnNamesIndices[key]]
+		index, ok := columnNamesIndices[key]
+		if !ok || index >= len(values) {
+			return nil, xerrors.Errorf("missing primary key column %q in %s", key, item.Kind)
 		}
-
+		itemVal := values[index]
 		itemColSchema := fastTableSchema[changeitem.ColumnName(key)]
 
 		strVal, err := converter(itemVal, itemColSchema)
@@ -173,10 +170,21 @@ func stringArrToString(stringArray []string, separator string) string {
 	return builder.String()
 }
 
+// MissingWritableColumn identifies partial WAL images for both part routing
+// and snapshot reconciliation. Generated columns may be omitted; NULL is a value.
+func MissingWritableColumn(item *abstract.ChangeItem) (string, bool) {
+	for _, column := range item.TableSchema.Columns() {
+		if column.Expression == "" && !slices.Contains(item.ColumnNames, column.ColumnName) {
+			return column.ColumnName, true
+		}
+	}
+	return "", false
+}
+
 func ResolveChunkMapFromArr(items []abstract.ChangeItem, primaryKey []string, converter ChangeItemConverter, keyImages ChangeKeyImages) (map[string]abstract.ChangeItem, error) {
 	chunk := make(map[string]abstract.ChangeItem, len(items))
 	for i := range items {
-		_, key, err := resolveChangeKeyImages(&items[i], primaryKey, converter, keyImages, false)
+		_, key, err := resolveChangeKeyImages(&items[i], primaryKey, converter, keyImages)
 		if err != nil {
 			return nil, xerrors.Errorf("failed to resolve snapshot key: %w", err)
 		}
@@ -185,7 +193,7 @@ func ResolveChunkMapFromArr(items []abstract.ChangeItem, primaryKey []string, co
 	return chunk, nil
 }
 
-func resolveChangeKeyImages(item *abstract.ChangeItem, primaryKey []string, converter ChangeItemConverter, keyImages ChangeKeyImages, separateKeyImages bool) (oldKey, newKey string, err error) {
+func resolveChangeKeyImages(item *abstract.ChangeItem, primaryKey []string, converter ChangeItemConverter, keyImages ChangeKeyImages) (oldKey, newKey string, err error) {
 	if keyImages != nil {
 		return keyImages(item)
 	}
@@ -195,14 +203,7 @@ func resolveChangeKeyImages(item *abstract.ChangeItem, primaryKey []string, conv
 		values, err := PKeysToStringArr(&image, primaryKey, converter)
 		return stringArrToString(values, defaultSeparator), err
 	}
-	if !separateKeyImages {
-		key, err := keyForKind(item.Kind)
-		if err != nil {
-			return "", "", xerrors.Errorf("resolve primary key: %w", err)
-		}
-		return "", key, nil
-	}
-	// A part must suppress snapshot rows at both ends of a primary-key update.
+	// A primary-key move can supersede rows at either end of the move.
 	if item.Kind == abstract.UpdateKind || item.Kind == abstract.DeleteKind {
 		oldKey, err = keyForKind(abstract.DeleteKind)
 		if err != nil {

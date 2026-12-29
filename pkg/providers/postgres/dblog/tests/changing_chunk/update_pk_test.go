@@ -2,6 +2,7 @@ package changing_chunk
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"testing"
 
@@ -106,5 +107,17 @@ func TestUpdateKey(t *testing.T) {
 	err = storage.LoadTable(context.Background(), *numTable, pusher)
 	require.NoError(t, err)
 
-	require.Equal(t, numberOfUpdates, len(output))
+	// UPDATE by the old PK may affect zero rows on an empty destination.
+	// Each moved key must also arrive as a complete snapshot row before S.
+	var want, got []string
+	for i := 1; i <= numberOfUpdates; i++ {
+		values := fmt.Sprintf(":%d:%d", i-10, i)
+		want = append(want, string(abstract.UpdateKind)+values, string(abstract.InsertKind)+values)
+	}
+	for _, item := range output {
+		require.Equal(t, []string{"id", "num"}, item.ColumnNames)
+		require.Len(t, item.ColumnValues, 2)
+		got = append(got, fmt.Sprintf("%s:%v:%v", item.Kind, item.ColumnValues[0], item.ColumnValues[1]))
+	}
+	require.ElementsMatch(t, want, got)
 }

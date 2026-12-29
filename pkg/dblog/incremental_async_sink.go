@@ -3,7 +3,6 @@ package dblog
 import (
 	"context"
 
-	"github.com/google/uuid"
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/pkg/abstract"
 	"github.com/transferia/transferia/pkg/util"
@@ -11,23 +10,11 @@ import (
 	xmaps "golang.org/x/exp/maps"
 )
 
-// incrementalWindow tracks the open watermark window and how a part scan stops.
+// incrementalWindow tracks scan completion across snapshot pages.
 type incrementalWindow struct {
-	inWindow        bool
 	isLastIncrement bool
 	partComplete    bool
-	partScanErr     error
-}
-
-// snapshotChunk is one snapshot page. WAL deletes remove its rows by primary key.
-type snapshotChunk struct {
-	primaryKey    []string
-	rowCount      uint64
-	rows          map[string]abstract.ChangeItem
-	itemConverter ChangeItemConverter
-	// keyImages returns both original primary-key images before WAL routing.
-	// Those images index the snapshot chunk and remove its rows. Nil uses the default key encoding.
-	keyImages ChangeKeyImages
+	scanErr         error
 }
 
 // sinkHooks are the callbacks the sink uses to publish a closed chunk and the WAL around it.
@@ -49,9 +36,9 @@ type IncrementalAsyncSink struct {
 	tableID       abstract.TableID // tableID of transferring table
 	tableIterator *IncrementalIterator
 
-	window incrementalWindow
-	chunk  snapshotChunk
-	hooks  sinkHooks
+	window           incrementalWindow
+	conflictResolver chunkConflictResolver
+	hooks            sinkHooks
 }
 
 func NewIncrementalAsyncSink(
@@ -60,9 +47,7 @@ func NewIncrementalAsyncSink(
 	signalTable SignalTable,
 	table abstract.TableID,
 	tableIterator *IncrementalIterator,
-	primaryKey []string,
 	chunk map[string]abstract.ChangeItem,
-	itemConverter ChangeItemConverter,
 	stopCallback func(),
 	outputPusher abstract.Pusher,
 	chunkCompletionCallback func(uint64),
@@ -76,18 +61,11 @@ func NewIncrementalAsyncSink(
 		tableID:       table,
 		tableIterator: tableIterator,
 		window: incrementalWindow{
-			inWindow:        false,
 			isLastIncrement: false,
 			partComplete:    false,
-			partScanErr:     nil,
+			scanErr:         nil,
 		},
-		chunk: snapshotChunk{
-			primaryKey:    primaryKey,
-			rowCount:      uint64(len(chunk)),
-			rows:          chunk,
-			itemConverter: itemConverter,
-			keyImages:     keyImages,
-		},
+		conflictResolver: newChunkConflictResolver(chunk, keyImages),
 		hooks: sinkHooks{
 			stopCallback:            stopCallback,
 			outputPusher:            outputPusher,
@@ -101,32 +79,13 @@ func (s *IncrementalAsyncSink) Close() error {
 	return nil
 }
 
-func (s *IncrementalAsyncSink) isExpectedWatermarkOfType(watermarkType WatermarkType) bool {
-	if s.window.inWindow {
-		return watermarkType == HighWatermarkType || (s.tableIterator.IsPartScan && watermarkType == TerminalHighWatermarkType)
-	} else {
-		return watermarkType == LowWatermarkType
-	}
-}
-
-func (s *IncrementalAsyncSink) expectedUUID() uuid.UUID {
-	if s.window.inWindow {
-		return s.tableIterator.HighWatermarkUUID
-	} else {
-		return s.tableIterator.LowWatermarkUUID
-	}
-}
-
 func (s *IncrementalAsyncSink) AsyncPush(items []abstract.ChangeItem) chan error {
-	if s.window.partComplete || s.window.partScanErr != nil {
-		return util.MakeChanWithError(s.window.partScanErr)
+	if s.window.partComplete || s.window.scanErr != nil {
+		return util.MakeChanWithError(s.window.scanErr)
 	}
-	err := s.applyBatch(items)
-	if s.tableIterator.IsPartScan {
-		// Streaming can dispatch another batch before its ack loop sees this error.
-		s.window.partScanErr = err
-	}
-	return util.MakeChanWithError(err)
+	// Streaming can dispatch another batch before its ack loop sees this error.
+	s.window.scanErr = s.applyBatch(items)
+	return util.MakeChanWithError(s.window.scanErr)
 }
 
 func (s *IncrementalAsyncSink) applyBatch(items []abstract.ChangeItem) error {
@@ -141,66 +100,39 @@ func (s *IncrementalAsyncSink) applyBatch(items []abstract.ChangeItem) error {
 			continue
 		}
 
-		if ok, watermarkType := s.signalTable.IsWatermark(&item, s.tableID, s.expectedUUID()); ok && !sawFinalWatermark {
+		if ok, watermarkType := s.signalTable.IsWatermark(&item, s.tableID, s.conflictResolver.expectedUUID(s.tableIterator)); ok && !sawFinalWatermark {
 			s.logger.Infof("watermark found: %s", watermarkType)
 
-			if !s.isExpectedWatermarkOfType(watermarkType) {
+			if !s.conflictResolver.expects(watermarkType, s.tableIterator.IsPartScan) {
 				continue
 			}
 
-			if s.window.inWindow {
-				s.window.inWindow = false
-
-				if err := s.pushChunk(); err != nil {
-					return err
-				}
-
-				if watermarkType == TerminalHighWatermarkType || s.window.isLastIncrement {
-					sawFinalWatermark = true
-					if s.tableIterator.IsPartScan {
-						break // Main delivers WAL after T.
-					}
-					continue
-				}
-
-				chunk, err := s.tableIterator.Next(s.ctx)
-				if err != nil {
-					return xerrors.Errorf("read next DBLog chunk: %w", err)
-				}
-
-				s.chunk.rows, err = ResolveChunkMapFromArr(chunk, s.chunk.primaryKey, s.chunk.itemConverter, s.chunk.keyImages)
-				if err != nil {
-					return xerrors.Errorf("index next DBLog chunk by primary key: %w", err)
-				}
-
-				s.chunk.rowCount = uint64(len(s.chunk.rows))
-				if !s.tableIterator.IsPartScan {
-					s.window.isLastIncrement = len(s.chunk.rows) != int(s.tableIterator.limit)
-				}
-
-			} else {
-				s.window.inWindow = true
-			}
-
-		} else {
-			if abstract.IsSystemTable(item.Table) {
-				s.logger.Infof("skipping push of system table event: %s", item.Table)
+			if watermarkType == LowWatermarkType {
+				s.conflictResolver.onLow()
 				continue
 			}
-
-			wal = append(wal, item)
-			if item.TableID() != s.tableID || !s.window.inWindow {
-				continue
-			}
-
-			oldKey, newKey, err := resolveChangeKeyImages(&item, s.chunk.primaryKey, s.chunk.itemConverter, s.chunk.keyImages, s.tableIterator.IsPartScan)
+			var err error
+			wal, sawFinalWatermark, err = s.closeWindow(watermarkType, wal)
 			if err != nil {
-				return xerrors.Errorf("resolve WAL key images: %w", err)
+				return xerrors.Errorf("close snapshot window for %s: %w", s.tableID.Fqtn(), err)
 			}
-			// Both original keys supersede snapshot rows, even when WAL routing drops an effect.
-			delete(s.chunk.rows, oldKey)
-			delete(s.chunk.rows, newKey)
+			if sawFinalWatermark && s.tableIterator.IsPartScan {
+				break // Main delivers WAL after T.
+			}
+			continue
 		}
+
+		if abstract.IsSystemTable(item.Table) {
+			s.logger.Infof("skipping push of system table event: %s", item.Table)
+			continue
+		}
+		if item.TableID() == s.tableID && item.IsRowEvent() {
+			if err := s.conflictResolver.onRow(s.ctx, s.tableIterator, &item); err != nil {
+				return xerrors.Errorf("reconcile snapshot for %s with WAL at LSN %d: %w", s.tableID.Fqtn(), item.LSN, err)
+			}
+		}
+		// Polling must be able to acknowledge WAL without waiting for H.
+		wal = append(wal, item)
 	}
 
 	if err := s.pushWAL(wal); err != nil {
@@ -219,8 +151,35 @@ func (s *IncrementalAsyncSink) applyBatch(items []abstract.ChangeItem) error {
 	return nil
 }
 
-func (s *IncrementalAsyncSink) pushChunk() error {
-	if err := s.hooks.outputPusher(xmaps.Values(s.chunk.rows)); err != nil {
+// closeWindow returns the unflushed WAL and whether the scan is complete.
+func (s *IncrementalAsyncSink) closeWindow(mark WatermarkType, wal []abstract.ChangeItem) ([]abstract.ChangeItem, bool, error) {
+	iter := s.tableIterator
+	chunk, err := s.conflictResolver.onHigh(s.ctx, iter, mark)
+	if err != nil {
+		return nil, false, xerrors.Errorf("reconcile snapshot at %s: %w", mark, err)
+	}
+	if chunk == nil {
+		return wal, false, nil // another lookup is in flight
+	}
+	if chunk.reread && len(wal) != 0 {
+		if err := s.pushWAL(wal); err != nil {
+			return nil, false, xerrors.Errorf("apply WAL before refreshed snapshot: %w", err)
+		}
+		wal = nil
+	}
+	if err := s.pushChunk(chunk); err != nil {
+		return nil, false, xerrors.Errorf("complete snapshot chunk: %w", err)
+	}
+	if mark == TerminalHighWatermarkType || s.window.isLastIncrement {
+		return wal, true, nil
+	}
+
+	s.window.isLastIncrement, err = s.conflictResolver.nextPage(s.ctx, iter)
+	return wal, false, err
+}
+
+func (s *IncrementalAsyncSink) pushChunk(chunk *snapshotChunk) error {
+	if err := s.hooks.outputPusher(xmaps.Values(chunk.rows)); err != nil {
 		return xerrors.Errorf("failed to push chunk: %w", err)
 	}
 
@@ -229,7 +188,7 @@ func (s *IncrementalAsyncSink) pushChunk() error {
 	}
 
 	if s.hooks.chunkCompletionCallback != nil {
-		s.hooks.chunkCompletionCallback(s.chunk.rowCount)
+		s.hooks.chunkCompletionCallback(chunk.rowCount)
 	}
 
 	return nil

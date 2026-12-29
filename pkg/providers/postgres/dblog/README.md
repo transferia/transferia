@@ -123,6 +123,18 @@ delivers an upsert for 51.
 The WAL filter emits every owned row effect in input order, including repeated
 writes to the same primary key.
 
+With `REPLICA IDENTITY DEFAULT`, an `UPDATE` can omit unchanged TOAST values.
+For an unchanged key in the chunk, the worker forwards the partial `UPDATE`
+and rereads just the affected keys in a new `L`–`H` (or `L`–`T`) window.
+Other rows stay under WAL reconciliation, including between windows. Conflicts
+repeat the lookup without moving the cursor. The worker applies WAL through
+the final window, writes the chunk, then saves `S` once. Unsharded DBLog
+follows unwritten rows to their new keys. A move can cross the previous
+cursor, so before acknowledging it the worker clears the resume bound in `S`.
+A crash before the next checkpoint then restarts the table from the beginning.
+Sharded key moves require a full
+new image; use `REPLICA IDENTITY FULL` if the key can change.
+
 ## Recovery and completion
 
 The secondary resumes its SQL scan from the key stored in `S`. If it finds

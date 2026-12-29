@@ -2,6 +2,7 @@ package dblog
 
 import (
 	"context"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/transferia/transferia/library/go/core/xerrors"
@@ -76,10 +77,26 @@ func (i *IncrementalIterator) Next(ctx context.Context) ([]abstract.ChangeItem, 
 	pkFilter := MakeNextWhereStatement(keyColumns, i.lowBound)
 	i.tableQuery.Filter = abstract.FiltersIntersection(i.baseFilter, pkFilter)
 	i.logger.Infof("IncrementalIterator::Next - i.tableQuery.Filter: %s", i.tableQuery.Filter)
-	return i.loadTablePart(ctx)
+	return i.readWindow(ctx, *i.tableQuery, "")
 }
 
-func (i *IncrementalIterator) loadTablePart(ctx context.Context) ([]abstract.ChangeItem, error) {
+// reread opens a new window for the conflicting keys, not a new page. Neither
+// the cursor nor the original H/T decision depends on how many rows still exist.
+func (i *IncrementalIterator) reread(ctx context.Context, tuples []string, closingMark WatermarkType) ([]abstract.ChangeItem, error) {
+	query := *i.tableQuery
+	columns := query.QuotedPrimaryKey
+	if columns == nil {
+		for _, name := range i.pkColNames {
+			columns = append(columns, `"`+strings.ReplaceAll(name, `"`, `""`)+`"`)
+		}
+	}
+	keys := abstract.WhereStatement(MakeSQLTuple(columns) + " IN " + MakeSQLTuple(tuples))
+	query.Filter = abstract.FiltersIntersection(i.baseFilter, keys)
+	query.Offset, query.Limit = 0, uint64(len(tuples))
+	return i.readWindow(ctx, query, closingMark)
+}
+
+func (i *IncrementalIterator) readWindow(ctx context.Context, query tablequery.TableQuery, closingMark WatermarkType) ([]abstract.ChangeItem, error) {
 	lowWatermarkUUID, err := i.signalTable.CreateWatermark(ctx, i.tableQuery.TableID, LowWatermarkType, i.lowBound)
 	if err != nil {
 		return nil, xerrors.Errorf("Failed to create watermark when selecting chunk: %w", err)
@@ -89,46 +106,43 @@ func (i *IncrementalIterator) loadTablePart(ctx context.Context) ([]abstract.Cha
 
 	i.LowWatermarkUUID = lowWatermarkUUID
 
-	chunk := make([]abstract.ChangeItem, 0, i.limit)
-
+	chunk := make([]abstract.ChangeItem, 0, query.Limit)
 	chunkPusher := func(items []abstract.ChangeItem) error {
-		if len(items) > 0 {
-			lastItem := items[len(items)-1]
-			lastKeyValue, err := PKeysToStringArr(&lastItem, i.pkColNames, i.itemConverter)
-			if err != nil {
-				return xerrors.Errorf("unable to get key value: %w", err)
-			}
-
-			i.lowBound = lastKeyValue
-		}
-
 		chunk = append(chunk, items...)
 
 		return nil
 	}
 
 	if reader, ok := i.storage.(WatermarkedChunkReader); ok {
-		err = reader.LoadChunkAfterWatermark(ctx, *i.tableQuery, lowWatermarkUUID, chunkPusher)
+		err = reader.LoadChunkAfterWatermark(ctx, query, lowWatermarkUUID, chunkPusher)
 	} else {
-		err = i.storage.LoadQueryTable(ctx, *i.tableQuery, chunkPusher)
+		err = i.storage.LoadQueryTable(ctx, query, chunkPusher)
 	}
 	if err != nil {
 		return nil, xerrors.Errorf("unable to load table: %s, err: %w", i.tableQuery.TableID, err)
 	}
 
+	if closingMark == "" {
+		if len(chunk) != 0 {
+			lastKey, err := PKeysToStringArr(&chunk[len(chunk)-1], i.pkColNames, i.itemConverter)
+			if err != nil {
+				return nil, xerrors.Errorf("unable to get key value: %w", err)
+			}
+			i.lowBound = lastKey
+		}
+		closingMark = HighWatermarkType
+		if i.IsPartScan && uint64(len(chunk)) < i.limit {
+			closingMark = TerminalHighWatermarkType
+		}
+	}
 	if len(chunk) != 0 {
 		for _, opt := range i.betweenMarksOpts {
 			opt()
 		}
 	}
-
-	highWatermarkType := WatermarkType(HighWatermarkType)
-	if i.IsPartScan && uint64(len(chunk)) < i.limit {
-		highWatermarkType = TerminalHighWatermarkType
-	}
-	highWatermarkUUID, err := i.signalTable.CreateWatermark(ctx, i.tableQuery.TableID, highWatermarkType, i.lowBound)
+	highWatermarkUUID, err := i.signalTable.CreateWatermark(ctx, i.tableQuery.TableID, closingMark, i.lowBound)
 	if err != nil {
-		return nil, xerrors.Errorf("Failed to create watermark when selecting chunk")
+		return nil, xerrors.Errorf("create closing watermark: %w", err)
 	}
 
 	i.logger.Infof("created high watermark, uuid: %s", highWatermarkUUID.String())

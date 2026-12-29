@@ -138,6 +138,27 @@ func TestWALUpdateOwners(t *testing.T) {
 	require.ErrorContains(t, err, "missing writable column")
 	require.ErrorContains(t, err, "REPLICA IDENTITY FULL")
 
+	// A subsequent in-place update must not turn an omitted value into NULL.
+	inPlace := update
+	inPlace.OldKeys = abstract.OldKeysType{KeyNames: []string{"id"}, KeyValues: []any{int32(10)}}
+	changes, err := entering.Normalize(t.Context(), []abstract.ChangeItem{inPlace})
+	require.NoError(t, err)
+	require.Len(t, changes, 1)
+	require.Equal(t, abstract.UpdateKind, changes[0].Kind)
+	require.Equal(t, high.ID, changes[0].PartID)
+	require.Equal(t, inPlace.OldKeys, changes[0].OldKeys)
+	require.Equal(t, []string{"id"}, changes[0].ColumnNames)
+
+	// Omitting a generated column does not prevent an upsert, even for an explicit NULL.
+	inPlace.TableSchema = abstract.NewTableSchema([]abstract.ColSchema{column, {ColumnName: "payload"}, {ColumnName: "size", Expression: "length(payload)"}})
+	inPlace.ColumnNames = []string{"id", "payload"}
+	inPlace.ColumnValues = []any{int32(10), nil}
+	changes, err = entering.Normalize(t.Context(), []abstract.ChangeItem{inPlace})
+	require.NoError(t, err)
+	require.Len(t, changes, 1)
+	require.Equal(t, abstract.InsertKind, changes[0].Kind)
+	require.Equal(t, inPlace.ColumnValues, changes[0].ColumnValues)
+
 	high.Lower = nil
 	overlapping, err := NewWALFilter([]Part{low, high})
 	require.NoError(t, err)

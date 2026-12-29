@@ -7,6 +7,7 @@ import (
 
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/pkg/abstract"
+	"github.com/transferia/transferia/pkg/dblog"
 )
 
 type walPart struct {
@@ -170,15 +171,11 @@ func (f *WALFilter) Normalize(ctx context.Context, items []abstract.ChangeItem) 
 			result = append(result, deletion)
 		}
 		if newOwner != nil {
-			if err := validateWritableImage(item); err != nil {
-				return nil, xerrors.Errorf("new image for %s at LSN %d: %w", item.TableID().Fqtn(), item.LSN, err)
+			write, err := normalizeWrite(item, sameKey, newOwner, oldKey)
+			if err != nil {
+				return nil, xerrors.Errorf("new image for %s at LSN %d: %w", table.Fqtn(), item.LSN, err)
 			}
-			upsert := *item
-			upsert.Kind = abstract.InsertKind
-			// Dropping the old FULL image makes the sink write all restored columns.
-			upsert.OldKeys = abstract.EmptyOldKeys()
-			upsert.PartID = newOwner.id
-			result = append(result, upsert)
+			result = append(result, write)
 		}
 	}
 	// The sink may keep or modify the outgoing slices. Each change owns its copy.
@@ -261,24 +258,27 @@ func findKeyOwner(parts []walPart, key []any) (*walPart, []localKeyValue, error)
 	return owner, values, nil
 }
 
-func validateWritableImage(item *abstract.ChangeItem) error {
-	columns := item.TableSchema.Columns()
-	if len(columns) == 0 {
-		return xerrors.Errorf("emission schema is missing")
+func normalizeWrite(item *abstract.ChangeItem, sameKey bool, owner *walPart, oldKey []any) (abstract.ChangeItem, error) {
+	if len(item.TableSchema.Columns()) == 0 {
+		return abstract.ChangeItem{}, xerrors.Errorf("emission schema is missing")
 	}
-	// Presence is independent of the value: an explicit SQL NULL is complete.
-	// Generated columns remain under the PostgreSQL sink's existing logic.
-	for _, column := range columns {
-		if column.Expression != "" {
-			continue
+	write := *item
+	write.PartID = owner.id
+	if name, missing := dblog.MissingWritableColumn(item); missing {
+		if sameKey {
+			// Outside a snapshot collision, keep omitted TOAST values on the destination.
+			// An UPDATE moving a key, in contrast, must supply the entire new row.
+			write.OldKeys = abstract.OldKeysType{KeyNames: owner.primaryKey, KeyValues: oldKey, KeyTypes: nil}
+			return write, nil
 		}
-		if !slices.Contains(item.ColumnNames, column.ColumnName) {
-			if item.Kind == abstract.UpdateKind {
-				return abstract.NewFatalError(xerrors.Errorf("missing writable column %q in UPDATE. "+
-					"For unchanged TOAST values, set REPLICA IDENTITY FULL on %s and start a new snapshot", column.ColumnName, item.TableID().Fqtn()))
-			}
-			return xerrors.Errorf("missing writable column %q", column.ColumnName)
+		if item.Kind == abstract.UpdateKind {
+			return abstract.ChangeItem{}, abstract.NewFatalError(xerrors.Errorf("missing writable column %q in UPDATE. "+
+				"For unchanged TOAST values, set REPLICA IDENTITY FULL on %s and start a new snapshot", name, item.TableID().Fqtn()))
 		}
+		return abstract.ChangeItem{}, xerrors.Errorf("missing writable column %q", name)
 	}
-	return nil
+	write.Kind = abstract.InsertKind
+	// Dropping the old FULL image makes the sink write all restored columns.
+	write.OldKeys = abstract.EmptyOldKeys()
+	return write, nil
 }
