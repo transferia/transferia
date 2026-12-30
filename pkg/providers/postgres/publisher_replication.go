@@ -86,7 +86,23 @@ func (p *replication) Run(sink abstract.AsyncSink) error {
 	runErr := p.run(parseQ)
 
 	parseQ.Close()
-	return multierr.Combine(runErr, parseQ.Error())
+	queueErr := parseQ.Error()
+	if runErr != nil && queueErr == nil {
+		// Closing the queue can cancel the wait for a sink acknowledgment.
+		if _, pending := p.sequencer.MinPendingLSN(); pending {
+			// Leave the error unspecified so a source reply alone cannot clear a possible write failure.
+			return xerrors.Errorf("WAL stream stopped with unconfirmed writes: %w", runErr)
+		}
+	}
+	return walResult(runErr, queueErr)
+}
+
+func walResult(runErr, queueErr error) error {
+	// A source reply cannot prove recovery if the queue also failed.
+	if queueErr == nil && isReadConnectionLoss(runErr) {
+		return coded.Errorf(error_codes.NetworkUnreachable, "PostgreSQL replication connection lost: %w", runErr)
+	}
+	return multierr.Combine(runErr, queueErr)
 }
 
 func (p *replication) run(parseQ parsequeue.WaitableQueue[[]abstract.ChangeItem]) error {

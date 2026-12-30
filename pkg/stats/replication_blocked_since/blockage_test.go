@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/transferia/transferia/library/go/core/metrics/solomon"
+	"github.com/transferia/transferia/pkg/errors/codes"
 )
 
 func TestLastErrorSurvivesRecovery(t *testing.T) {
@@ -31,6 +32,26 @@ func TestLastErrorSurvivesRecovery(t *testing.T) {
 	require.Equal(t, float64(200), lastError())
 	blockage.Close()
 	require.Nil(t, lastError())
+}
+
+func TestNetworkRetryPreservesUnresolvedFailure(t *testing.T) {
+	for _, stage := range []string{"read", "push", "unknown", "sink_init"} {
+		registry := solomon.NewRegistry(nil)
+		blockage := New(registry)
+		blockage.Failed(codes.Unspecified.ID(), stage, false, time.Unix(100, 0))
+		blockage.Failed(codes.PostgresKeeperLockLost.ID(), "read", false, time.Unix(105, 0))
+		blockage.Failed(codes.NetworkUnreachable.ID(), "read", false, time.Unix(110, 0))
+		values, err := registry.Gather()
+		require.NoError(t, err)
+		var active []string
+		for _, m := range values.List() {
+			if m.Name() == "replication.blocked_since" && m.Value().(float64) > 0 {
+				active = append(active, m.Labels()["error_code"]+"/"+m.Labels()["stage"])
+			}
+		}
+		require.Equal(t, []string{codes.Unspecified.ID() + "/" + stage}, active)
+		blockage.Close()
+	}
 }
 
 func TestReplicationBlockageAcrossAttempts(t *testing.T) {

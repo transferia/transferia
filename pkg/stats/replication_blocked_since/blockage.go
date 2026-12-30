@@ -68,6 +68,10 @@ func (b *ReplicationBlockage) Failed(code, stage string, fatal bool, now time.Ti
 	b.lastErrorAt.With(nil).Set(float64(now.Unix()))
 	if b.since == 0 {
 		b.since = now.Unix()
+	} else if !fatal && isRecoverableRead(code, stage) && !isRecoverableRead(b.code, b.stage) &&
+		coded.GetResponsibility(coded.Code(b.code)) != coded.User {
+		// A source reply cannot clear an earlier failure visible to the on-call alert.
+		return
 	}
 	outcome := "retry"
 	if fatal {
@@ -77,6 +81,10 @@ func (b *ReplicationBlockage) Failed(code, stage string, fatal bool, now time.Ti
 		code = codes.Unspecified.ID()
 	}
 	b.set(outcome, code, stage, b.since)
+}
+
+func isRecoverableRead(code, stage string) bool {
+	return stage == "read" && (code == codes.NetworkUnreachable.ID() || code == codes.PostgresKeeperLockLost.ID())
 }
 
 // OnNextSuccessfulPush returns a recovery callback scoped to this attempt.

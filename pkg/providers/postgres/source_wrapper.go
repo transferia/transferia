@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"io"
+	"net"
 	"time"
 
 	"github.com/jackc/pgx/v4/pgxpool"
@@ -177,6 +178,9 @@ func (w *Worker) keeperFailure(err error) error {
 	if xerrors.Is(err, ErrConsumerLocked) {
 		return errors.CategorizedErrorf(categories.Source, "consumer keeper lock lost: %w", coded.New(error_codes.PostgresKeeperLockLost, err))
 	}
+	if isReadConnectionLoss(err) {
+		return errors.CategorizedErrorf(categories.Source, "consumer keeper connection lost: %w", coded.New(error_codes.NetworkUnreachable, err))
+	}
 	// A DBLog snapshot treats nil as successful completion of the table.
 	if err != nil && w.dbLogSnapshot {
 		return xerrors.Errorf("consumer keeper failed: %w", err)
@@ -184,6 +188,17 @@ func (w *Worker) keeperFailure(err error) error {
 	// Other failures keep the existing replication retry policy. Some raw
 	// PostgreSQL errors would otherwise restart the entire dataplane.
 	return nil
+}
+
+func isReadConnectionLoss(err error) bool {
+	var existing coded.CodedError
+	if abstract.IsFatal(err) || xerrors.As(err, &existing) {
+		return false
+	}
+	var networkErr *net.OpError
+	return xerrors.As(err, &networkErr) ||
+		xerrors.Is(err, io.EOF) || xerrors.Is(err, io.ErrUnexpectedEOF) ||
+		pgerrors.IsPgError(err, "08006")
 }
 
 func (w *Worker) Stop() {

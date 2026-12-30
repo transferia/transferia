@@ -1,6 +1,9 @@
 package postgres
 
 import (
+	"io"
+	"net"
+	"os"
 	"testing"
 
 	"github.com/jackc/pgconn"
@@ -42,6 +45,34 @@ func TestKeeperPermissionDenied(t *testing.T) {
 			require.False(t, abstract.IsFatal(err))
 		})
 	}
+}
+
+func TestPostgresReadConnectionLoss(t *testing.T) {
+	for _, cause := range []error{
+		&net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded},
+		&net.OpError{Op: "write", Net: "tcp", Err: io.ErrUnexpectedEOF},
+		&pgconn.PgError{Code: "08006", Message: "connection failure"},
+	} {
+		for _, snapshot := range []bool{false, true} {
+			worker := &Worker{dbLogSnapshot: snapshot}
+			err := worker.keeperFailure(xerrors.Errorf("keeper: %w", cause))
+			require.ErrorIs(t, err, cause)
+			require.Equal(t, codes.NetworkUnreachable, errors.ToTransferStatusMessage(err).Code)
+			require.Equal(t, "read", blockagemetrics.FailureStage(err))
+			require.False(t, abstract.IsFatal(err))
+		}
+		err := walResult(cause, nil)
+		require.ErrorIs(t, err, cause)
+		require.Equal(t, codes.NetworkUnreachable, errors.ToTransferStatusMessage(err).Code)
+		pushErr := xerrors.New("push failed")
+		combined := walResult(cause, pushErr)
+		require.ErrorIs(t, combined, cause)
+		require.ErrorIs(t, combined, pushErr)
+		require.False(t, codes.NetworkUnreachable.Contains(combined))
+	}
+	fatal := abstract.NewFatalError(&net.OpError{Op: "read", Net: "tcp", Err: io.EOF})
+	require.ErrorIs(t, walResult(fatal, nil), fatal)
+	require.False(t, codes.NetworkUnreachable.Contains(walResult(fatal, nil)))
 }
 
 func TestWaitForPublisherPreservesKeeperAndPublisherErrors(t *testing.T) {
