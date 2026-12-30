@@ -37,6 +37,20 @@ func wrapYDBErrorWithCode(err error, code coded.Code) error {
 	return err
 }
 
+func wrapChangeFeedReadError(err error, customFeedName string) error {
+	// UNKNOWN_TOPIC is an issue code in persqueue_error_codes_v1.proto.
+	const unknownTopic = 500017
+	var code coded.Code
+	if customFeedName != "" && ydb_go_sdk.IsOperationErrorSchemeError(err) {
+		ydb_go_sdk.IterateByIssues(err, func(_ string, issue Ydb.StatusIds_StatusCode, _ uint32) {
+			if issue == unknownTopic {
+				code = error_codes.YDBChangeFeedNotFound
+			}
+		})
+	}
+	return wrapYDBErrorWithCode(err, code)
+}
+
 func ydbErrorCode(err error) coded.Code {
 	switch {
 	case err == nil:

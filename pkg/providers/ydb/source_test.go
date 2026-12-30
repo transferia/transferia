@@ -16,13 +16,23 @@ import (
 	"github.com/transferia/transferia/library/go/test/canon"
 	"github.com/transferia/transferia/pkg/abstract"
 	"github.com/transferia/transferia/pkg/abstract/model"
+	"github.com/transferia/transferia/pkg/errors"
+	"github.com/transferia/transferia/pkg/errors/coded"
+	error_codes "github.com/transferia/transferia/pkg/errors/codes"
 	"github.com/transferia/transferia/pkg/stats"
 	ydbrecipe "github.com/transferia/transferia/tests/helpers/ydb/recipe/ydb"
 	"github.com/transferia/transferia/tests/helpers/ydb/table"
+	"github.com/ydb-platform/ydb-go-genproto/protos/Ydb"
+	"github.com/ydb-platform/ydb-go-genproto/protos/Ydb_Issue"
+	"github.com/ydb-platform/ydb-go-genproto/protos/Ydb_Topic"
 	"github.com/ydb-platform/ydb-go-sdk/v3"
+	"github.com/ydb-platform/ydb-go-sdk/v3/config"
 	"github.com/ydb-platform/ydb-go-sdk/v3/table"
 	"github.com/ydb-platform/ydb-go-sdk/v3/table/options"
 	"github.com/ydb-platform/ydb-go-sdk/v3/table/types"
+	"github.com/ydb-platform/ydb-go-sdk/v3/topic/topicoptions"
+	"github.com/ydb-platform/ydb-go-sdk/v3/trace"
+	"google.golang.org/grpc"
 )
 
 const partitionsCount = 3
@@ -42,8 +52,182 @@ func (s asyncSinkMock) Close() error {
 	return nil
 }
 
+func sourceTestDriver(t *testing.T, opts ...ydb.Option) *ydb.Driver {
+	t.Helper()
+	db := ydbrecipe.Driver(t, opts...)
+	t.Cleanup(func() {
+		require.NoError(t, db.Close(context.Background()))
+	})
+	return db
+}
+
+func TestDiscoverChangeFeedModeContext(t *testing.T) {
+	const tableName = "changefeed_discovery_context"
+	const feedName = "custom_feed"
+	prepareTableAndFeed(t, feedName, tableName, 0, 0)
+	tablePath := formTablePath(tableName)
+
+	var requestCtx context.Context
+	db := sourceTestDriver(t, ydb.WithTraceTable(trace.Table{
+		OnDo: func(info trace.TableDoStartInfo) func(trace.TableDoDoneInfo) {
+			requestCtx = *info.Context
+			return nil
+		},
+	}))
+	start := time.Now()
+	mode, err := discoverChangeFeedMode(t.Context(), db, tablePath, feedName)
+	require.NoError(t, err)
+	require.Equal(t, ChangeFeedModeNewImage, mode)
+	require.NotNil(t, requestCtx)
+	deadline, ok := requestCtx.Deadline()
+	require.True(t, ok)
+	require.WithinRange(t, deadline, start.Add(time.Minute), time.Now().Add(time.Minute))
+	require.ErrorIs(t, requestCtx.Err(), context.Canceled)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = discoverChangeFeedMode(ctx, db, tablePath, feedName)
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestMissingCustomChangeFeed(t *testing.T) {
+	const feedName = "events_destination_cf_lb_3"
+	const firstTable = "with_custom_feed"
+	const tableName = "missing_custom_feed"
+	prepareTableAndFeed(t, feedName, firstTable, 0, 0)
+	prepareTableAndFeed(t, "other_feed", tableName, 0, 0)
+	cfg := &YdbSource{
+		Instance:             os.Getenv("YDB_ENDPOINT"),
+		Database:             os.Getenv("YDB_DATABASE"),
+		Token:                model.SecretString(os.Getenv("YDB_TOKEN")),
+		ChangeFeedCustomName: feedName,
+	}
+	cfg.WithDefaults()
+	for _, tables := range [][]string{{tableName}, {firstTable, tableName}} {
+		cfg.Tables = tables
+		metrics := stats.NewSourceStats(solomon.NewRegistry(solomon.NewRegistryOpts()))
+		src, err := NewSource("test_transfer", cfg, logger.Log, metrics)
+		if src != nil {
+			src.Stop()
+		}
+		require.ErrorContains(t, err, feedName)
+		require.ErrorContains(t, err, tableName)
+		require.Equal(t, error_codes.YDBChangeFeedNotFound, errors.ToTransferStatusMessage(err).Code)
+		require.Equal(t, coded.User, coded.GetResponsibility(errors.ToTransferStatusMessage(err).Code))
+	}
+}
+
+func TestCustomChangeFeedModeCompatibility(t *testing.T) {
+	const feedName = "custom_modes"
+	db := sourceTestDriver(t)
+	modes := map[string]ChangeFeedModeType{
+		"image":         ChangeFeedModeNewImage,
+		"both_images":   ChangeFeedModeNewAndOldImages,
+		"updates":       ChangeFeedModeUpdates,
+		"other_updates": ChangeFeedModeUpdates,
+	}
+	for name, mode := range modes {
+		createTableAndFeedWithMode(t, db, feedName, formTablePath(name), mode,
+			options.WithColumn("id", types.Optional(types.TypeUint64)),
+			options.WithColumn("val", types.Optional(types.TypeString)),
+			options.WithPrimaryKeyColumn("id"),
+		)
+	}
+
+	for _, tc := range []struct {
+		first, second string
+		compatible    bool
+	}{
+		{"image", "updates", false},
+		{"updates", "image", false},
+		{"updates", "both_images", false},
+		{"image", "both_images", true},
+		{"updates", "other_updates", true},
+	} {
+		t.Run(tc.first+"_"+tc.second, func(t *testing.T) {
+			cfg := &YdbSource{
+				Instance:             os.Getenv("YDB_ENDPOINT"),
+				Database:             os.Getenv("YDB_DATABASE"),
+				Token:                model.SecretString(os.Getenv("YDB_TOKEN")),
+				ChangeFeedCustomName: feedName,
+				Tables:               []string{tc.first, tc.second},
+			}
+			cfg.WithDefaults()
+			metrics := stats.NewSourceStats(solomon.NewRegistry(solomon.NewRegistryOpts()))
+			src, err := NewSource("test_transfer", cfg, logger.Log, metrics)
+			if src != nil {
+				t.Cleanup(src.Stop)
+			}
+			if tc.compatible {
+				require.NoError(t, err)
+				require.NotNil(t, src)
+				require.Equal(t, modes[tc.first], cfg.ChangeFeedMode)
+				return
+			}
+			require.ErrorContains(t, err, "incompatible")
+			require.Nil(t, src)
+			code := errors.ToTransferStatusMessage(err).Code
+			require.Equal(t, coded.User, coded.GetResponsibility(code))
+			require.Equal(t, "ydb.changefeed_mode_incompatible", code.ID())
+			require.ErrorContains(t, err, feedName)
+			for _, name := range cfg.Tables {
+				require.ErrorContains(t, err, name)
+				require.ErrorContains(t, err, string(modes[name]))
+			}
+		})
+	}
+}
+
+type failedTopicStream struct {
+	grpc.ClientStream
+	issue *Ydb_Issue.IssueMessage
+}
+
+var _ grpc.ClientStream = (*failedTopicStream)(nil)
+
+func (s *failedTopicStream) RecvMsg(msg any) error {
+	reply := msg.(*Ydb_Topic.StreamReadMessage_FromServer)
+	reply.Status = Ydb.StatusIds_SCHEME_ERROR
+	reply.Issues = []*Ydb_Issue.IssueMessage{s.issue}
+	return nil
+}
+
+func TestMissingCustomChangeFeedOnRead(t *testing.T) {
+	const feedName = "events_destination_cf_lb_3"
+	for _, tc := range []struct {
+		name       string
+		customName string
+		issue      *Ydb_Issue.IssueMessage
+		expected   coded.Code
+	}{
+		{"custom", feedName, &Ydb_Issue.IssueMessage{IssueCode: 500017, Message: "Discovery for all topics failed. The last error was: no path 'vault-klg/local/events_destination/events_destination_cf_lb_3', Marker# PQ15"}, error_codes.YDBChangeFeedNotFound},
+		{"automatic", "", &Ydb_Issue.IssueMessage{IssueCode: 500017, Message: "unknown topic"}, error_codes.Unspecified},
+		{"other scheme error", feedName, &Ydb_Issue.IssueMessage{IssueCode: 500032, Message: "unknown read rule"}, error_codes.Unspecified},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			intercept := func(ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn, method string, streamer grpc.Streamer, opts ...grpc.CallOption) (grpc.ClientStream, error) {
+				stream, err := streamer(ctx, desc, cc, method, opts...)
+				if err != nil {
+					return nil, fmt.Errorf("start test stream: %w", err)
+				}
+				return &failedTopicStream{ClientStream: stream, issue: tc.issue}, nil
+			}
+			db := sourceTestDriver(t, ydb.With(config.WithGrpcOptions(grpc.WithChainStreamInterceptor(intercept))))
+			cfg := &YdbSource{Database: db.Name(), Tables: []string{"events_destination"}, ChangeFeedCustomName: tc.customName}
+			reader, err := newReader(feedName, cfg, db, topicoptions.CommitModeSync, logger.Log)
+			require.NoError(t, err)
+			defer reader.Close(context.Background())
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			_, err = reader.ReadMessageBatch(ctx)
+			require.True(t, ydb.IsOperationErrorSchemeError(err), err)
+			require.Equal(t, tc.expected, errors.ToTransferStatusMessage(err).Code, err)
+		})
+	}
+}
+
 func TestSourceCDC(t *testing.T) {
-	db := ydbrecipe.Driver(t)
+	db := sourceTestDriver(t)
 	transferID := "test_transfer"
 
 	srcCfgTemplate := YdbSource{
@@ -317,7 +501,7 @@ func waitExpectedEvents(t *testing.T, src *Source, expectedItemsCount int) []abs
 }
 
 func prepareTableAndFeed(t *testing.T, feedName, tableName string, differentKeysCount, updatesPerKey int) int {
-	db := ydbrecipe.Driver(t)
+	db := sourceTestDriver(t)
 	tablePath := formTablePath(tableName)
 	createTableAndFeed(t, db, feedName, tablePath,
 		options.WithColumn("id", types.Optional(types.TypeUint64)),

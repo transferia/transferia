@@ -127,12 +127,14 @@ var (
 	OnPremEndpointNetworkFailed = coded.Register("onprem", "endpoint_network_failed")
 
 	// ydb
-	YDBNotFound         = coded.Register("ydb", "not_found")
-	YDBDatabaseNotFound = coded.Register("ydb", "database_not_found").SetFault(coded.User)
-	YDBOverloaded       = coded.Register("ydb", "overloaded")
-	YDBAccessDenied     = coded.Register("ydb", "access_denied").SetFault(coded.User)
-	YDBUnavailable      = coded.Register("ydb", "unavailable")
-	YDBConnectionFailed = coded.Register("ydb", "connection_failed")
+	YDBNotFound                   = coded.Register("ydb", "not_found")
+	YDBDatabaseNotFound           = coded.Register("ydb", "database_not_found").SetFault(coded.User)
+	YDBChangeFeedNotFound         = coded.Register("ydb", "changefeed_not_found").SetFault(coded.User)
+	YDBChangeFeedModeIncompatible = coded.Register("ydb", "changefeed_mode_incompatible").SetFault(coded.User)
+	YDBOverloaded                 = coded.Register("ydb", "overloaded")
+	YDBAccessDenied               = coded.Register("ydb", "access_denied").SetFault(coded.User)
+	YDBUnavailable                = coded.Register("ydb", "unavailable")
+	YDBConnectionFailed           = coded.Register("ydb", "connection_failed")
 
 	// ytsaurus
 	YTSaurusNotFound               = coded.Register("yt", "not_found")

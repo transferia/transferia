@@ -10,6 +10,8 @@ import (
 	"github.com/transferia/transferia/library/go/core/xerrors"
 	"github.com/transferia/transferia/library/go/core/xerrors/multierr"
 	"github.com/transferia/transferia/pkg/abstract"
+	"github.com/transferia/transferia/pkg/errors/coded"
+	error_codes "github.com/transferia/transferia/pkg/errors/codes"
 	"github.com/transferia/transferia/pkg/format"
 	"github.com/transferia/transferia/pkg/parsequeue"
 	"github.com/transferia/transferia/pkg/parsers"
@@ -157,7 +159,7 @@ func (s *Source) parse(buffer []batchWithSize) ([]abstract.ChangeItem, error) {
 	for i := range buffer {
 		batches[i] = buffer[i].messageBatch
 	}
-	items, err := s.cdcParser.Parse(s.ctx, batches, s.cfg.shouldFillMissingColumns())
+	items, err := s.cdcParser.Parse(s.ctx, batches, s.cfg.ChangeFeedMode.shouldFillMissingColumns())
 	if err != nil {
 		return nil, xerrors.Errorf("unable to parse CDC batches: %w", err)
 	}
@@ -232,23 +234,31 @@ func batchesSize(buffer []batchWithSize) uint64 {
 	return size
 }
 
-func discoverChangeFeedMode(ydbClient *ydb_go_sdk.Driver, tablePath, changeFeedName string) (ChangeFeedModeType, error) {
+func discoverChangeFeedMode(
+	ctx context.Context,
+	ydbClient *ydb_go_sdk.Driver,
+	tablePath, changeFeedName string,
+) (ChangeFeedModeType, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+
 	var result ChangeFeedModeType
-	err := ydbClient.Table().Do(context.Background(), func(ctx context.Context, s ydb_table.Session) error {
+	err := ydbClient.Table().Do(ctx, func(ctx context.Context, s ydb_table.Session) error {
 		desc, err := s.DescribeTable(ctx, tablePath)
 		if err != nil {
 			return xerrors.Errorf("failed to describe table '%s': %w", tablePath, err)
 		}
 		for _, feed := range desc.Changefeeds {
-			if feed.Name == changeFeedName {
-				result = MatchchangeFeedMode(feed.Mode)
-				break
+			if feed.Name != changeFeedName {
+				continue
 			}
+			result = MatchchangeFeedMode(feed.Mode)
+			if result == "" {
+				return xerrors.Errorf("unsupported mode %v of customFeed '%s' for table '%s'", feed.Mode, changeFeedName, tablePath)
+			}
+			return nil
 		}
-		if result == "" {
-			return xerrors.Errorf("failed to find customFeed '%s' for table '%s'", changeFeedName, tablePath)
-		}
-		return nil
+		return coded.Errorf(error_codes.YDBChangeFeedNotFound, "failed to find customFeed '%s' for table '%s'", changeFeedName, tablePath)
 	}, ydb_table.WithIdempotent()) // User already created changefeed and specified its name, so we only try to get it's mode.
 	if err != nil {
 		return "", xerrors.Errorf("failed to define ChangeFeed Mode: %w", err)
@@ -271,8 +281,29 @@ func NewSource(transferID string, cfg *YdbSource, logger log.Logger, sourceStats
 	rb.Add(func() { _ = ydbClient.Close(context.Background()) })
 
 	feedName := transferID
+	var customFeedMode ChangeFeedModeType
 	if cfg.ChangeFeedCustomName != "" {
 		feedName = cfg.ChangeFeedCustomName
+		if len(cfg.Tables) == 0 {
+			return nil, xerrors.Errorf("no tables specified for custom changefeed %q", feedName)
+		}
+		// YDB can start reading the available topics even if one of them is missing.
+		for i, table := range cfg.Tables {
+			mode, err := discoverChangeFeedMode(clientCtx, ydbClient, path.Join(cfg.Database, table), feedName)
+			if err != nil {
+				return nil, xerrors.Errorf("unable to define ChangeFeed Mode: %w", err)
+			}
+			// The parser uses one missing-column policy for all tables in a batch.
+			if i == 0 {
+				customFeedMode = mode
+			} else if mode.shouldFillMissingColumns() != customFeedMode.shouldFillMissingColumns() {
+				return nil, coded.Errorf(
+					error_codes.YDBChangeFeedModeIncompatible,
+					"custom changefeed %q for table %q uses mode %s, incompatible with mode %s for table %q",
+					feedName, table, mode, customFeedMode, cfg.Tables[0],
+				)
+			}
+		}
 	}
 
 	commitMode := topicoptions.CommitModeSync
@@ -285,7 +316,7 @@ func NewSource(transferID string, cfg *YdbSource, logger log.Logger, sourceStats
 		commitMode = topicoptions.CommitModeSync
 	}
 
-	reader, err := newReader(feedName, cfg.customConsumerOrDefault(), cfg.Database, cfg.Tables, ydbClient, commitMode, logger)
+	reader, err := newReader(feedName, cfg, ydbClient, commitMode, logger)
 	if err != nil {
 		return nil, xerrors.Errorf("failed to create stream reader: %w", err)
 	}
@@ -314,10 +345,7 @@ func NewSource(transferID string, cfg *YdbSource, logger log.Logger, sourceStats
 	rb.Add(src.metrics.Close)
 
 	if cfg.ChangeFeedCustomName != "" {
-		src.cfg.ChangeFeedMode, err = discoverChangeFeedMode(ydbClient, path.Join(cfg.Database, cfg.Tables[0]), cfg.ChangeFeedCustomName)
-		if err != nil {
-			return nil, xerrors.Errorf("unable to define ChangeFeed Mode: %w", err)
-		}
+		src.cfg.ChangeFeedMode = customFeedMode
 	}
 
 	rb.Cancel()
