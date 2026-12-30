@@ -135,6 +135,11 @@ jobs:
             { group: "pkg/providers", name: "providers-kafka", path: "kafka" },
             {
               group: "pkg/providers",
+              name: "providers-s3-session",
+              path: "s3/s3util/s3sess",
+            },
+            {
+              group: "pkg/providers",
               name: "providers-kinesis",
               path: "kinesis",
             },
