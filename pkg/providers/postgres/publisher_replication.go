@@ -24,6 +24,8 @@ import (
 	"github.com/transferia/transferia/pkg/abstract/changeitem"
 	"github.com/transferia/transferia/pkg/abstract/coordinator"
 	"github.com/transferia/transferia/pkg/abstract/model"
+	dterrors "github.com/transferia/transferia/pkg/errors"
+	"github.com/transferia/transferia/pkg/errors/categories"
 	"github.com/transferia/transferia/pkg/errors/coded"
 	error_codes "github.com/transferia/transferia/pkg/errors/codes"
 	"github.com/transferia/transferia/pkg/format"
@@ -84,23 +86,20 @@ func (p *replication) Run(sink abstract.AsyncSink) error {
 	parseQ := parsequeue.NewWaitable(p.logger, 10, sink, p.WithIncludeFilter, p.ack)
 
 	runErr := p.run(parseQ)
-
 	parseQ.Close()
-	queueErr := parseQ.Error()
+	return p.walResult(runErr, parseQ.Error())
+}
+
+func (p *replication) walResult(runErr, queueErr error) error {
 	if runErr != nil && queueErr == nil {
 		// Closing the queue can cancel the wait for a sink acknowledgment.
 		if _, pending := p.sequencer.MinPendingLSN(); pending {
-			// Leave the error unspecified so a source reply alone cannot clear a possible write failure.
 			return xerrors.Errorf("WAL stream stopped with unconfirmed writes: %w", runErr)
 		}
-	}
-	return walResult(runErr, queueErr)
-}
-
-func walResult(runErr, queueErr error) error {
-	// A source reply cannot prove recovery if the queue also failed.
-	if queueErr == nil && isReadConnectionLoss(runErr) {
-		return coded.Errorf(error_codes.NetworkUnreachable, "PostgreSQL replication connection lost: %w", runErr)
+		if isReadConnectionLoss(runErr) {
+			return dterrors.CategorizedErrorf(categories.Source, "PostgreSQL replication connection lost: %w",
+				coded.New(error_codes.NetworkUnreachable, runErr))
+		}
 	}
 	return multierr.Combine(runErr, queueErr)
 }

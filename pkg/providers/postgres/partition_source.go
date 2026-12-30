@@ -90,8 +90,10 @@ func (p *queueToS3Replication) run(sink abstract.QueueToS3Sink) error {
 	runErr := p.replication.run(parseQ)
 	parseQ.Close()
 
-	if parseQ.Error() != nil {
-		runErr = errors.Join(runErr, xerrors.Errorf("parse queue error: %w", parseQ.Error()))
+	if queueErr := parseQ.Error(); queueErr != nil {
+		runErr = errors.Join(runErr, xerrors.Errorf("parse queue error: %w", queueErr))
+	} else {
+		runErr = p.replication.walResult(runErr, nil)
 	}
 	return runErr
 }

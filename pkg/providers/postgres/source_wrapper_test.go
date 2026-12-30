@@ -14,6 +14,7 @@ import (
 	"github.com/transferia/transferia/pkg/errors"
 	"github.com/transferia/transferia/pkg/errors/coded"
 	"github.com/transferia/transferia/pkg/errors/codes"
+	"github.com/transferia/transferia/pkg/providers/postgres/sequencer"
 	blockagemetrics "github.com/transferia/transferia/pkg/stats/replication_blocked_since"
 	mocksink "github.com/transferia/transferia/tests/helpers/mock_sink"
 )
@@ -48,7 +49,10 @@ func TestKeeperPermissionDenied(t *testing.T) {
 }
 
 func TestPostgresReadConnectionLoss(t *testing.T) {
+	pub := &replication{sequencer: sequencer.NewSequencer()}
 	for _, cause := range []error{
+		io.EOF,
+		io.ErrUnexpectedEOF,
 		&net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded},
 		&net.OpError{Op: "write", Net: "tcp", Err: io.ErrUnexpectedEOF},
 		&pgconn.PgError{Code: "08006", Message: "connection failure"},
@@ -61,18 +65,41 @@ func TestPostgresReadConnectionLoss(t *testing.T) {
 			require.Equal(t, "read", blockagemetrics.FailureStage(err))
 			require.False(t, abstract.IsFatal(err))
 		}
-		err := walResult(cause, nil)
+		err := pub.walResult(cause, nil)
 		require.ErrorIs(t, err, cause)
 		require.Equal(t, codes.NetworkUnreachable, errors.ToTransferStatusMessage(err).Code)
+		require.Equal(t, "read", blockagemetrics.FailureStage(err))
 		pushErr := xerrors.New("push failed")
-		combined := walResult(cause, pushErr)
+		combined := pub.walResult(cause, pushErr)
 		require.ErrorIs(t, combined, cause)
 		require.ErrorIs(t, combined, pushErr)
 		require.False(t, codes.NetworkUnreachable.Contains(combined))
 	}
 	fatal := abstract.NewFatalError(&net.OpError{Op: "read", Net: "tcp", Err: io.EOF})
-	require.ErrorIs(t, walResult(fatal, nil), fatal)
-	require.False(t, codes.NetworkUnreachable.Contains(walResult(fatal, nil)))
+	err := pub.walResult(fatal, nil)
+	require.ErrorIs(t, err, fatal)
+	require.False(t, codes.NetworkUnreachable.Contains(err))
+
+	codedErr := coded.New(codes.PostgresMasterUnavailable, io.EOF)
+	err = pub.walResult(codedErr, nil)
+	require.ErrorIs(t, err, codedErr)
+	require.Equal(t, codes.PostgresMasterUnavailable, errors.ToTransferStatusMessage(err).Code)
+}
+
+func TestWALResultWithUnconfirmedOffsets(t *testing.T) {
+	pub := &replication{sequencer: sequencer.NewSequencer()}
+	items := []abstract.ChangeItem{{ID: 1, LSN: 42}}
+	require.NoError(t, pub.sequencer.StartProcessing(items))
+
+	err := pub.walResult(io.ErrUnexpectedEOF, nil)
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	require.Equal(t, codes.Unspecified, errors.ToTransferStatusMessage(err).Code)
+
+	_, err = pub.sequencer.PushedOffsets([]uint64{42})
+	require.NoError(t, err)
+	err = pub.walResult(io.ErrUnexpectedEOF, nil)
+	require.Equal(t, codes.NetworkUnreachable, errors.ToTransferStatusMessage(err).Code)
+	require.Equal(t, "read", blockagemetrics.FailureStage(err))
 }
 
 func TestWaitForPublisherPreservesKeeperAndPublisherErrors(t *testing.T) {
